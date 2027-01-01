@@ -42,13 +42,13 @@
     <div class="col-sm-12 col-lg-3 float-left d-flex flex-column text-right flex-justify-end pr-3">
       <div class="d-flex">
         <div class="mr-2">Lines:</div>
-        <div class="mr-2" style="margin: auto;">127 / 153</div>
-        <div class="Label--minw"><span class="coverage-medium IssueLabel color-fg-on-emphasis mr-1">83.0%</span></div>
+        <div class="mr-2" style="margin: auto;">128 / 155</div>
+        <div class="Label--minw"><span class="coverage-medium IssueLabel color-fg-on-emphasis mr-1">82.6%</span></div>
       </div>
       <div class="d-flex">
         <div class="mr-2">Branches:</div>
-        <div class="mr-2" style="margin: auto;">191 / 330</div>
-        <div class="Label--minw"><span class="coverage-low IssueLabel color-fg-on-emphasis mr-1">57.9%</span></div>
+        <div class="mr-2" style="margin: auto;">198 / 354</div>
+        <div class="Label--minw"><span class="coverage-low IssueLabel color-fg-on-emphasis mr-1">55.9%</span></div>
       </div>
       <div class="d-flex">
         <div class="mr-2">Functions:</div>
@@ -138,9 +138,9 @@
   <div class="Box-row Box-row--focus-gray py-2 d-flex">
     <div role="gridcell" class="color-fg-muted flex-auto min-width-0 col-md-2"><a href="#L275">lython::ReplCmd::main(argparse::ArgumentParser const&amp;) (src/cli/commands/repl.cpp:275)</a>    </div>
     <div role="gridcell" class="color-fg-muted flex-auto min-width-0 d-flex flex-justify-end flex-wrap flex-items-baseline" data-sort="4">called 4 times</div>
-    <div role="gridcell" class="color-fg-muted d-flex flex-justify-end flex-wrap col-2">80.0%</div>
-    <div role="gridcell" class="color-fg-muted d-flex flex-justify-end flex-wrap col-2">34.6%</div>
-    <div role="gridcell" class="color-fg-muted d-flex flex-justify-end flex-wrap col-2">38.0%</div>
+    <div role="gridcell" class="color-fg-muted d-flex flex-justify-end flex-wrap col-2">75.0%</div>
+    <div role="gridcell" class="color-fg-muted d-flex flex-justify-end flex-wrap col-2">32.0%</div>
+    <div role="gridcell" class="color-fg-muted d-flex flex-justify-end flex-wrap col-2">41.0%</div>
   </div>
 </div>  </details>
 </div>
@@ -152,8 +152,8 @@
     repl.cpp
     <div class="toggle-buttons">
       <button type="button" class="button_toggle_coveredLine show_coveredLine" value="coveredLine" title="Toggle covered lines">75 covered</button>
-      <button type="button" class="button_toggle_uncoveredLine show_uncoveredLine" value="uncoveredLine" title="Toggle uncovered lines">26 uncovered</button>
-      <button type="button" class="button_toggle_partialCoveredLine show_partialCoveredLine" value="partialCoveredLine" title="Toggle partial covered lines">52 partial covered</button>
+      <button type="button" class="button_toggle_uncoveredLine show_uncoveredLine" value="uncoveredLine" title="Toggle uncovered lines">27 uncovered</button>
+      <button type="button" class="button_toggle_partialCoveredLine show_partialCoveredLine" value="partialCoveredLine" title="Toggle partial covered lines">53 partial covered</button>
     </div>
     <div class="nav">
       <a class="nav prev" href="index.profile.h.a14f6f1ce6e9bb3f380bbbc8d810d22d.html"></a>
@@ -2835,6 +2835,68 @@
       <tr>
         <td class="text-right src linenos"><a class="normal" id="L280" href="#L280">280</a></td>
         <td class="text-right src linenos ws-unset">
+        </td>
+        <td class="linecount pr-2 pl-2 color-fg-muted text-right"></td>
+        <td class="src"><span class="w">    </span><span class="c1">// -O / -OO: the asserts are left out and __debug__ is false (VM::set_optimize)</span></td>
+      </tr>
+      <tr>
+        <td class="text-right src linenos"><a class="normal" id="L281" href="#L281">281</a></td>
+        <td class="text-right src linenos ws-unset">
+          <details class="normal details-overlay">
+            <summary>7/18</summary>
+            <div class="text-left position-absolute color-bg-subtle p-3 mt-2" style="z-index: 1;">
+              <div class="color-taken-branch">&check; Branch 4 taken 4 times.</div>
+              <div class="color-fg-danger">&cross; Branch 5 not taken.</div>
+              <div class="color-taken-branch">&check; Branch 6 taken 4 times.</div>
+              <div class="color-fg-danger">&cross; Branch 7 not taken.</div>
+              <div class="color-taken-branch">&check; Branch 12 taken 4 times.</div>
+              <div class="color-fg-danger">&cross; Branch 13 not taken.</div>
+              <div class="color-fg-danger">&cross; Branch 14 not taken.</div>
+              <div class="color-taken-branch">&check; Branch 15 taken 4 times.</div>
+              <div class="color-taken-branch">&check; Branch 16 taken 4 times.</div>
+              <div class="color-fg-danger">&cross; Branch 17 not taken.</div>
+              <div class="color-taken-branch">&check; Branch 19 taken 4 times.</div>
+              <div class="color-fg-danger">&cross; Branch 20 not taken.</div>
+              <div class="color-fg-danger">&cross; Branch 22 not taken.</div>
+              <div class="color-taken-branch">&check; Branch 23 taken 4 times.</div>
+              <div class="color-fg-danger">&cross; Branch 24 not taken.</div>
+              <div class="color-fg-danger">&cross; Branch 25 not taken.</div>
+              <div class="color-fg-danger">&cross; Branch 27 not taken.</div>
+              <div class="color-fg-danger">&cross; Branch 28 not taken.</div>
+            </div>
+          </details>
+        </td>
+        <td class="linecount partialCoveredLine show_partialCoveredLine pr-2 pl-2 color-fg-muted text-right">4</td>
+        <td class="src partialCoveredLine show_partialCoveredLine"><span class="w">    </span><span class="k">if</span><span class="w"> </span><span class="p">(</span><span class="n">args</span><span class="p">.</span><span class="n">get</span><span class="o">&lt;</span><span class="kt">bool</span><span class="o">&gt;</span><span class="p">(</span><span class="s">"-O"</span><span class="p">)</span><span class="w"> </span><span class="o">||</span><span class="w"> </span><span class="n">args</span><span class="p">.</span><span class="n">get</span><span class="o">&lt;</span><span class="kt">bool</span><span class="o">&gt;</span><span class="p">(</span><span class="s">"-OO"</span><span class="p">))</span><span class="w"> </span><span class="p">{</span></td>
+      </tr>
+      <tr>
+        <td class="text-right src linenos"><a class="normal" id="L282" href="#L282">282</a></td>
+        <td class="text-right src linenos ws-unset">
+          <details class="normal details-overlay">
+            <summary>0/6</summary>
+            <div class="text-left position-absolute color-bg-subtle p-3 mt-2" style="z-index: 1;">
+              <div class="color-fg-danger">&cross; Branch 4 not taken.</div>
+              <div class="color-fg-danger">&cross; Branch 5 not taken.</div>
+              <div class="color-fg-danger">&cross; Branch 6 not taken.</div>
+              <div class="color-fg-danger">&cross; Branch 7 not taken.</div>
+              <div class="color-fg-danger">&cross; Branch 9 not taken.</div>
+              <div class="color-fg-danger">&cross; Branch 10 not taken.</div>
+            </div>
+          </details>
+        </td>
+        <td class="linecount uncoveredLine show_uncoveredLine pr-2 pl-2 color-fg-muted text-right">&cross;</td>
+        <td class="src uncoveredLine show_uncoveredLine"><span class="w">        </span><span class="n">repl</span><span class="p">.</span><span class="n">vm</span><span class="p">.</span><span class="n">set_optimize</span><span class="p">(</span><span class="n">args</span><span class="p">.</span><span class="n">get</span><span class="o">&lt;</span><span class="kt">bool</span><span class="o">&gt;</span><span class="p">(</span><span class="s">"-OO"</span><span class="p">)</span><span class="w"> </span><span class="o">?</span><span class="w"> </span><span class="mi">2</span><span class="w"> </span><span class="o">:</span><span class="w"> </span><span class="mi">1</span><span class="p">);</span></td>
+      </tr>
+      <tr>
+        <td class="text-right src linenos"><a class="normal" id="L283" href="#L283">283</a></td>
+        <td class="text-right src linenos ws-unset">
+        </td>
+        <td class="linecount pr-2 pl-2 color-fg-muted text-right"></td>
+        <td class="src"><span class="w">    </span><span class="p">}</span></td>
+      </tr>
+      <tr>
+        <td class="text-right src linenos"><a class="normal" id="L284" href="#L284">284</a></td>
+        <td class="text-right src linenos ws-unset">
           <details class="normal details-overlay">
             <summary>2/4</summary>
             <div class="text-left position-absolute color-bg-subtle p-3 mt-2" style="z-index: 1;">
@@ -2849,7 +2911,7 @@
         <td class="src partialCoveredLine show_partialCoveredLine"><span class="w">    </span><span class="k">if</span><span class="w"> </span><span class="p">(</span><span class="n">args</span><span class="p">.</span><span class="n">get</span><span class="o">&lt;</span><span class="kt">bool</span><span class="o">&gt;</span><span class="p">(</span><span class="s">"--no-stdlib"</span><span class="p">))</span><span class="w"> </span><span class="p">{</span></td>
       </tr>
       <tr>
-        <td class="text-right src linenos"><a class="normal" id="L281" href="#L281">281</a></td>
+        <td class="text-right src linenos"><a class="normal" id="L285" href="#L285">285</a></td>
         <td class="text-right src linenos ws-unset">
           <details class="normal details-overlay">
             <summary>0/4</summary>
@@ -2865,7 +2927,7 @@
         <td class="src uncoveredLine show_uncoveredLine"><span class="w">        </span><span class="n">repl</span><span class="p">.</span><span class="n">vm</span><span class="p">.</span><span class="n">set_library</span><span class="p">(</span><span class="s">""</span><span class="p">);</span></td>
       </tr>
       <tr>
-        <td class="text-right src linenos"><a class="normal" id="L282" href="#L282">282</a></td>
+        <td class="text-right src linenos"><a class="normal" id="L286" href="#L286">286</a></td>
         <td class="text-right src linenos ws-unset">
           <details class="normal details-overlay">
             <summary>2/4</summary>
@@ -2881,7 +2943,7 @@
         <td class="src partialCoveredLine show_partialCoveredLine"><span class="w">    </span><span class="p">}</span><span class="w"> </span><span class="k">else</span><span class="w"> </span><span class="k">if</span><span class="w"> </span><span class="p">(</span><span class="o">!</span><span class="n">args</span><span class="p">.</span><span class="n">get</span><span class="o">&lt;</span><span class="n">std</span><span class="o">::</span><span class="n">string</span><span class="o">&gt;</span><span class="p">(</span><span class="s">"--stdlib"</span><span class="p">).</span><span class="n">empty</span><span class="p">())</span><span class="w"> </span><span class="p">{</span></td>
       </tr>
       <tr>
-        <td class="text-right src linenos"><a class="normal" id="L283" href="#L283">283</a></td>
+        <td class="text-right src linenos"><a class="normal" id="L287" href="#L287">287</a></td>
         <td class="text-right src linenos ws-unset">
           <details class="normal details-overlay">
             <summary>0/4</summary>
@@ -2897,14 +2959,14 @@
         <td class="src uncoveredLine show_uncoveredLine"><span class="w">        </span><span class="n">repl</span><span class="p">.</span><span class="n">vm</span><span class="p">.</span><span class="n">set_library</span><span class="p">(</span><span class="n">args</span><span class="p">.</span><span class="n">get</span><span class="o">&lt;</span><span class="n">std</span><span class="o">::</span><span class="n">string</span><span class="o">&gt;</span><span class="p">(</span><span class="s">"--stdlib"</span><span class="p">));</span></td>
       </tr>
       <tr>
-        <td class="text-right src linenos"><a class="normal" id="L284" href="#L284">284</a></td>
+        <td class="text-right src linenos"><a class="normal" id="L288" href="#L288">288</a></td>
         <td class="text-right src linenos ws-unset">
         </td>
         <td class="linecount pr-2 pl-2 color-fg-muted text-right"></td>
         <td class="src"><span class="w">    </span><span class="p">}</span></td>
       </tr>
       <tr>
-        <td class="text-right src linenos"><a class="normal" id="L285" href="#L285">285</a></td>
+        <td class="text-right src linenos"><a class="normal" id="L289" href="#L289">289</a></td>
         <td class="text-right src linenos ws-unset">
           <details class="normal details-overlay">
             <summary>1/2</summary>
@@ -2918,7 +2980,7 @@
         <td class="src partialCoveredLine show_partialCoveredLine"><span class="w">    </span><span class="n">repl</span><span class="p">.</span><span class="n">interactive</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">os</span><span class="o">::</span><span class="n">isatty</span><span class="p">(</span><span class="mi">0</span><span class="p">);</span></td>
       </tr>
       <tr>
-        <td class="text-right src linenos"><a class="normal" id="L286" href="#L286">286</a></td>
+        <td class="text-right src linenos"><a class="normal" id="L290" href="#L290">290</a></td>
         <td class="text-right src linenos ws-unset">
           <details class="normal details-overlay">
             <summary>1/2</summary>
@@ -2932,28 +2994,28 @@
         <td class="src partialCoveredLine show_partialCoveredLine"><span class="w">    </span><span class="k">return</span><span class="w"> </span><span class="n">repl</span><span class="p">.</span><span class="n">main</span><span class="p">();</span></td>
       </tr>
       <tr>
-        <td class="text-right src linenos"><a class="normal" id="L287" href="#L287">287</a></td>
+        <td class="text-right src linenos"><a class="normal" id="L291" href="#L291">291</a></td>
         <td class="text-right src linenos ws-unset">
         </td>
         <td class="linecount coveredLine show_coveredLine pr-2 pl-2 color-fg-muted text-right">4</td>
         <td class="src coveredLine show_coveredLine"><span class="p">}</span></td>
       </tr>
       <tr>
-        <td class="text-right src linenos"><a class="normal" id="L288" href="#L288">288</a></td>
+        <td class="text-right src linenos"><a class="normal" id="L292" href="#L292">292</a></td>
         <td class="text-right src linenos ws-unset">
         </td>
         <td class="linecount pr-2 pl-2 color-fg-muted text-right"></td>
         <td class="src"></td>
       </tr>
       <tr>
-        <td class="text-right src linenos"><a class="normal" id="L289" href="#L289">289</a></td>
+        <td class="text-right src linenos"><a class="normal" id="L293" href="#L293">293</a></td>
         <td class="text-right src linenos ws-unset">
         </td>
         <td class="linecount pr-2 pl-2 color-fg-muted text-right"></td>
         <td class="src"><span class="p">}</span><span class="w">  </span><span class="c1">// namespace lython</span></td>
       </tr>
       <tr>
-        <td class="text-right src linenos"><a class="normal" id="L290" href="#L290">290</a></td>
+        <td class="text-right src linenos"><a class="normal" id="L294" href="#L294">294</a></td>
         <td class="text-right src linenos ws-unset">
         </td>
         <td class="linecount pr-2 pl-2 color-fg-muted text-right"></td>
@@ -2966,7 +3028,7 @@
         <hr class="block-separator"/>
         <footer class="text-center">
           Created using <a href="http://gcovr.com/en/8.9">GCOVR (Version 8.9)</a>
-          at 2027-01-01 02:41:57+00:00
+          at 2027-01-01 02:46:23+00:00
         </footer>
       </div>
     </div>
