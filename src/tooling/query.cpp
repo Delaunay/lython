@@ -1178,17 +1178,6 @@ json::Value find_references(SourceIndex const& index, String const& symbol, Stri
         Array<Use> own = uses_of_target(index, definition);
         uses.insert(uses.end(), own.begin(), own.end());
     }
-    // the uses of a name no definition of the table holds (an import whose module the index did not
-    // load: the definition is the module, the use is the statement that names it). Those uses are
-    // the answer of the query for that name, and dropping them would leave an empty `uses` beside a
-    // definition that is there
-    if (found.empty() && !symbol.empty()) {
-        for (Use const& use: index.uses()) {
-            if (use.target.name == symbol) {
-                uses.push_back(use);
-            }
-        }
-    }
     // a name the symbol table does not have (a parameter, a local, an attribute of an object):
     // the uses that were never resolved are the ones a tool can still answer for
     if (found.empty() && !symbol.empty()) {

@@ -1428,6 +1428,7 @@ TEST_CASE("MCP_usage_tracing_tools") {
         REQUIRE(member_array(imported, "unresolved").empty());
         // and the source the index answers with is the one of the root: the use is on the line the
         // file of the root writes, not on one of the module outside it
+        REQUIRE(member_array(imported, "uses").size() >= 1);
         REQUIRE(member_text(member_array(imported, "uses")[0], "line") == "    return leak.value");
         // the modules the index read are the ones of the root: every path is the root or sits under
         // it, and the module of the root is among them
@@ -1604,6 +1605,7 @@ TEST_CASE("MCP_usage_tracing_tools") {
         REQUIRE(definitions.size() == 1);
         REQUIRE(member_text(definitions[0], "file") == base + "/leak.py");
         REQUIRE(member_array(imported, "unresolved").empty());
+        REQUIRE(member_array(imported, "uses").size() >= 1);
         REQUIRE(member_text(member_array(imported, "uses")[0], "line") == "    return leak.value");
 
         fs::current_path(fs::temp_directory_path());
@@ -1635,6 +1637,7 @@ TEST_CASE("MCP_usage_tracing_tools") {
 
         json::Value imported = query(confined, "find_references",
                                      R"({"file": "escapes.py", "symbol": "leak"})");
+        REQUIRE(member_array(imported, "definitions").size() >= 1);
         REQUIRE(member_text(member_array(imported, "definitions")[0], "file") == base + "/leak.py");
         REQUIRE(member_array(imported, "unresolved").empty());
 
@@ -1673,8 +1676,10 @@ TEST_CASE("MCP_usage_tracing_tools") {
 
         json::Value imported = query(confined, "find_references",
                                      R"({"file": "uses.py", "symbol": "leak"})");
+        REQUIRE(member_array(imported, "definitions").size() >= 1);
         REQUIRE(member_text(member_array(imported, "definitions")[0], "file") == base + "/leak.py");
         REQUIRE(member_array(imported, "unresolved").empty());
+        REQUIRE(member_array(imported, "uses").size() >= 1);
         REQUIRE(member_text(member_array(imported, "uses")[0], "line") == "    return leak.value");
 
         // the same leak the reviewer reproduced through the analysis of the cache, with the module
@@ -1730,7 +1735,6 @@ TEST_CASE("MCP_usage_tracing_tools") {
 
         Workspace confined(root);
         confined.add_import_path(extra);
-        confined.add_import_path(other);
 
         // the analysis of the cache: sema read the module of the extra path, so the import is not a
         // record and the name it binds is a module
@@ -1764,13 +1768,13 @@ TEST_CASE("MCP_usage_tracing_tools") {
 
         // a module of a directory that is neither the root nor a `--path` is not read: the import
         // of it is a module the server did not find, as one that is not there at all
-        write_file(root + "/stray.py", "import stray\n\n\ndef use():\n    return stray.stray_fn()\n");
-        FileAnalysis const& refused = confined.file("stray.py");
+        write_file(root + "/c.py", "import stray\n\n\ndef use():\n    return stray.stray_fn()\n");
+        FileAnalysis const& refused = confined.file("c.py");
         REQUIRE(refused.ok());
         REQUIRE(codes_of(refused.diagnostics) == std::vector<std::string>{"E-import-module-not-found"});
-        ToolResult stray = tool_callees(confined, json::parse(R"({"file": "stray.py", "function": "use"})"));
+        ToolResult stray = tool_callees(confined, json::parse(R"({"file": "c.py", "function": "use"})"));
         REQUIRE_FALSE(stray.is_error);
-        REQUIRE(json::dump(stray.structured).find("stray_fn") == std::string::npos);
+        REQUIRE(member_array(stray.structured, "callees").empty());
 
         // the paths and the roots of the cache are handed back before this case ends
         ImportLib& cache = *ImportLib::instance();

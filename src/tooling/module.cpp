@@ -54,18 +54,18 @@ bool under_root(String const& file, String const& root) {
     return found == base || found.compare(0, base.size() + 1, base + "/") == 0;
 }
 
-// whether the file `path` (the one a module is looked up in) may be read: the roots the embedding
-// confined the imports to, canonicalised, hold it. Empty when the index is not confined
+// whether the file `path` (the one a module is looked up in) may be read: one of the roots the
+// embedding confined the imports to, canonicalised, holds it. Empty when the index is not confined
 bool confined_file(SourceIndex const& index, String const& path) {
     if (index.confined_roots().empty()) {
         return true;
     }
     for (std::string const& root: index.confined_roots()) {
-        if (!under_root(path, String(root.c_str()))) {
-            return false;
+        if (under_root(path, String(root.c_str()))) {
+            return true;
         }
     }
-    return true;
+    return false;
 }
 
 // the file a module is looked up in, the way ImportLib does it (the directory of the entry file
@@ -110,15 +110,7 @@ String resolve_module(SourceIndex const& index, String const& module, String con
     // outside the roots the embedding confined the imports to is not read -- the module is one the
     // index does not have, exactly as one that is not there at all
     auto allowed = [&](String const& path) -> String {
-        if (path.empty()) {
-            return String();
-        }
-        for (std::string const& root: index.confined_roots()) {
-            if (!under_root(path, String(root.c_str()))) {
-                return String();
-            }
-        }
-        return path;
+        return !path.empty() && confined_file(index, path) ? path : String();
     };
 
     String found = allowed(in(base));
@@ -501,7 +493,10 @@ struct Indexer: comptime::Walk {
         }
         BindingEntry const* entry = source->sema->bindings.find(name);
         if (entry == nullptr || entry->value == nullptr) {
-            return definition;
+            // a module sema bound to nothing (it has no search path): the import of the symbol
+            // table, the module the index loaded, is what the name holds
+            Definition own = index.symbol_of(source, definition.name);
+            return own.kind == TargetKind::Import && own.resolved() ? own : definition;
         }
         definition.node = entry->value;
 
@@ -1271,6 +1266,11 @@ void SourceIndex::build() {
                     // server read the files of a root through the import library, so its module of
                     // `mod` is never the one of the table)
                     definition.bound = loaded != nullptr ? loaded->mod : nullptr;
+                    if (definition.node == nullptr) {
+                        // sema bound the name to nothing (it has no search path): the name holds
+                        // the module the index loaded
+                        definition.node = definition.bound;
+                    }
                     if (loaded != nullptr) {
                         definition.file = loaded->file;
                     }
