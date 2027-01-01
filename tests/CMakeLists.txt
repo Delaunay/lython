@@ -932,6 +932,64 @@ LYTHON_TESTS(exitfirst -x -v)
 SET_TESTS_PROPERTIES(lython_tests_exitfirst PROPERTIES
   PASS_REGULAR_EXPRESSION "::test_ok PASSED.*::test_fails FAILED.*status=1")
 
+# the doctests: the `>>>` examples of the docstrings and of the .rst / .md documents are tests
+# of the same run, with the same outcomes and the same report. The ids are
+# `file.py::qualname[doctest]` for a docstring and `file.rst[doctest:<line>]` for a block of a
+# document; the standard library is never doctested (a copy of lib/heapq.py's module name holds
+# no example of ours)
+LYTHON_TESTS(doctest_pass -v)
+SET_TESTS_PROPERTIES(lython_tests_doctest_pass PROPERTIES
+  PASS_REGULAR_EXPRESSION "::test_add PASSED.*\\[doctest\\] PASSED.*::add\\[doctest\\] PASSED.*all tests passed.*status=0"
+  FAIL_REGULAR_EXPRESSION "did not pass")
+
+# a wrong expected output: the file and the line of the example, its source, then the unified
+# diff of the expected and the actual output (`-` the expected lines, `+` the actual ones)
+LYTHON_TESTS(doctest_diff)
+SET_TESTS_PROPERTIES(lython_tests_doctest_diff PROPERTIES
+  PASS_REGULAR_EXPRESSION "F   .*test_doctest_diff.py\\[doctest\\].*File \"[^\"]*test_doctest_diff.py\", line 5.*1 \\+ 1.*@@ -1,1 \\+1,1 @@.*-3.*\\+2.*did not pass.*status=1"
+  FAIL_REGULAR_EXPRESSION "all tests passed")
+
+# a .rst document: its `>>>` block is a test, the document is not a module
+LYTHON_TESTS(doctest_rst -v)
+SET_TESTS_PROPERTIES(lython_tests_doctest_rst PROPERTIES
+  PASS_REGULAR_EXPRESSION "x\\.rst\\[doctest:6\\] PASSED.*all tests passed.*status=0"
+  FAIL_REGULAR_EXPRESSION "did not pass")
+
+# a directory with doctests and no test_* file is a normal run, not "no tests" (exit 5 is only
+# when neither kind is found)
+LYTHON_TESTS(doctest_only_examples -v)
+SET_TESTS_PROPERTIES(lython_tests_doctest_only_examples PROPERTIES
+  PASS_REGULAR_EXPRESSION "only\\.py\\[doctest\\] PASSED.*all tests passed.*status=0"
+  FAIL_REGULAR_EXPRESSION "no tests found")
+
+# -k matches the id of a doctest like any other: `-k doctest` runs the examples, and
+# `-k "not doctest"` runs none of them and only the test functions. The fixture is copied out of
+# the source tree: the runner runs over the directory it is given, and that directory holds the
+# fixtures of the other doctest ctests too
+ADD_TEST(
+  NAME lython_tests_doctest_keyword
+  WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}
+  COMMAND ${CMAKE_COMMAND} -E env
+          sh -c "rm -rf keyword_copy; cp -r '${CMAKE_SOURCE_DIR}/tests/cli/tests/doctest_keyword' keyword_copy; \"$0\" tests keyword_copy -k doctest -v; echo status=$?; \"$0\" tests keyword_copy -k 'not doctest' -v; echo status=$?"
+    ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/lython
+)
+SET_TESTS_PROPERTIES(lython_tests_doctest_keyword PROPERTIES
+  PASS_REGULAR_EXPRESSION "\\[doctest\\] PASSED.*all tests passed.*status=0.*no tests found.*status=5"
+  FAIL_REGULAR_EXPRESSION "did not pass")
+
+# the standard library is not doctested: a directory holding a copy of lib/heapq.py (a module
+# the VM provides) collects nothing, the run finds no test (exit 5)
+ADD_TEST(
+  NAME lython_tests_doctest_stdlib
+  WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
+  COMMAND ${CMAKE_COMMAND} -E env
+          sh -c "mkdir -p '${CMAKE_CURRENT_BINARY_DIR}/stdlib_copy'; cp '${CMAKE_SOURCE_DIR}/lib/heapq.py' '${CMAKE_CURRENT_BINARY_DIR}/stdlib_copy/heapq.py'; \"$0\" tests '${CMAKE_CURRENT_BINARY_DIR}/stdlib_copy'; echo status=$?"
+    ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/lython
+)
+SET_TESTS_PROPERTIES(lython_tests_doctest_stdlib PROPERTIES
+  PASS_REGULAR_EXPRESSION "^no tests found.*status=5"
+  FAIL_REGULAR_EXPRESSION "doctest")
+
 # --strict: a file sema rejects is reported and not run (its tests are not collected), the exit
 # status is 2; the other files still run
 LYTHON_TESTS(strict --strict)

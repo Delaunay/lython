@@ -3,6 +3,7 @@
 #include "ast/nodes.h"
 #include "ast/ops.h"
 #include "diagnostics.h"
+#include "doctest/runner.h"
 #include "diagnostics_json.h"
 #include "json/json.h"
 #include "lexer/buffer.h"
@@ -80,12 +81,20 @@ bool is_skipped_dir(std::string const& name) {
     return name.empty() || name[0] == '.' || name == "__pycache__" || name == "build" || name == "node_modules";
 }
 
-// the test files under a path (a file given on the command line is taken as it is), `bad_path`
-// is set when the path could not be read
-void collect_files(fs::path const& path, std::vector<std::string>& out, bool& bad_path) {
+// a file that holds doctests: a source file (the `>>>` examples of its docstrings) or a
+// .rst / .md document (its `>>>` blocks)
+bool is_doctest_file(std::string const& path) {
+    std::string const ext = fs::path(path).extension().string();
+    return ext == ".py" || ext == ".ly" || ext == ".rst" || ext == ".md";
+}
+
+// the files under a path that `keep` takes (a file given on the command line is taken as it
+// is), `bad_path` is set when the path could not be read
+void collect_files(fs::path const& path, std::vector<std::string>& out, bool& bad_path,
+                   bool (*keep)(std::string const&)) {
     std::error_code error;
     if (fs::is_regular_file(path, error)) {
-        if (is_test_file(path.string())) {
+        if (keep(path.string())) {
             out.push_back(path.string());
         }
         return;
@@ -108,21 +117,58 @@ void collect_files(fs::path const& path, std::vector<std::string>& out, bool& ba
         if (is_skipped_dir(name)) {
             continue;
         }
-        collect_files(path / name, out, bad_path);
+        collect_files(path / name, out, bad_path, keep);
     }
 }
 
-std::vector<std::string> discover(TestOptions const& options, bool& bad_path) {
-    std::vector<std::string> files;
+// the test files under a path (the files whose `test_*` functions are the tests)
+void collect_test_files(fs::path const& path, std::vector<std::string>& out, bool& bad_path) {
+    collect_files(path, out, bad_path, is_test_file);
+}
+
+// the blocks of `path`, empty when it holds none (the standard library is never doctested:
+// `doctests_in_file` skips a module the VM provides and anything under the library directory)
+DoctestList<DoctestBlock> doctest_blocks(std::string const& path) {
+    if (!is_doctest_file(path)) {
+        return {};
+    }
+    return doctests_in_file(path);
+}
+
+// the files under a path that hold doctests: the same walk, the same skipped directories, and
+// the standard library is never doctested (doctest_blocks)
+void collect_doctest_files(fs::path const& path, std::vector<std::string>& out, bool& bad_path) {
+    collect_files(path, out, bad_path, [](std::string const& file) {
+        return !doctest_blocks(file).empty();
+    });
+}
+
+// the files the runner runs: the test files (the `test_*` functions of each) and the files that
+// hold doctests (the `>>>` examples of their docstrings and of their `>>>` blocks)
+struct Discovery {
+    std::vector<std::string> files;  // the test files, sorted
+    std::vector<std::string> doctest_files;  // the files with doctests, sorted
+};
+
+// sorted and deduplicated
+std::vector<std::string> sorted_unique(std::vector<std::string> files) {
+    std::sort(files.begin(), files.end());
+    files.erase(std::unique(files.begin(), files.end()), files.end());
+    return files;
+}
+
+Discovery discover(TestOptions const& options, bool& bad_path) {
+    Discovery found;
     bad_path = false;
     std::vector<std::string> paths =
         options.paths.empty() ? std::vector<std::string>{"."} : options.paths;
     for (std::string const& path: paths) {
-        collect_files(fs::path(path), files, bad_path);
+        collect_test_files(fs::path(path), found.files, bad_path);
+        collect_doctest_files(fs::path(path), found.doctest_files, bad_path);
     }
-    std::sort(files.begin(), files.end());
-    files.erase(std::unique(files.begin(), files.end()), files.end());
-    return files;
+    found.files          = sorted_unique(std::move(found.files));
+    found.doctest_files  = sorted_unique(std::move(found.doctest_files));
+    return found;
 }
 
 // =============================================================================
@@ -135,6 +181,28 @@ struct FoundTest {
     std::string name;   // the name of the function
     std::string text;   // the source text of its asserts
 };
+
+// the id of a doctest: "pkg/mod.py::mod.Class.method[doctest]" for a docstring,
+// "docs/x.rst[doctest:42]" for a block of a document (42 is the file line of its first `>>>`)
+std::string doctest_id(std::string const& path, DoctestBlock const& block) {
+    std::string const qualname = std::string(block.qualname.data(), block.qualname.size());
+    if (qualname.empty()) {
+        return path + "[doctest:" + std::to_string(block.offset) + "]";
+    }
+    if (qualname == "<module>") {
+        return path + "[doctest]";
+    }
+    return path + "::" + qualname + "[doctest]";
+}
+
+// the doctests of a file, one item per docstring / text block, in the order of the file
+std::vector<std::string> doctest_ids(std::string const& path, DoctestList<DoctestBlock> const& blocks) {
+    std::vector<std::string> ids;
+    for (DoctestBlock const& block: blocks) {
+        ids.push_back(doctest_id(path, block));
+    }
+    return ids;
+}
 
 // the name of a node
 std::string node_name(Identifier name) { return std::string(name); }
@@ -222,6 +290,9 @@ struct TestFile {
     std::string path;
     std::string module;  // the name of the module in the VM (the stem of the file)
     std::vector<FoundTest> tests;
+    // a document (.rst / .md): it has no module, its doctests run in a VM of their own and it
+    // is not parsed nor analysed
+    bool document = false;
     // the diagnostics of the file as JSON records (the report ships them; made while the module
     // the records point into is still there)
     json::Array diagnostic_json;
@@ -233,6 +304,20 @@ struct TestFile {
     // the file could not be collected: `error` is what to report against it
     bool        broken = false;
     std::string error;
+};
+
+// the doctests of a file: one test item per docstring / text block, run in the VM of the file
+// (run_file). The blocks are read at the discovery, so a file whose examples are all
+// `# doctest: +SKIP` is known to hold nothing to run before its VM is made
+struct DoctestRun {
+    std::string path;
+    std::vector<std::string> ids;      // the id of every block, in the order of the file
+    DoctestList<DoctestBlock> blocks;  // the same blocks, the examples to run
+    // every example is `# doctest: +SKIP`: the file has no doctest to run
+    bool all_skipped = false;
+    // a document (.rst / .md) is not a module: its examples run in an empty namespace, the ones
+    // of a source file in the globals of the module the file binds
+    bool document = false;
 };
 
 std::string module_name(std::string const& path) {
@@ -390,6 +475,7 @@ enum class Outcome
     Passed,
     Failed,   // an AssertionError
     Errored,  // any other exception
+    Skipped,  // a doctest whose examples are all `# doctest: +SKIP`
 };
 
 const char* outcome_name(Outcome outcome) {
@@ -397,6 +483,7 @@ const char* outcome_name(Outcome outcome) {
     case Outcome::Passed: return "PASSED";
     case Outcome::Failed: return "FAILED";
     case Outcome::Errored: return "ERROR";
+    case Outcome::Skipped: return "SKIPPED";
     }
     return "?";
 }
@@ -523,7 +610,9 @@ std::string plain_assert_message(rvm::VM& vm) {
 
 // the report of a test that did not pass, made while its VM is still there
 std::string report_text(TestResult& result) {
-    std::string text = result.outcome == Outcome::Failed ? "F   " : "E   ";
+    std::string text = result.outcome == Outcome::Failed   ? "F   "
+                       : result.outcome == Outcome::Skipped ? "S   "
+                                                            : "E   ";
     text += result.id + "\n";
     if (!result.message.empty()) {
         text += "      " + result.message + "\n";
@@ -532,6 +621,49 @@ std::string report_text(TestResult& result) {
         text += "      --- stdout ---\n" + result.output;
     }
     result.report = text;
+    return text;
+}
+
+// the lines of `text`, the last empty one a trailing newline left out
+std::vector<std::string> split_lines(std::string const& text) {
+    std::vector<std::string> lines;
+    std::string              current;
+    for (char c: text) {
+        if (c == '\n') {
+            lines.push_back(current);
+            current.clear();
+        } else {
+            current.push_back(c);
+        }
+    }
+    if (!current.empty()) {
+        lines.push_back(current);
+    }
+    return lines;
+}
+
+// the report of a doctest that did not pass: the file and the line of the example, its source,
+// then the unified diff of the expected output and the actual one -- where a failed assert
+// prints the values it compared. An example that raised, or that does not compile, has no diff:
+// what happened instead is reported.
+std::string doctest_report(std::string const& id, std::string const& path,
+                           DoctestFailure const& failure) {
+    std::string text = "F   " + id + "\n";
+    text += "      File \"" + path + "\", line " + std::to_string(failure.example_line) + "\n";
+    for (std::string const& line: split_lines(failure.source)) {
+        text += "      " + line + "\n";
+    }
+    if (!failure.diff.empty()) {
+        for (std::string const& line: split_lines(failure.diff)) {
+            text += "      " + line + "\n";
+        }
+        return text;
+    }
+    text += "      Expected:\n      " + failure.want + "\n";
+    text += "      Got:\n      " + failure.got + "\n";
+    if (!failure.exception.empty()) {
+        text += "      " + failure.exception + "\n";
+    }
     return text;
 }
 
@@ -628,9 +760,57 @@ rvm::TValue record_failure(rvm::VM& vm, TestResult& result, rvm::ScriptError& er
     return err.exception;
 }
 
+// the doctests of a document (.rst / .md): a VM of its own, no module body (a document is not a
+// module), the examples of every block in an empty namespace
+void run_doctest_document(DoctestRun const& run, TestOptions const& options,
+                          std::vector<TestResult>& results, std::vector<std::string>& reports,
+                          bool& stop) {
+    FileRun run_vm;
+    run_vm.vm = std::make_unique<rvm::VM>();
+    // the output of the examples goes to the buffers of the run (run_doctest_block swaps
+    // vm.out for its own buffer and puts it back)
+    run_vm.vm->out = &run_vm.out;
+    run_vm.vm->err = &run_vm.err;
+    run_vm.vm->prepare_sys();
+    CurrentVM current(*run_vm.vm);
+
+    for (std::size_t k = 0; k < run.blocks.size(); k++) {
+        TestResult result;
+        result.id = run.ids[k];
+
+        auto started = std::chrono::steady_clock::now();
+        DoctestResult ran = run_doctest_block(*run_vm.vm, run.blocks[k], nullptr, {});
+
+        if (ran.attempted == 0) {
+            result.outcome = Outcome::Skipped;
+            result.message = "skipped";
+        } else if (ran.failed() == 0) {
+            result.outcome = Outcome::Passed;
+        } else {
+            result.outcome = Outcome::Failed;
+            result.report  = doctest_report(result.id, run.path, ran.failures[0]);
+        }
+        results.push_back(result);
+        if (!result.report.empty()) {
+            reports.push_back(result.report);
+        }
+        result.seconds =
+            std::chrono::duration<double>(std::chrono::steady_clock::now() - started).count();
+        if (options.verbose) {
+            std::cout << result.id << " " << outcome_name(result.outcome) << "\n";
+        }
+        if (!result.report.empty() && options.failfast) {
+            stop = true;
+            break;
+        }
+    }
+    run_vm.vm->shutdown();
+}
+
 // the tests of one file, run in order; `reports` holds the text of the tests that did not pass
 void run_file(TestFile const& file, TestOptions const& options, std::vector<TestResult>& results,
-              std::vector<std::string>& reports, bool& stop) {
+              std::vector<std::string>& reports, bool& stop,
+              DoctestRun const& doctests = DoctestRun{}) {
     FileRun run;
     compile_file(run, file, options);
     if (run.broken) {
@@ -638,6 +818,15 @@ void run_file(TestFile const& file, TestOptions const& options, std::vector<Test
         for (FoundTest const& test: file.tests) {
             TestResult result;
             result.id      = test.id;
+            result.outcome = Outcome::Errored;
+            result.message = "the file could not be compiled";
+            results.push_back(result);
+            reports.push_back(report_text(result));
+        }
+        // the doctests of the file need its module: they error with it
+        for (std::string const& id: doctests.ids) {
+            TestResult result;
+            result.id      = id;
             result.outcome = Outcome::Errored;
             result.message = "the file could not be compiled";
             results.push_back(result);
@@ -787,6 +976,48 @@ void run_file(TestFile const& file, TestOptions const& options, std::vector<Test
             teardown_error("teardown_module", err);
         }
     }
+
+    // the doctests of the file run in its own VM, in a copy of the globals the module bound
+    // (run_doctest_block copies them: an example that binds a name does not change the module)
+    for (std::size_t k = 0; k < doctests.blocks.size(); k++) {
+        TestResult result;
+        result.id = doctests.ids[k];
+
+        auto started = std::chrono::steady_clock::now();
+        DoctestResult ran =
+            run_doctest_block(vm, doctests.blocks[k], globals_of(run.module), {});
+
+        if (ran.attempted == 0) {
+            // every example of the block is `# doctest: +SKIP`: nothing ran
+            result.outcome = Outcome::Skipped;
+            result.message = "skipped";
+        } else if (ran.failed() == 0) {
+            result.outcome = Outcome::Passed;
+        } else {
+            result.outcome = Outcome::Failed;
+            DoctestFailure const& failure = ran.failures[0];
+            result.output  = run.out.str() + run.err.str();
+            result.report  = doctest_report(result.id, doctests.path, failure);
+        }
+        // the output the examples wrote went to the buffers of the runner (run_doctest_block
+        // swaps vm.out for its own), it is dropped with the outcome of the block
+        run.out.str("");
+        run.err.str("");
+        results.push_back(result);
+        if (!result.report.empty()) {
+            reports.push_back(result.report);
+        }
+        result.seconds =
+            std::chrono::duration<double>(std::chrono::steady_clock::now() - started).count();
+        if (options.verbose) {
+            std::cout << result.id << " " << outcome_name(result.outcome) << "\n";
+        }
+        if (!result.report.empty() && options.failfast) {
+            stop = true;
+            break;
+        }
+    }
+
     vm.shutdown();
 }
 
@@ -800,26 +1031,44 @@ const char* outcome_json(Outcome outcome) {
     case Outcome::Passed: return "passed";
     case Outcome::Failed: return "failed";
     case Outcome::Errored: return "error";
+    case Outcome::Skipped: return "skipped";
     }
     return "?";
 }
 
-// the id of a test as its members: `file::Class::test` (a function has no class)
+// the id of a test as its members: `file::Class::test` (a function has no class),
+// `file::Class.method[doctest]` for a doctest of a docstring and `file[doctest:42]` for a block
+// of a document (the `[doctest]` part is not a member of the id: it is dropped)
 void split_id(std::string const& id, std::string& file, std::string& klass, std::string& name) {
+    std::string text = id;
+    std::size_t const marker = text.find("[doctest");
+    if (marker != std::string::npos) {
+        // the qualname of the block is the last member when the id has one
+        text = text.substr(0, marker);
+        std::size_t const sep = text.rfind("::");
+        if (sep != std::string::npos) {
+            name  = text.substr(sep + 2);
+            text  = text.substr(0, sep);
+            klass = "";
+        }
+    }
+
     std::vector<std::string> parts;
     std::size_t              start = 0;
     while (true) {
-        std::size_t found = id.find("::", start);
+        std::size_t found = text.find("::", start);
         if (found == std::string::npos) {
-            parts.push_back(id.substr(start));
+            parts.push_back(text.substr(start));
             break;
         }
-        parts.push_back(id.substr(start, found - start));
+        parts.push_back(text.substr(start, found - start));
         start = found + 2;
     }
-    name  = parts.empty() ? "" : parts.back();
     file  = parts.size() > 0 ? parts[0] : "";
     klass = parts.size() == 3 ? parts[1] : "";
+    if (marker == std::string::npos) {
+        name = parts.empty() ? "" : parts.back();
+    }
 }
 
 // the report as a JSON document. Every member is always written (null when it is not known),
@@ -854,7 +1103,11 @@ json::Object report_json(int exit_code, std::size_t collected, std::size_t passe
         test.emplace_back("file", json::Value(file));
         test.emplace_back("class", klass.empty() ? json::Value() : json::Value(klass));
         test.emplace_back("name", json::Value(name));
-        test.emplace_back("kind", json::Value("test"));
+        // a doctest is a test of the same run: its id is the file, the qualname of the docstring
+        // (or the line of the block of a document) and `[doctest]`
+        test.emplace_back("kind", json::Value(result.id.find("[doctest") != std::string::npos
+                                                  ? "doctest"
+                                                  : "test"));
         test.emplace_back("outcome", json::Value(outcome_json(result.outcome)));
         test.emplace_back("duration", json::Value(result.seconds));
         test.emplace_back("message", result.message.empty() ? json::Value() : json::Value(result.message));
@@ -890,7 +1143,9 @@ bool write_report(std::string const& path, json::Object const& report) {
 
 argparse::ArgumentParser* TestsCmd::parser() {
     argparse::ArgumentParser* p = new_parser();
-    p->add_description("Run the tests of lython programs (test_*.py, *_test.py) on the register VM");
+    p->add_description("Run the tests of lython programs (test_*.py, *_test.py) and their "
+                       "doctests (the >>> examples of the docstrings and of the .rst / .md "
+                       "documents) on the register VM");
 
     p->add_argument("paths")
         .help("the files and directories to look for tests in (default: .)")
@@ -922,16 +1177,26 @@ argparse::ArgumentParser* TestsCmd::parser() {
     return p;
 }
 
-// a test is selected when one of the -k substrings is in its id
-bool selected(FoundTest const& test, TestOptions const& options) {
+// a test is selected when one of the -k substrings is in its id. `not <substring>` selects the
+// tests whose id holds none of them; `-k "not doctest"` runs none of the doctests
+bool selected(std::string const& id, TestOptions const& options) {
     if (options.keywords.empty()) {
         return true;
     }
+    std::vector<std::string> negated;
     for (std::string const& keyword: options.keywords) {
-        if (test.id.find(keyword) != std::string::npos) {
+        if (starts_with(keyword, "not ")) {
+            negated.push_back(keyword.substr(4));
+        } else if (id.find(keyword) != std::string::npos) {
             return true;
         }
     }
+    for (std::string const& keyword: negated) {
+        if (id.find(keyword) != std::string::npos) {
+            return false;
+        }
+    }
+    // the -k substrings are a filter: an id that matches none of them is not selected
     return false;
 }
 
@@ -952,20 +1217,42 @@ int TestsCmd::main(argparse::ArgumentParser const& args) {
     lython::outlog().disable_all();
 
     bool bad_path = false;
-    std::vector<std::string> files = discover(options, bad_path);
+    Discovery found = discover(options, bad_path);
     if (bad_path) {
         std::cerr << "lython " << name << ": no such file or directory\n";
         return ExitStatus::Usage;
     }
 
+    // the files the runner analyses and runs: the test files, and the files that hold doctests
+    // only (a .rst / .md document has no module, its examples run in a VM of their own)
+    std::vector<std::string> run_files = found.files;
+    for (std::string const& path: found.doctest_files) {
+        bool is_document = true;
+        for (std::string const& file: found.files) {
+            is_document = is_document && file != path;
+        }
+        if (is_document && fs::path(path).extension().string() != ".py" &&
+            fs::path(path).extension().string() != ".ly") {
+            run_files.push_back(path);
+        }
+    }
+    run_files = sorted_unique(std::move(run_files));
+
     std::vector<TestFile> collected;
-    for (std::string const& path: files) {
+    for (std::string const& path: run_files) {
         TestFile file;
         file.path = path;
+        // a document is not a module: it is not parsed, not analysed and not run as a module,
+        // its doctests run in a VM of their own
+        std::string const ext = fs::path(path).extension().string();
+        file.document = ext == ".rst" || ext == ".md";
+        if (file.document) {
+            collected.push_back(file);
+            continue;
+        }
         analyse_file(file, options);
         collected.push_back(file);
     }
-
     // the files that could not be collected are reported, they are not run
     std::size_t broken = 0;
     for (TestFile const& file: collected) {
@@ -973,6 +1260,32 @@ int TestsCmd::main(argparse::ArgumentParser const& args) {
             broken += 1;
             std::cerr << "lython " << name << ": " << file.path << "\n" << file.error << "\n";
         }
+    }
+
+    // the doctests of every file that holds them, one item per docstring / text block. A file
+    // that is also a test file runs them in the VM of its tests, the others in a VM of their own
+    std::vector<DoctestRun> doctests;
+    for (std::string const& path: found.doctest_files) {
+        DoctestRun run;
+        run.path   = path;
+        run.blocks = doctest_blocks(path);
+        run.ids    = doctest_ids(path, run.blocks);
+        // a document (.rst / .md) is not a module: its examples run in an empty namespace, the
+        // ones of a source file in the globals of the module the file binds
+        run.document = fs::path(path).extension().string() != ".py" &&
+                       fs::path(path).extension().string() != ".ly";
+        bool       runs = false;
+        for (DoctestBlock const& block: run.blocks) {
+            bool runnable = false;
+            for (DoctestExample const& example: block.examples) {
+                DoctestDirective directive = example.directive;
+                directive.merge(block.module_default);
+                runnable = runnable || !directive.skip;
+            }
+            runs = runs || runnable;
+        }
+        run.all_skipped = !runs;
+        doctests.push_back(std::move(run));
     }
 
     std::vector<TestResult> results;
@@ -984,18 +1297,86 @@ int TestsCmd::main(argparse::ArgumentParser const& args) {
         }
         std::vector<FoundTest> tests;
         for (FoundTest const& test: file.tests) {
-            if (selected(test, options)) {
+            if (selected(test.id, options)) {
                 tests.push_back(test);
             }
         }
-        if (tests.empty()) {
+        // the doctests of the file, selected like the tests: `-k doctest` runs the examples and
+        // none of the tests, `-k TestStuff` none of the examples
+        DoctestRun selected_doctests;
+        for (DoctestRun const& run: doctests) {
+            if (run.path != file.path) {
+                continue;
+            }
+            selected_doctests.path     = run.path;
+            selected_doctests.document = run.document;
+            for (std::size_t k = 0; k < run.blocks.size(); k++) {
+                if (selected(run.ids[k], options)) {
+                    selected_doctests.blocks.push_back(run.blocks[k]);
+                    selected_doctests.ids.push_back(run.ids[k]);
+                }
+            }
+        }
+        if (tests.empty() && selected_doctests.blocks.empty()) {
             continue;
         }
         file.tests = tests;
-        run_file(file, options, results, reports, stop);
+        // a document is not a module: its examples run in a VM of their own, its file has no
+        // test to run
+        if (selected_doctests.document) {
+            run_doctest_document(selected_doctests, options, results, reports, stop);
+        } else {
+            run_file(file, options, results, reports, stop, selected_doctests);
+        }
         if (stop) {
             break;
         }
+    }
+
+    // the files that hold doctests only: a VM of their own, the module body runs first (the
+    // examples read the names it binds), then the examples of every block
+    for (DoctestRun& run: doctests) {
+        if (stop) {
+            break;
+        }
+        bool is_test_file = false;
+        for (TestFile const& file: collected) {
+            is_test_file = is_test_file || file.path == run.path;
+        }
+        if (is_test_file) {
+            continue;
+        }
+        // a document ran with the files above, in a VM of its own
+        if (run.document) {
+            continue;
+        }
+        // the selection is made here too: a file the -k substrings do not select is not run
+        std::vector<std::string> ids;
+        for (std::size_t k = 0; k < run.ids.size(); k++) {
+            if (selected(run.ids[k], options)) {
+                ids.push_back(run.ids[k]);
+            }
+        }
+        if (ids.empty()) {
+            continue;
+        }
+        DoctestRun selected_run;
+        selected_run.path     = run.path;
+        selected_run.ids      = ids;
+        for (std::size_t k = 0; k < run.ids.size(); k++) {
+            if (selected(run.ids[k], options)) {
+                selected_run.blocks.push_back(run.blocks[k]);
+            }
+        }
+        // a file whose examples are all `# doctest: +SKIP` holds no test to run: it is not run,
+        // and it is not "no tests" either when another file gave one
+        if (selected_run.blocks.empty() || selected_run.all_skipped) {
+            continue;
+        }
+        TestFile file;
+        file.path   = run.path;
+        file.module = module_name(run.path);
+        run_file(file, options, results, reports, stop, selected_run);
     }
 
     std::size_t failed = 0;
