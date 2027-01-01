@@ -195,12 +195,9 @@ A definition of another module is answered from that module. The AST of an impor
 owned by the importer of the store (``ImportLib::owns_mod``), so its ranges are converted with the
 text of the file the module was read from (``ImportLib::module_file``), never with the text of the
 client. The uri of a module is the uri the client opened it under when the server holds it as one
-of its documents, and the file the importer read it from otherwise. The two are not always the
-same string: the uri of a file the importer read is that path made absolute
-(``ImportLib::module_file``, ``file_uri``, ``src/lsp/navigation.cpp:56``), which on posix starts
-with a ``/`` of its own, so the same file is ``file:///tmp/x.py`` when the client opened it and
-``file:////tmp/x.py`` when the importer answered it. A client compares the uri of a location as a
-path, not as a string.
+of its documents, and the file the importer read it from otherwise, which is not always the same
+string for one file: a location the server builds from the file the importer read is written with a
+slash of its own (see the limits below).
 
 The references
 --------------
@@ -251,6 +248,13 @@ Known limits of the navigation
 * a module the server did not read from a file (a module of the runtime, a module that was not
   found) has no definition location: its ranges are not about a source the client can open. Its
   references are still answered, from the documents that hold it;
+* the uri of a location the importer builds is written with a doubled slash: the file is made
+  absolute and prefixed with ``file://``, so on posix it is ``file:////tmp/x.py`` where the uri the
+  client opened the same file under is ``file:///tmp/x.py``. Measured in the flow of
+  ``tests/cli/lsp_document_flow.py``: the two references of the imported name are
+  ``file:////…/main.py``, while the definition of that use and the declaration of the references
+  are ``file:///…/pkg/greeter.py``. The two strings name one file, so a client compares a uri as a
+  path until this is fixed (b7b7f8818417);
 * the type parameters of ``def f[T]()`` are read as names of the scope around the ``def``;
 * a definition of another module is answered from the file the importer read: an unsaved change
   of that module in the client moves no range;
