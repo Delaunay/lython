@@ -195,7 +195,12 @@ A definition of another module is answered from that module. The AST of an impor
 owned by the importer of the store (``ImportLib::owns_mod``), so its ranges are converted with the
 text of the file the module was read from (``ImportLib::module_file``), never with the text of the
 client. The uri of a module is the uri the client opened it under when the server holds it as one
-of its documents, and the file the importer read it from otherwise.
+of its documents, and the file the importer read it from otherwise. The two are not always the
+same string: the uri of a file the importer read is that path made absolute
+(``ImportLib::module_file``, ``file_uri``, ``src/lsp/navigation.cpp:56``), which on posix starts
+with a ``/`` of its own, so the same file is ``file:///tmp/x.py`` when the client opened it and
+``file:////tmp/x.py`` when the importer answered it. A client compares the uri of a location as a
+path, not as a string.
 
 The references
 --------------
@@ -226,6 +231,11 @@ and whatever ``includeDeclaration`` says: the declaration is only the definition
 ``def`` / ``class``, or the target of the assignment that binds a name), answered once and only
 when the client asked for it. The alias ``y`` is a reference only under its own word (see the
 limits below).
+
+A definition that is used nowhere has no reference: the answer is ``null``, not an empty array
+(``references``, ``src/lsp/navigation.cpp``). ``context.includeDeclaration`` does not change that:
+the declaration of a name that is used nowhere is answered only when the client asked for it, and
+then it is the one location of the answer.
 
 A ``Name`` that is not the module level binding of its word is a local: it is not a reference of
 the module name it shadows, and its definition is not answered. The scopes are the ones of the code
