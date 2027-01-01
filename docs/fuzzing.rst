@@ -272,7 +272,8 @@ nothing else. With no argument ``fuzz_test`` is the CI set:
 * ``FUZZ_no_crash`` — 10 seeds of ``module``, 10 of ``statement``, 10 of ``expr`` and 5 each of
   ``assign``, ``for_``, ``if_``, ``functiondef``, ``classdef``, ``pattern`` (60 programs)
 * ``FUZZ_mutations``, ``FUZZ_mutations_strict_cli`` — the 16 seeds 0, 1, 2, 4, 5, 6, 7, 8, 9,
-  12, 13, 15, 16, 17, 18, 19 of ``typed_program``
+  12, 13, 15, 16, 17, 18, 19 of ``typed_program``: not every seed of 0..19, seeds 3, 10, 11 and
+  14 are left out of the curated list (see `The seeds, the ctests and the long sweep`_)
 * ``FUZZ_mutations_corpus`` — the checked-in corpus, no seed at all
 
 Four ctests run them, all with the label ``fuzz``: ``fuzz`` runs the whole binary, and
@@ -292,7 +293,8 @@ off the command line and keeps them out of Catch2's way):
 * ``--count <n>`` — the ``n`` seeds ``base .. base + n - 1`` of **every** sweep, whatever the
   size of its fixed set: ``--count 2000`` walks 2000 seeds of ``typed_program``, of ``module``
   and of each mutation sweep, not the 101 / 8 / 16 of the CI set. ``--count 0`` keeps the fixed
-  set of each case (moved by ``--seed-base``)
+  set of each case (moved by ``--seed-base``). The mutation sweeps keep their curated list when
+  no ``--count`` is given, so they never walk a seed the list leaves out
 
 ::
 
@@ -321,14 +323,21 @@ of their own, so a shorter sweep does not need the Makefile::
    cmake -B build/build/Debug -DFUZZ_COUNT=200
    cmake --build build/build/Debug --target fuzz-long
 
-The sweep is red on seeds it has never walked before, which is what it is for: the
-``delete_definition`` mutants of the seeds 100006 and 100007 are accepted by lython, and both
-are written to ``fuzz_failures/`` with their decision path -- that is the program a ticket about
-them carries. The same happens on seeds the CI set already holds (``typed_program`` seeds 10 and
-14: ``FUZZ_mutations`` and ``FUZZ_mutations_strict_cli`` are red on them), so the red is the
-mutation engine's and not the sweep's; the gap is a ticket of its own. A sweep that found nothing
-at all would be a sweep that checked nothing, and the cases say so (``FUZZ_mutations`` fails when
-every mutant of its seeds was skipped).
+The mutation sweeps walk the sixteen seeds of the CI set when no ``--count`` is given, and the
+seeds ``base .. base + n - 1`` when one is: ``--seed-base 100000`` alone is the sixteen moved,
+``--seed-base 100000 --count 2000`` the 2000 of ``make fuzz-long``. The sixteen are a curated
+list and not 0..15: seeds 3, 10, 11 and 14 are left out because the mutation engine cannot apply
+a mutation to the programs those seeds generate (``delete_definition`` on them picks a name that
+is assigned again later, so the mutant is a valid program and the case fails although lython is
+right). A long sweep walks every seed and is red on what the curated list never reached, so
+``make fuzz-long`` is red today and exits non-zero: the ``delete_definition`` mutants of the
+seeds 100006 and 100007 are accepted by lython, and of the 200 seeds 500000..500199 that
+``FUZZ_COUNT=200 FUZZ_SEED_BASE=500000`` walks, nine (500068, 500071, 500074, 500106, 500123,
+500131, 500137, 500170, 500171) are. Every one is written to ``fuzz_failures/`` with its
+decision path -- that is the program a ticket about them carries. The gap is the mutation
+engine's and not the sweep's, and it is a ticket of its own. A sweep that found nothing at all
+would be a sweep that checked nothing, and the cases say so (``FUZZ_mutations`` fails when every
+mutant of its seeds was skipped).
 
 Reproducing a failure
 ---------------------
@@ -382,19 +391,21 @@ of the program it came from):
 
 The mutant itself is read with the linter, which is the same analysis the case ran. The saved
 file is a program as it is: every header line and the note of the failure are ``#`` comments, so
-nothing has to be stripped first (the note is one line, and what the check adds to it is folded
-onto it):
+nothing has to be stripped first. The note is one line -- what the check adds to it is folded
+onto it, and the diagnostic the note ends with is folded too, so a note that quotes a source line
+stays a comment. The mutant is a program of its own and not a clean one, so ``lython lint`` on it
+reports the diagnostic the case expected (or nothing, when the gap is that lython accepted it):
 
 ::
 
-   $ lython lint fuzz_failures/delete_definition_typed_program_10_0.py
+   $ lython lint fuzz_failures/delete_definition_typed_program_500068_500068.py
    (no output: the mutant parses and sema finds nothing -- that is the gap, ticket 0884198f)
 
-   $ head -5 fuzz_failures/delete_definition_typed_program_10_0.py
-   # rule: typed_program seed: 10
+   $ head -5 fuzz_failures/delete_definition_typed_program_500068_500068.py
+   # rule: typed_program seed: 500068
    # depth: 4 budget: 120
-   # path: 1,1,0,4,1,2,...
-   # mutation delete_definition on typed_program seed 10 (line 1: i0: int = 0) -- expected E-name-undefined line -1, got (none) the mutant is accepted
+   # path: 0,3,0,4,4,5,1,2,...
+   # mutation delete_definition on typed_program seed 500068 (line 1: i0: int = 0) -- expected E-name-undefined line -1, got (none) the mutant is accepted
 
 A crash found is its own ticket, with the minimized program attached: the ``.py`` in
 ``fuzz_failures/`` is exactly that program, and the ``.path`` is what makes it reproducible
