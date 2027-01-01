@@ -645,6 +645,7 @@ llvm::FunctionType* LLVMGen::functiontype(Arrow_t* n, int depth) {
     return arrow;
 }
 ExprRet LLVMGen::builtintype(BuiltinType_t* n, int depth) { return ExprRet(); }
+ExprRet LLVMGen::typevartype(TypeVarType_t* n, int depth) { return ExprRet(); }
 ExprRet LLVMGen::tupletype(TupleType_t* n, int depth) { return ExprRet(); }
 ExprRet LLVMGen::settype(SetType_t* n, int depth) { return ExprRet(); }
 ExprRet LLVMGen::classtype(ClassType_t* n, int depth) { return ExprRet(); }

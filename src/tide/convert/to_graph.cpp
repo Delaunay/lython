@@ -190,6 +190,10 @@ ExprRet ToGraph::builtintype(BuiltinType_t* n, int depth) {
     GraphNodeBase* graph = new_object<GraphNode>(n);
     return new_output(graph, depth);
 }
+ExprRet ToGraph::typevartype(TypeVarType_t* n, int depth) {
+    GraphNodeBase* graph = new_object<GraphNode>(n);
+    return new_output(graph, depth);
+}
 ExprRet ToGraph::tupletype(TupleType_t* n, int depth) {
     GraphNodeBase* graph = new_object<GraphNode>(n);
     return new_output(graph, depth);

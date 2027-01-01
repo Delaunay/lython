@@ -13,6 +13,8 @@ capability                      what the server answers
 =============================== ===============================================
 ``textDocumentSync``            ``1``: the documents are synchronised in full
 ``hoverProvider``               ``textDocument/hover`` is answered
+``definitionProvider``          ``textDocument/definition`` is answered
+``referencesProvider``          ``textDocument/references`` is answered
 =============================== ===============================================
 
 The documents
@@ -63,10 +65,11 @@ definition, as markdown::
     Say hello.
 
 The word under the cursor is the innermost ``Name`` node that covers it, the attribute of an
-``Attribute`` (``pt.x``), the name of a ``def`` / ``class``, or the name of a parameter on the line
-of its ``def`` (the last two are identifiers of the source, not nodes of the AST: their word is
-looked for in the line, as a whole word after the keyword, so ``def f`` and ``self.s`` find their
-own ``f`` and ``s``).
+``Attribute`` (``pt.x``), the name of a ``def`` / ``class``, a word of an import statement, or the
+name of a parameter on the line of its ``def`` (those are identifiers of the source, not nodes of
+the AST: their word is looked for in the line, as a whole word after the keyword, so ``def f`` and
+``self.s`` find their own ``f`` and ``s``). The order of the words of one line is written once, in
+"The word under the cursor" below.
 
 The type of a name is the one sema stored on the node when it resolved it, so the hover is about
 the scope the name was resolved in: a local, the use of a parameter or a method of the same name
@@ -91,3 +94,129 @@ Known limits
   of its own has no hover there (its uses do);
 * the hover of a method shows the signature sema bound to it (its first argument is the class);
 * a name that is not bound (undefined) and a document that was never opened have no hover.
+
+The word under the cursor
+-------------------------
+
+The hover and the navigation read the word under the cursor with the same pass
+(``name_at``, ``src/lsp/lsp.h``), so both answer the same word. The word is, in this order:
+
+* a word of an import statement (``import m``, ``from m import x``, ``from m import x as y``):
+  those words are identifiers of the source, not nodes of the AST. Each ``Alias`` of the names of
+  the statement carries the location of its own word (the parser gives the location of the whole
+  alias, the path and its ``as name``), so the word is looked for as a whole word at that column:
+  ``from greeter import greet`` takes the ``greet`` of the alias and not the ``greeter`` of the
+  module. The name of the module a statement names carries no location of its own, so its word is
+  the first word of the line, and it is answered only when no name of the same line is under the
+  cursor;
+* the name of a ``def`` / ``class`` on its line;
+* the attribute of an ``Attribute`` (``pt.x``);
+* the innermost ``Name`` node that covers the cursor;
+* the name of a parameter on the line of its ``def`` (last: a parameter never beats the name of a
+  definition on the same word).
+
+The definition
+--------------
+
+``textDocument/definition`` answers with an **array of one location** (LSP allows a single
+location or an array; the array is the one this server answers, so a client reads one shape)::
+
+    [{"uri": "file:///greeter.py", "range": {"start": {"line": 0, "character": 4},
+                                             "end": {"line": 0, "character": 9}}}]
+
+The word is mapped to the definition it is bound to:
+
+* a ``Name``: the target of the assignment that binds it, the definition of the value of its
+  binding (``document.sema->bindings.find(id)``) when the binding has no target of its own. A name
+  an import binds is answered by the definition of the word of that import (the last import
+  statement that binds it): the target ``c`` of ``c = d = 3``, not the value ``3``, so the import
+  word and every use of it share one definition. A module that was not found gives no definition,
+  even when another import names a module that holds the same name;
+* the name of a ``def`` / ``class``: the definition itself;
+* a parameter: the definition it belongs to;
+* an ``Attribute``: the statement sema resolved it to (``attr->resolved->stmt``);
+* a word of an import: the binding sema made for the word (``from m import x`` binds ``x`` to the
+  definition of ``x`` in ``m``, ``import m`` binds ``m`` to the module of ``m``).
+
+The word of an import is the word of the source the cursor is inside: the name of an import and its
+alias are answered by the definition they bind, and the name of the module the statement names is
+answered by the module itself. When the word names no binding of its own (the module of a
+``from m import x``, a relative import, a module sema did not read) the definition is the one the
+module the statement names holds under that word: the module is the tree of the first name of the
+statement whose value is a node of another module (``GCObject::tree_root``).
+
+The range of the answer is the word of the definition, not the whole statement: the name of a
+``def`` / ``class`` (looked for after its keyword), the target of an assignment, or the word of the
+value the name is bound to. The value of a binding is the *expression* a name is bound to, and the
+definition of a name is the word that binds it, so the definition of ``message`` in
+``message = greet("world")`` is the target ``message`` of that assignment (``3:0-3:7``), not the
+value ``greet("world")``; a definition whose word cannot be found in its source falls back to the
+range of the node. A module carries no word of its own: the definition of the module an import
+names is the whole file that module was read from.
+
+A definition of another module is answered from that module. The AST of an imported module is
+owned by the importer of the store (``ImportLib::owns_mod``), so its ranges are converted with the
+text of the file the module was read from (``ImportLib::module_file``), never with the text of the
+client. The uri of a module is the uri the client opened it under when the server holds it as one
+of its documents, and the file the importer read it from otherwise.
+
+The references
+--------------
+
+``textDocument/references`` answers with an array of ``{"uri", "range"}`` locations: every place
+the definition is used, in every document the server holds. ``context.includeDeclaration`` (false
+by default) adds the declaration itself, as the last location and only then: the declaration is
+never a use of itself, so it is not answered when the client does not ask for it.
+
+The references are looked for under the word under the cursor, which is the word the uses carry:
+the alias of ``from m import shout as yell`` is used as ``yell``, and the ``def`` it names carries
+the word ``shout``, which is not a word of the document that reads it. The attribute of ``pt.x`` is
+looked for under the word of the attribute: the word of the value of the attribute
+(``nav_greeter`` of ``nav_greeter.shout``) is not a use of the declaration the attribute resolves
+to.
+
+The references are looked for in the module the definition belongs to (the module of an import is
+the module that defines the name) and in the documents that read it: the document of that module
+itself, under the uri the client opened it under, the document of the file that module was read
+from, and the documents that hold a binding whose value is a node of it or of another tree of the
+same file (a binding sema made without a value reads the module the import that binds it names).
+Two documents that do not import each other are not readers of each other. A reference is the word
+of the name of the definition (a ``def`` / ``class``), the word of an ``Attribute`` whose attribute
+is that name, every ``Name`` of a document that carries the name it is bound to and is not bound by
+a scope of its own (see below), and the word ``x`` of an import that names the definition
+(``from m import x``, ``from m import x as y``). That word is a reference from every cursor position
+and whatever ``includeDeclaration`` says: the declaration is only the definition itself (the
+``def`` / ``class``, or the target of the assignment that binds a name), answered once and only
+when the client asked for it. The alias ``y`` is a reference only under its own word (see the
+limits below).
+
+A ``Name`` that is not the module level binding of its word is a local: it is not a reference of
+the module name it shadows, and its definition is not answered. The scopes are the ones of the code
+query library (``tooling::local_names``, ``src/tooling/module.h``, python's LEGB rule): a ``def``,
+a ``lambda``, a comprehension or a ``class`` body binds a word with a parameter, a target
+(assignment, ``for``, ``with``, ``del``, ``except ... as``, a ``match`` capture), an import (the
+first component of ``import a.b``) or a nested ``def`` / ``class``; ``global`` keeps the module
+binding, and a class body is not seen from its methods.
+
+Known limits of the navigation
+------------------------------
+
+* a module the server did not read from a file (a module of the runtime, a module that was not
+  found) has no definition location: its ranges are not about a source the client can open. Its
+  references are still answered, from the documents that hold it;
+* the type parameters of ``def f[T]()`` are read as names of the scope around the ``def``;
+* a definition of another module is answered from the file the importer read: an unsaved change
+  of that module in the client moves no range;
+* the references are looked for in the documents the server holds, not in the workspace of the
+  client: a use in a file that was never opened is not found;
+* a local or a parameter used inside a function body has no definition and no references: sema
+  drops the scope of a function when it finishes with it (``Scope::~Scope``), so
+  ``Bindings::find`` cannot see it. A local that shadows a name of the module is not answered
+  either. The hover answers those words, from the type sema
+  stored on the node;
+* the references of a definition do not follow an ``as`` alias of an import: the alias of
+  ``from m import shout as yell`` carries the word ``yell``, so it is a reference of the ``def``
+  ``shout`` only when the references are asked for under the word ``yell`` (the cursor on the
+  alias), not under the word ``shout`` (the cursor on the ``def``);
+* a name sema does not bind is not answered: the bindings sema keeps are the ones of the scope it
+  left open when it read the document, so a name whose binding was dropped has none.

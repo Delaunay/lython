@@ -5,10 +5,12 @@
 #include "rvm/compiler.h"
 #include "rvm/loop.h"
 #include "rvm/vm.h"
+#include "os/env.h"
 
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <mutex>
@@ -291,6 +293,80 @@ TEST_CASE("RVM_compile_errors") {
             "SyntaxError: cannot assign to yield expression (line 2)\n");
     REQUIRE(error("def f():\n    for (yield) in x:\n        pass\n") ==
             "SyntaxError: cannot assign to yield expression (line 2)\n");
+    // the suggestion follows python's `operand = operand`: a parenthesized expression is an atom,
+    // an unparenthesized Compare / BoolOp / IfExp / Lambda / NamedExpr is not one as a target
+    REQUIRE(error("(a if b else c) = 1\n") ==
+            "SyntaxError: cannot assign to conditional expression here. Maybe you meant '==' instead of '='? (line 1)\n");
+    REQUIRE(error("(a < b) = 1\n") ==
+            "SyntaxError: cannot assign to comparison here. Maybe you meant '==' instead of '='? (line 1)\n");
+    REQUIRE(error("(a and b) = 1\n") ==
+            "SyntaxError: cannot assign to expression here. Maybe you meant '==' instead of '='? (line 1)\n");
+    REQUIRE(error("(lambda: 1) = 1\n") ==
+            "SyntaxError: cannot assign to lambda here. Maybe you meant '==' instead of '='? (line 1)\n");
+    REQUIRE(error("(x := 1) = 2\n") ==
+            "SyntaxError: cannot assign to named expression here. Maybe you meant '==' instead of '='? (line 1)\n");
+    REQUIRE(error("f() = x if True else 1\n") ==
+            "SyntaxError: cannot assign to function call here. Maybe you meant '==' instead of '='? (line 1)\n");
+    // the same expressions as a target without their parentheses are not operands
+    REQUIRE(error("a if b else c = 1\n") ==
+            "SyntaxError: cannot assign to conditional expression (line 1)\n");
+    REQUIRE(error("a < b = 1\n") == "SyntaxError: cannot assign to comparison (line 1)\n");
+    REQUIRE(error("a == b = 1\n") == "SyntaxError: cannot assign to comparison (line 1)\n");
+    REQUIRE(error("a and b = 1\n") == "SyntaxError: cannot assign to expression (line 1)\n");
+    REQUIRE(error("lambda: 1 = 1\n") == "SyntaxError: cannot assign to lambda (line 1)\n");
+    REQUIRE(error("(a if b else c) = 1 = 2\n") ==
+            "SyntaxError: cannot assign to conditional expression (line 1)\n");
+    // a lambda is not an operand as a target nor as a value: the value only has to *start* with
+    // one (`f() = (lambda: 1)`, `f() = (x := 1)`, `f() = (yield)` are groups, so atoms)
+    REQUIRE(error("f() = lambda: 1\n") == "SyntaxError: cannot assign to function call (line 1)\n");
+    REQUIRE(error("f() = lambda: 1, 2\n") == "SyntaxError: cannot assign to function call (line 1)\n");
+    REQUIRE(error("f() = lambda: 1 if c else 2\n") ==
+            "SyntaxError: cannot assign to function call (line 1)\n");
+    REQUIRE(error("f() = (lambda: 1)\n") ==
+            "SyntaxError: cannot assign to function call here. Maybe you meant '==' instead of '='? (line 1)\n");
+    REQUIRE(error("f() = (x := 1)\n") ==
+            "SyntaxError: cannot assign to function call here. Maybe you meant '==' instead of '='? (line 1)\n");
+    // an unparenthesized `not`, `*a` and a yield are not operands as a value either
+    REQUIRE(error("f() = not x\n") == "SyntaxError: cannot assign to function call (line 1)\n");
+    REQUIRE(error("f() = not a and b\n") == "SyntaxError: cannot assign to function call (line 1)\n");
+    REQUIRE(error("f() = *a\n") == "SyntaxError: cannot assign to function call (line 1)\n");
+    // the value of a tuple is tested by its first element
+    REQUIRE(error("f() = not a, b\n") == "SyntaxError: cannot assign to function call (line 1)\n");
+    REQUIRE(error("f() = *a, b\n") == "SyntaxError: cannot assign to function call (line 1)\n");
+    REQUIRE(error("def f():\n    f() = yield\n") ==
+            "SyntaxError: cannot assign to function call (line 2)\n");
+    REQUIRE(error("def f():\n    f() = yield x\n") ==
+            "SyntaxError: cannot assign to function call (line 2)\n");
+    REQUIRE(error("def f():\n    f() = yield from x\n") ==
+            "SyntaxError: cannot assign to function call (line 2)\n");
+    REQUIRE(error("def f():\n    f() = (yield)\n") ==
+            "SyntaxError: cannot assign to function call here. Maybe you meant '==' instead of '='? (line 2)\n");
+    // a value that only starts with an operand: the comparison, the boolop and the ifexp are
+    // recursed into, the tuple value is tested by its first element
+    REQUIRE(error("f() = a < b\n") ==
+            "SyntaxError: cannot assign to function call here. Maybe you meant '==' instead of '='? (line 1)\n");
+    REQUIRE(error("f() = a and b\n") ==
+            "SyntaxError: cannot assign to function call here. Maybe you meant '==' instead of '='? (line 1)\n");
+    REQUIRE(error("f() = a if b else c, d\n") ==
+            "SyntaxError: cannot assign to function call here. Maybe you meant '==' instead of '='? (line 1)\n");
+    REQUIRE(error("f() = (not x)\n") ==
+            "SyntaxError: cannot assign to function call here. Maybe you meant '==' instead of '='? (line 1)\n");
+    // `None`, `True` and `False` are atoms: `f() = None` gets the suggestion, `(None) = 1` too
+    REQUIRE(error("f() = None\n") ==
+            "SyntaxError: cannot assign to function call here. Maybe you meant '==' instead of '='? (line 1)\n");
+    REQUIRE(error("(None) = 1\n") ==
+            "SyntaxError: cannot assign to None here. Maybe you meant '==' instead of '='? (line 1)\n");
+    REQUIRE(error("None = 1\n") == "SyntaxError: cannot assign to None (line 1)\n");
+    // a generator expression is never an operand: `(x for x in y)` is a group, `((x for x in y))`
+    // is one
+    REQUIRE(error("(x for x in y) = 1\n") == "SyntaxError: cannot assign to generator expression (line 1)\n");
+    REQUIRE(error("((x for x in y)) = 1\n") ==
+            "SyntaxError: cannot assign to generator expression here. Maybe you meant '==' instead of '='? (line 1)\n");
+    REQUIRE(error("[x for x in y] = 1\n") ==
+            "SyntaxError: cannot assign to list comprehension here. Maybe you meant '==' instead of '='? (line 1)\n");
+    // the parentheses of a target list are not in the AST: `(f(), g()) = x` and `f(), g() = x`
+    // are both a single target, only the last one gets the suggestion
+    REQUIRE(error("(f(), g()) = x\n") == "SyntaxError: cannot assign to function call (line 1)\n");
     // __debug__ is a constant: nothing can bind it
     for (char const* code: {"__debug__ = 1\n",
                             "a.__debug__ = 1\n",
@@ -1640,5 +1716,249 @@ TEST_CASE("RVM_strict_sema") {
         INFO(r.error);
         REQUIRE(r.ok);
         REQUIRE(out.str() == "caught\n");
+    }
+}
+
+// VM::strict_sema and the imports: a module the VM cannot import (none of its loaders, none of
+// the directories of sys.path -- VM::search_path -- the native modules, the frozen ones and the
+// library has it) is a ModuleNotFoundError even though its content stays unknown; the modules it
+// can import are silent
+TEST_CASE("RVM_strict_sema_imports") {
+    outlog().disable_all();
+    std::string const missing = "try:\n"
+                                "    import no_such_module_xyz\n"
+                                "except ModuleNotFoundError:\n"
+                                "    print('caught')\n";
+    std::string const provided = "import math, json, collections, os.path\n"
+                                 "from collections import OrderedDict\n"
+                                 "print('ok')\n";
+
+    {
+        // without --strict the diagnostic is a runtime error the program catches
+        rvm::VM           vm;
+        std::stringstream out;
+        vm.out           = &out;
+        rvm::RunResult r = vm.run_source(missing, "strict.py");
+        INFO(r.error);
+        REQUIRE(r.ok);
+        REQUIRE(out.str() == "caught\n");
+    }
+    {
+        rvm::VM           vm;
+        std::stringstream out;
+        vm.out           = &out;
+        vm.strict_sema   = true;
+        rvm::RunResult r = vm.run_source(missing, "strict.py");
+        REQUIRE(!r.ok);
+        REQUIRE(out.str().empty());
+        INFO(r.error);
+        REQUIRE(r.error.find("strict.py:2: ModuleNotFoundError: No module named 'no_such_module_xyz'") !=
+                std::string::npos);
+        REQUIRE(r.error.find("1 error(s) (--strict)") != std::string::npos);
+    }
+    {
+        // `from m import thing`: the module is reported once, the name it binds is not reported
+        // again (its type is unknown)
+        rvm::VM           vm;
+        std::stringstream out;
+        vm.out           = &out;
+        vm.strict_sema   = true;
+        rvm::RunResult r = vm.run_source("from no_such_module_xyz import thing\nthing()\n", "strict.py");
+        REQUIRE(!r.ok);
+        INFO(r.error);
+        REQUIRE(r.error.find("1 error(s) (--strict)") != std::string::npos);
+    }
+    {
+        // the modules the VM provides: native, library, dotted names
+        rvm::VM           vm;
+        std::stringstream out;
+        vm.out           = &out;
+        vm.strict_sema   = true;
+        rvm::RunResult r = vm.run_source(provided, "strict.py");
+        INFO(r.error);
+        REQUIRE(r.ok);
+        REQUIRE(out.str() == "ok\n");
+    }
+    {
+        // a module of the program: the loaders of the VM (here a memory file system) find it
+        auto fs = std::make_shared<rvm::MemoryFileSystem>();
+        fs->add("/lib/strict_mod.py", "x = 1\n");
+        rvm::VM           vm;
+        std::stringstream out;
+        vm.out           = &out;
+        vm.strict_sema   = true;
+        vm.loaders.push_back(rvm::memory_loader(fs));
+        vm.path.push_back("/lib");  // the directory of the program, on sys.path
+        rvm::RunResult r = vm.run_source("import strict_mod\nprint(strict_mod.x)\n", "strict.py");
+        INFO(r.error);
+        REQUIRE(r.ok);
+        REQUIRE(out.str() == "1\n");
+    }
+    {
+        // the current directory is on sys.path ("." the importer appends): a module there is
+        // found. The script is in ANOTHER directory, so the only way to find it is "."
+        std::filesystem::path const base = std::filesystem::temp_directory_path() / "rvm_strict_cwd";
+        std::filesystem::path const here = base / "here";
+        std::filesystem::path const other = base / "other";
+        std::filesystem::remove_all(base);
+        std::filesystem::create_directories(here);
+        std::filesystem::create_directories(other);
+        {
+            std::ofstream file(here.string() + "/cwdmod.py");
+            file << "x = 4\n";
+        }
+        std::filesystem::path const script = other.string() + "/strict.py";
+        std::filesystem::current_path(here);
+        rvm::VM           vm;
+        std::stringstream out;
+        vm.out           = &out;
+        vm.strict_sema   = true;
+        rvm::RunResult r = vm.run_source("import cwdmod\nprint(cwdmod.x)\n", script.string());
+        std::filesystem::current_path(std::filesystem::temp_directory_path());
+        std::filesystem::remove_all(base);
+        INFO(r.error);
+        REQUIRE(r.ok);
+        REQUIRE(out.str() == "4\n");
+    }
+    {
+        // a namespace package (PEP 420): `import nspkg` is the bare directory without
+        // __init__.py, found by the loader's namespace_portions only
+        auto fs = std::make_shared<rvm::MemoryFileSystem>();
+        fs->add("/lib/nspkg/m.py", "x = 2\n");
+        rvm::VM           vm;
+        std::stringstream out;
+        vm.out           = &out;
+        vm.strict_sema   = true;
+        vm.loaders.push_back(rvm::memory_loader(fs));
+        vm.path.push_back("/lib");  // the directory of the program, on sys.path
+        rvm::RunResult bare = vm.run_source("import nspkg\nprint(nspkg.__path__)\n", "strict.py");
+        INFO(bare.error);
+        REQUIRE(bare.ok);
+        REQUIRE(out.str() == "['/lib/nspkg']\n");
+    }
+    {
+        // a loader the VM was not granted (no FileRead: the disk loaders never run, VM::import
+        // raises ModuleNotFoundError): a module that IS on the disk is reported by --strict too,
+        // and the same VM with FileRead is silent
+        std::filesystem::path const base = std::filesystem::temp_directory_path() / "rvm_strict_caps";
+        std::filesystem::remove_all(base);
+        std::filesystem::create_directories(base);
+        {
+            std::ofstream file(base.string() + "/capsmod.py");
+            file << "x = 5\n";
+        }
+        std::string const probe = "import capsmod\nprint(capsmod.x)\n";
+        {
+            rvm::VM vm{rvm::Capabilities{rvm::Capability::Output}};  // no FileRead
+            std::stringstream out;
+            vm.out           = &out;
+            vm.strict_sema   = true;
+            vm.loaders.push_back(std::make_shared<rvm::PathLoader>(std::make_shared<rvm::DiskFileSystem>()));
+            vm.path.push_back(base.string());
+            rvm::RunResult strict = vm.run_source(probe, "strict.py");
+            REQUIRE(!strict.ok);
+            INFO(strict.error);
+            REQUIRE(strict.error.find("No module named 'capsmod'") != std::string::npos);
+            REQUIRE(strict.error.find("1 error(s) (--strict)") != std::string::npos);
+        }
+        {
+            rvm::VM vm{rvm::Capabilities{rvm::Capability::Output, rvm::Capability::FileRead}};
+            std::stringstream out;
+            vm.out           = &out;
+            vm.strict_sema   = true;
+            vm.loaders.push_back(std::make_shared<rvm::PathLoader>(std::make_shared<rvm::DiskFileSystem>()));
+            vm.path.push_back(base.string());
+            rvm::RunResult r = vm.run_source(probe, "strict.py");
+            INFO(r.error);
+            REQUIRE(r.ok);
+            REQUIRE(out.str() == "5\n");
+        }
+        std::filesystem::remove_all(base);
+    }
+    {
+        // a module already in sys.modules: `import __main__` (the module the VM runs is in the
+        // table before its code runs, python does the same) and a module of a first run imported
+        // again by a second one
+        rvm::VM           vm;
+        std::stringstream out;
+        vm.out           = &out;
+        vm.strict_sema   = true;
+        rvm::RunResult r = vm.run_source("import __main__\nprint('ok')\n", "strict.py");
+        INFO(r.error);
+        REQUIRE(r.ok);
+        REQUIRE(out.str() == "ok\n");
+        rvm::RunResult again = vm.run_source("import __main__\nprint('again ok')\n", "strict.py");
+        INFO(again.error);
+        REQUIRE(again.ok);
+        REQUIRE(out.str() == "ok\nagain ok\n");
+    }
+    {
+        // the directories of LYTHONPATH are on sys.path (prepare_sys): a module there is found
+        std::string const dir = (std::filesystem::temp_directory_path() / "rvm_strict_sema_path").string();
+        std::filesystem::remove_all(dir);
+        std::filesystem::create_directories(dir);
+        {
+            std::ofstream file(dir + "/lpmod.py");
+            file << "x = 3\n";
+        }
+        lython::os::setenv("LYTHONPATH", dir);
+        rvm::VM           vm;
+        std::stringstream out;
+        vm.out           = &out;
+        vm.strict_sema   = true;
+        rvm::RunResult r = vm.run_source("import lpmod\nprint(lpmod.x)\n", "strict.py");
+        lython::os::unsetenv("LYTHONPATH");
+        std::filesystem::remove_all(dir);
+        INFO(r.error);
+        REQUIRE(r.ok);
+        REQUIRE(out.str() == "3\n");
+    }
+    {
+        // the live sys.path: the program appends a directory and imports a module of it, and
+        // THAT module imports one of the appended directory. The first import is compiled before
+        // the append runs, the second one after: its sema reads the sys.path the program filled
+        std::filesystem::path const base = std::filesystem::temp_directory_path() / "rvm_strict_live_path";
+        std::filesystem::path const prog = base / "prog";
+        std::filesystem::path const extra = base / "extra";
+        std::filesystem::remove_all(base);
+        std::filesystem::create_directories(prog);
+        std::filesystem::create_directories(extra);
+        {
+            std::ofstream file(prog.string() + "/amod.py");
+            file << "import bmod\ny = bmod.x\n";
+        }
+        {
+            std::ofstream file(extra.string() + "/bmod.py");
+            file << "x = 9\n";
+        }
+        std::string const main = "import sys\n"
+                                 "sys.path.append(\"" + extra.generic_string() + "\")\n"
+                                 "import amod\n"
+                                 "print('live ok', amod.y)\n";
+        // the path is inside a python string literal: a native windows path ("C:\\Users\\...")
+        // would be a lexer error (\U escape), so the source carries the generic form
+        REQUIRE(main.find('\\') == std::string::npos);
+        rvm::VM           vm;
+        std::stringstream out;
+        vm.out           = &out;
+        vm.strict_sema   = true;
+        rvm::RunResult r = vm.run_source(main, prog.string() + "/main.py");
+        std::filesystem::remove_all(base);
+        INFO(r.error);
+        REQUIRE(r.ok);
+        REQUIRE(out.str() == "live ok 9\n");
+    }
+    {
+        // a module of the comptime module is judged after the folding: the post-fold sema answers
+        // the imports the same way
+        rvm::VM           vm;
+        std::stringstream out;
+        vm.out           = &out;
+        vm.strict_sema   = true;
+        rvm::RunResult r = vm.run_source("import comptime as ct\nimport no_such_module_xyz\n", "strict.py");
+        REQUIRE(!r.ok);
+        INFO(r.error);
+        REQUIRE(r.error.find("No module named 'no_such_module_xyz'") != std::string::npos);
+        REQUIRE(r.error.find("1 error(s) (--strict)") != std::string::npos);
     }
 }

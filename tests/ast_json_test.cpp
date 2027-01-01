@@ -37,6 +37,21 @@ std::unique_ptr<Module> parse(String const& code, bool analyse) {
     return mod;
 }
 
+// the document of a program and the tree it was made from. The tree is kept so the document can
+// be read back
+struct Parsed {
+    json::Value             document;
+    std::unique_ptr<Module> module;
+};
+
+Parsed program(String const& code) {
+    auto   mod = parse(code, false);
+    Parsed parsed;
+    parsed.document = ast_json(mod.get());
+    parsed.module = std::move(mod);
+    return parsed;
+}
+
 // the nodes of the GC tree that were numbered by the parser, by id
 void tree_nodes(GCObject* obj, std::map<uint32, Node*>& nodes) {
     if (Node* node = dynamic_cast<Node*>(obj)) {
@@ -47,6 +62,19 @@ void tree_nodes(GCObject* obj, std::map<uint32, Node*>& nodes) {
     for (GCObject* child: obj->get_children()) {
         tree_nodes(child, nodes);
     }
+}
+
+// the members of the "fields" member of a document of a node
+std::map<std::string, json::Value> fields_of(json::Value const& document) {
+    std::map<std::string, json::Value> out;
+    json::Value const*                 fields = document.find("fields");
+    if (fields == nullptr) {
+        return out;
+    }
+    for (auto const& member: fields->as_object()) {
+        out[member.first] = member.second;
+    }
+    return out;
 }
 
 // the nodes the parser keeps in the GC tree but not in the AST: an `a; b` statement once its
@@ -385,6 +413,61 @@ TEST_CASE("AstJson_Fields") {
     CHECK(json::parse(json::dump(document)) == document);
 }
 
+// `ExprNode::parenthesized`: the parser flags the group of an expression read by
+// `parse_expression` (`(yield)`, `(yield from g)`), sema reads it for the "Maybe you meant '=='
+// instead of '='" suggestion. The flag is on the base of every expression and the export reads it
+// through a `Yield const*`: a shadowing field of its own would always report false
+TEST_CASE("AstJson_Parenthesized") {
+    char const* code =
+        "def f():\n"
+        "    x = yield\n"
+        "    y = (yield)\n"
+        "    z = yield from g\n"
+        "    w = (yield from g)\n"
+        "    v = a if b else c\n"
+        "    u = (a if b else c)\n";
+    auto mod = parse(code, false);
+
+    json::Value document = ast_json(mod.get());
+
+    // the `parenthesized` of every Yield / YieldFrom / IfExp, in the order of the document
+    std::vector<std::string> flags;
+    std::function<void(json::Value const&)> collect = [&](json::Value const& value) {
+        if (value.is_object()) {
+            json::Value const* kind = value.find("kind");
+            if (kind != nullptr && kind->is_string()) {
+                std::string const name = kind->as_string();
+                if (name == "Yield" || name == "YieldFrom") {
+                    json::Value const* fields = value.find("fields");
+                    REQUIRE(fields != nullptr);
+                    json::Value const* flag = fields->find("parenthesized");
+                    REQUIRE(flag != nullptr);
+                    REQUIRE(flag->is_bool());
+                    flags.push_back(name + "=" + (flag->as_bool() ? "true" : "false"));
+                }
+            }
+            for (auto const& member: value.as_object()) {
+                collect(member.second);
+            }
+            return;
+        }
+        if (value.is_array()) {
+            for (json::Value const& item: value.as_array()) {
+                collect(item);
+            }
+        }
+    };
+    collect(document);
+
+    // `yield` and `yield from g` are not parenthesized, the two groups are
+    CHECK(flags == std::vector<std::string>{
+                       "Yield=false",
+                       "Yield=true",
+                       "YieldFrom=false",
+                       "YieldFrom=true",
+                   });
+}
+
 // The types sema gives: the Arrow of a function, the type of the names, the type of the
 // constructor of a class. A module that was only parsed has no type anywhere
 TEST_CASE("AstJson_Types") {
@@ -456,11 +539,8 @@ TEST_CASE("AstJson_Types") {
     CHECK(nodes["ClassDef"]->find("type") == nullptr);
 }
 
-// Every program of tests/rvm: the document reads back as itself, every node of the module is in
-// it exactly once (but the parser's leftovers, see parser_leftover) and every node but the module
-// and the comments has a location
-TEST_CASE("AstJson_Programs") {
-    std::filesystem::path folder = std::filesystem::path(_SOURCE_DIRECTORY) / "tests" / "rvm";
+// the programs of a folder, sorted
+std::vector<std::filesystem::path> py_programs(std::filesystem::path const& folder) {
     std::vector<std::filesystem::path> programs;
     for (auto const& entry: std::filesystem::directory_iterator(folder)) {
         if (entry.path().extension() == ".py") {
@@ -468,6 +548,15 @@ TEST_CASE("AstJson_Programs") {
         }
     }
     std::sort(programs.begin(), programs.end());
+    return programs;
+}
+
+// Every program of tests/rvm: the document reads back as itself, every node of the module is in
+// it exactly once (but the parser's leftovers, see parser_leftover) and every node but the module
+// and the comments has a location
+TEST_CASE("AstJson_Programs") {
+    std::vector<std::filesystem::path> programs =
+        py_programs(std::filesystem::path(_SOURCE_DIRECTORY) / "tests" / "rvm");
     REQUIRE(programs.size() > 100);
 
     for (auto const& program: programs) {
@@ -534,4 +623,659 @@ TEST_CASE("AstJson_Programs") {
             CHECK((found || parser_leftover(node, nodes)));
         }
     }
+}
+
+// The programs of tests/cases and tests/rvm read back as the same tree: the document of every
+// program is imported and the imported tree is equal to the parsed one and re-exports as the same
+// document. A program is skipped only when the import does not read a kind it does not read (the
+// statements with a body, the patterns of a `match`, the type expressions sema makes: part 2 of
+// the ticket) or when the document nests deeper than the recursion limit; anything else is a
+// failure
+TEST_CASE("AstJson_Corpus") {
+    std::filesystem::path root = std::filesystem::path(_SOURCE_DIRECTORY);
+    std::vector<std::filesystem::path> programs;
+    for (std::filesystem::path const& folder: {root / "tests" / "cases" / "cases",
+                                               root / "tests" / "rvm"}) {
+        for (auto const& program: py_programs(folder)) {
+            programs.push_back(program);
+        }
+    }
+    REQUIRE(programs.size() > 100);
+
+    int  read = 0;
+    int  skipped = 0;
+    int  too_deep = 0;
+    for (auto const& program: programs) {
+        INFO(program.string());
+        StringBuffer reader(read_file(program));
+        Lexer        lex(reader);
+        Parser       parser(lex);
+        auto         mod = parser.parse_module();
+        std::unique_ptr<Module> tree(mod);
+        json::Value document = ast_json(tree.get());
+
+        std::unique_ptr<Module> imported;
+        try {
+            imported = import_module(document, ImportOptions());
+        } catch (AstJsonError const& error) {
+            std::string const message = error.what();
+            if (message.find("the import does not read the kind") != std::string::npos) {
+                ++skipped;
+                continue;
+            }
+            // a case file of the corpus is not a program: it holds the cases of the test runner
+            // (`# > case: ...`, `# >> code`), so the parser reports the errors of its text and the
+            // document of such a file is not read. The corpus is the programs of it that are
+            if (parser.has_errors()) {
+                ++skipped;
+                continue;
+            }
+            // the document nests deeper than the recursion limit: the import stops there. The
+            // stack of the program may be exhausted first (the corpus holds programs nested deeper
+            // than the limit of the import, and the passes of the test itself recurse over them)
+            if (message.find("nests deeper") != std::string::npos
+                || message.find("maximum recursion depth") != std::string::npos) {
+                ++too_deep;
+                continue;
+            }
+            FAIL("the import of the program failed: " << message);
+        } catch (json::ParseError const&) {
+            FAIL("the document of the program is not a document");
+        }
+        ++read;
+        // the same tree, and the same document again
+        CHECK(equal(tree.get(), imported.get()));
+        CHECK(ast_json(imported.get()) == document);
+    }
+    // the corpus is read as far as the kinds of part 1 go: the statements with a body (a def, a
+    // class, a loop, a `with`, a `try`, an `import`) and the annotated assignment are part 2, so a
+    // program that holds one is skipped and the corpus is the programs that hold none of them
+    INFO("read " << read << ", skipped " << skipped << ", too deep " << too_deep);
+    CHECK(read > 5);
+}
+
+// The document of a program reads back as the same tree: every node of the imported tree is equal
+// to the node of the parsed one (ast::equal), the kinds are the same and the ids of the imported
+// tree are the ones the document names
+TEST_CASE("AstJson_RoundTrip") {
+    // a program with one node of every kind the import reads. The statements with a body (a def,
+    // a class, a loop, a `with`, a `try`, an `import`) and the annotated assignment are part 2,
+    // so the nodes here are the expressions and the simple statements of a program that holds them
+    String const code = R"""(
+x += 1
+x -= 1
+x *= 1
+x /= 1
+x //= 1
+x %= 1
+x **= 1
+x <<= 1
+x >>= 1
+x &= 1
+x |= 1
+x ^= 1
+x @= 1
+del x
+x[0] = 1
+x[0:1] = 1
+x.a = 1
+x = 1
+x = y = 1
+print(*[1], 1, 2, k=1, **{1: 2})
+print(f"{x!r:>10} {y!s:8}")
+print({1: 2}, {3}, {4 for _ in ()}, (i for i in x), [i for i in x if i], {i: i for i in x})
+print(x if x else -x, (lambda: x)(), x @ y, x := y, x < y <= z, not x, -x, ~x, +x, x ** y,
+      x | y, x & y, x ^ y, x << y, x >> y, x // y, x % y, x / y, x * y, x - y, x + y)
+print((1, 2), [1], ...)
+a and b or not c
+x = {**a, "b": 1}
+y = lambda *c, d, e=2: a
+print(  # a comment inside the brackets of a call
+      1)
+x = 2  # the comment of a statement
+)"""
+;  // no annotated assignment here: it is part 2
+    Parsed const parsed = program(code);
+    json::Value const& document = parsed.document;
+    Module* const mod = parsed.module.get();
+
+    ImportOptions options;
+    options.assign_ids = true;
+    std::unique_ptr<Module> imported = import_module(json::parse(json::dump(document)), options);
+    REQUIRE(imported != nullptr);
+
+    // the same tree, and the same document: ast::equal does not compare the comments, the
+    // document of the imported tree holds them where the export put them
+    CHECK(equal(mod, imported.get()));
+    CHECK(ast_json(imported.get()) == document);
+    // the module of the document is the module the caller holds: the import makes no second module
+    // under it (a module under the module would hold the body of the document)
+    for (GCObject* child: imported->get_children()) {
+        CHECK(dynamic_cast<Module*>(child) == nullptr);
+    }
+    // the ids of the imported tree are the ones the document names, and every node of it has one
+    Array<uint32>      document_ids_list;
+    Array<std::string> no_range;
+    document_ids(document, document_ids_list, no_range);
+    std::sort(document_ids_list.begin(), document_ids_list.end());
+    std::map<uint32, Node*> made;
+    tree_nodes(imported.get(), made);
+    Array<uint32> made_ids;
+    for (auto const& [id, node]: made) {
+        made_ids.push_back(id);
+    }
+    std::sort(made_ids.begin(), made_ids.end());
+    std::ostringstream difference;
+    difference << "the ids of the imported tree are not the ones of the document";
+    INFO(difference.str());
+    CHECK(made_ids == document_ids_list);
+    // the document of the imported tree is the document of the parsed one
+    json::Value again = ast_json(imported.get());
+    CHECK(again == document);
+
+    // the same tree, imported without the ids: no node is numbered (they keep id 0, the id of a
+    // node made outside of a parse) and the sequence of the thread is left alone. The tree re-exports
+    // as the tree it was read from with every `id` written as 0
+    json::Value unnumbered;
+    std::function<json::Value(json::Value const&)> zero = [&](json::Value const& value) {
+        if (value.is_object()) {
+            json::Object members;
+            // only the id of a node is zeroed: `fields` holds an `id` of its own (the identifier
+            // of a Name, the alias of an import), and that one is a string
+            bool const node = value.find("kind") != nullptr;
+            for (auto const& member: value.as_object()) {
+                members.emplace_back(member.first,
+                                     node && member.first == "id" ? json::Value(int64(0))
+                                                                  : zero(member.second));
+            }
+            return json::Value(std::move(members));
+        }
+        if (value.is_array()) {
+            json::Array items;
+            for (json::Value const& item: value.as_array()) {
+                items.push_back(zero(item));
+            }
+            return json::Value(std::move(items));
+        }
+        return value;
+    };
+    unnumbered = zero(document);
+    options.assign_ids = false;
+    std::unique_ptr<Module> plain =
+        import_module(json::parse(json::dump(unnumbered)), options);
+    REQUIRE(plain != nullptr);
+    CHECK(equal(mod, plain.get()));
+    CHECK(plain->id == 0);
+    json::Value reexported = ast_json(plain.get());
+    CHECK(reexported == unnumbered);
+}
+
+// The values of the codec: every literal of the document reads back as the same Constant
+TEST_CASE("AstJson_Literals") {
+
+    // a program of one literal per statement: the literals of a module are the statements of its
+    // body, and the document of one holds every one of them
+    String const code = R"""(
+None
+True
+False
+0
+1
+-1
+3.5
+-2.25
+1j
+"s"
+'s'
+b"bytes"
+b"\xc3\xa9"
+...
+(1, 2)
+[1]
+{1}
+{1: 2}
+b"\x00\xff"
+"\u00e9"
+b""
+18446744073709551616
+99999999999999999999
+3000000000
+-9223372036854775808
+1e400
+-1e400
+0.0
+-0.0
+10000000000000000000000
+)""";
+    Parsed const parsed = program(code);
+    json::Value const& document = parsed.document;
+    Module* const mod = parsed.module.get();
+    // the ids of the document are the ids of the imported tree, so the imported nodes can be
+    // found by the id of the parsed ones
+    if (std::getenv("DUMP_DOC")) {
+        std::ofstream out("/tmp/doc.json");
+        out << json::dump(document);
+    }
+    ImportOptions options;
+    options.assign_ids = true;
+    std::unique_ptr<Module> imported = import_module(document, options);
+    REQUIRE(imported != nullptr);
+    // the same tree: every literal reads back as the same Constant, of the same type (the
+    // encoding says what a value is, it is not guessed from its text: a str of digits is a str,
+    // the bytes of a bytes literal are bytes whatever bytes they hold, an integer of more than
+    // 64 bits keeps its digits and its type)
+    CHECK(equal(mod, imported.get()));
+
+    // the literal as written is the one of the parsed tree, the kind of a string is the one of
+    // the document, and the value of the two has the same type
+    std::map<uint32, Node*> written;
+    std::map<uint32, Node*> made;
+    tree_nodes(mod, written);
+    tree_nodes(imported.get(), made);
+    for (auto const& [id, node]: written) {
+        if (Constant* constant = cast<Constant>(node)) {
+            REQUIRE(made.count(id) == 1);
+            Constant* other = cast<Constant>(made[id]);
+            REQUIRE(other != nullptr);
+            INFO("constant " << constant->source);
+            CHECK(other->source == constant->source);
+            CHECK(other->kind == constant->kind);
+            // the tag of the value of the two: the encoding says what the value is, and the
+            // import makes it back through the factory of its type
+            CHECK(other->value.tag == constant->value.tag);
+        }
+    }
+}
+
+// The errors of the import: a document that is not a node, a kind the import does not read, a
+// member of the wrong type, a member the reader does not know, and a document that nests deeper
+// than the recursion limit
+TEST_CASE("AstJson_Errors") {
+    // the program of the cases below: one statement of every kind the import reads, with the
+    // literals, the displays, the comprehensions, the f-strings and the helpers
+    Parsed const parsed = program(R"""(
+x = 1
+x += 1
+del x
+x.a = 1
+x[0] = 1
+x[0:1] = 1
+print(*[1], 1, 2, k=1, **{1: 2})
+print(f"{x!r:>{w}} {y!s:10}")
+print({1: 2}, {3}, {4 for _ in ()}, (i for i in x), [i for i in x if i], {i: i for i in x})
+print(x if x else -x, (lambda *c, d, e=2: a)(), x @ y, x := y, x < y <= z, not x, -x, ~x, +x)
+print((1, 2), [1], ..., None, True, False, 1j, b"\x00\011", "s", 't', 2 ** 64, 3000000000, 1e400)
+a and b or not c
+x = {**a, "b": 1}
+y = lambda: a
+pass
+)""");
+    json::Value const& document = parsed.document;
+    Module* const mod = parsed.module.get();
+
+    // the hostile documents are built from the document of that program, one change per case: the
+    // document is a valid one and the case changes one member of it. The member is replaced where
+    // it is, in the object that holds it (a document holds a member once and the readers of the
+    // import read it once: a second member of the same name would be the one that is not read)
+    auto with = [](json::Value const& value, std::string const& member, json::Value const& what) {
+        json::Object members;
+        for (auto const& entry: value.as_object()) {
+            members.emplace_back(entry.first, entry.first == member ? what : entry.second);
+        }
+        return json::Value(std::move(members));
+    };
+    // the document of a node with one member of it changed, in the object that holds it: the
+    // members of the "fields" of a node are changed through it
+    auto change_member = [&](json::Value const& value, std::string const& member,
+                             json::Value const& what) {
+        json::Value const* found = value.find(member);
+        if (found != nullptr) {
+            return with(value, member, what);
+        }
+        json::Value const* inner = value.find("fields");
+        if (inner != nullptr && inner->is_object() && inner->find(member) != nullptr) {
+            return with(value, "fields", with(*inner, member, what));
+        }
+        FAIL("the document holds no member `" << member << "`");
+    };
+    // the document with one element of one of its members that holds an array of nodes changed:
+    // the elements of an array are the nodes of the member, and the case replaces one of them
+    auto change_element = [&](json::Value const& value, std::string const& member,
+                              json::Value const& what) {
+        std::function<json::Value(json::Value const&)> change =
+            [&](json::Value const& node) -> json::Value {
+            if (node.is_array()) {
+                json::Array changed;
+                for (json::Value const& element: node.as_array()) {
+                    changed.push_back(change(element));
+                }
+                return json::Value(std::move(changed));
+            }
+            if (!node.is_object()) {
+                return node;
+            }
+            json::Value const* found = node.find(member);
+            if (found != nullptr && found->is_array() && !found->as_array().empty()) {
+                json::Array changed = found->as_array();
+                changed[0]          = what;
+                return with(node, member, json::Value(std::move(changed)));
+            }
+            json::Object members;
+            for (auto const& entry: node.as_object()) {
+                members.emplace_back(entry.first, change(entry.second));
+            }
+            return json::Value(std::move(members));
+        };
+        return change(value);
+    };
+    // the first node of the document of the kind named, and the first member of its fields
+    auto node_of = [](json::Value const& value, std::string const& kind) -> json::Value const& {
+        std::function<json::Value const*(json::Value const&)> find =
+            [&](json::Value const& node) -> json::Value const* {
+            if (node.is_array()) {
+                for (json::Value const& item: node.as_array()) {
+                    if (json::Value const* found = find(item)) {
+                        return found;
+                    }
+                }
+                return nullptr;
+            }
+            if (!node.is_object()) {
+                return nullptr;
+            }
+            json::Value const* named = node.find("kind");
+            if (named != nullptr && named->is_string() && named->as_string() == kind
+                && node.find("fields") != nullptr) {
+                return &node;
+            }
+            for (auto const& member: node.as_object()) {
+                if (json::Value const* found = find(member.second)) {
+                    return found;
+                }
+            }
+            return nullptr;
+        };
+        json::Value const* found = find(value);
+        REQUIRE(found != nullptr);
+        return *found;
+    };
+    // the first member of that name of the fields of a node of the document
+    auto member_of = [&](json::Value const& value, std::string const& kind,
+                          std::string const& name) -> json::Value const& {
+        json::Value const* found = node_of(value, kind).find("fields")->find(name);
+        REQUIRE(found != nullptr);
+        return *found;
+    };
+    // a node of the document of the kind named: a Name (the one node of the document whose fields
+    // hold one member whatever the kind is, `id`) and a statement of another family (a Pass, whose
+    // fields hold none)
+    auto name_node = [] {
+        return json::Value(json::Object{{"kind", json::Value("Name")},
+                                        {"fields", json::Value(json::Object{{"id",
+                                                                             json::Value("x")}})}});
+    };
+    auto pass_node = [] {
+        return json::Value(json::Object{{"kind", json::Value("Pass")},
+                                        {"fields", json::Value(json::Object{})}});
+    };
+
+    // every case below is a document that is valid but for the one member the comment names, and
+    // the error is the one of that member
+    auto throws = [&](std::string const& text, std::string const& message) {
+        INFO(text);
+        CHECK_THROWS_WITH(import_json(mod, text, ImportOptions()),
+                          Catch::Matchers::ContainsSubstring(message));
+    };
+    std::string const name = R"({"kind": "Name", "fields": {"id": "x", "ctx": "Load"}})";
+    std::string const pass = R"({"kind": "Pass", "fields": {}})";
+
+    // a document that is not an object
+    throws("1", "a node is an object");
+    throws("[]", "a node is an object");
+    // a node without a kind, and a node whose kind is not a string
+    throws("{}", "a node has a kind");
+    throws(R"({"kind": 1})", "a node has a kind");
+    // a kind the import does not read: the statements with a body are part 2
+    throws(R"({"kind": "FunctionDef"})", "does not read the kind `FunctionDef`");
+    // a member the node requires and the document does not hold
+    throws(R"({"kind": "Name", "fields": {"ctx": "Load"}})", "the member `id` is missing");
+    // a member of the wrong type: the id of a Name is a string, not an integer
+    throws(R"({"kind": "Name", "fields": {"id": 1, "ctx": "Load"}})",
+           "`id` is an integer and not string");
+    // a member the reader does not know
+    throws(R"({"kind": "Name", "fields": {"id": "x", "ctx": "Load", "other": 1}})",
+           "did not read `other`");
+    // the document of a program without a comment: the same program, exported again with the
+    // comment of its statements left out (the export writes the comment of a statement as a member
+    // of its fields whatever the kind is, so the import reads it whatever the kind is too)
+    {
+        json::Object members;
+        for (auto const& member: document.as_object()) {
+            if (std::string(member.first) != "fields") {
+                members.emplace_back(member.first, member.second);
+            } else {
+                json::Object fields;
+                for (auto const& field: member.second.as_object()) {
+                    if (std::string(field.first) != "comment") {
+                        fields.emplace_back(field.first, field.second);
+                    }
+                }
+                members.emplace_back("fields", json::Value(std::move(fields)));
+            }
+        }
+        std::unique_ptr<Module> without =
+            import_module(json::Value(std::move(members)), ImportOptions());
+        REQUIRE(without != nullptr);
+        CHECK(equal(mod, without.get()));
+    }
+    std::unique_ptr<Module> imported = import_module(document, ImportOptions());
+    REQUIRE(imported != nullptr);
+    CHECK(equal(mod, imported.get()));
+    CHECK(imported->body.size() == mod->body.size());
+
+    // a member that is not of the type the field holds: the type comment of an assignment, the
+    // docstring of a module, the context of a name, the kind of a literal, an operator of a
+    // compare, the range of a node. None of them lets std::bad_variant_access (or anything else)
+    // escape: the import reports an AstJsonError
+    throws(R"({"kind": "Assign", "fields": {"targets": [)" + name + R"(], "value": )" + name +
+               R"(, "type_comment": 5}})",
+           "`type_comment` is an integer");
+    throws(R"({"kind": "Module", "fields": {"body": [], "docstring": 5}})",
+           "`docstring` is an integer");
+    throws(R"({"kind": "Name", "fields": {"id": "x", "ctx": 1}})", "`ctx` is an integer");
+    throws(R"({"kind": "Constant", "fields": {"value": 1, "kind": 5, "source": "1"}})",
+           "`kind` of the literal is an integer");
+    throws(R"({"kind": "Compare", "fields": {"left": )" + name + R"(, "ops": [1], "comparators": [)" +
+               name + "]}}",
+           "an operator of a compare is a string");
+    throws(R"({"kind": "Name", "range": {"lineno": "a"}, "fields": {"id": "x"}})",
+           "`lineno` of the range");
+    // a member of the range the import does not read
+    throws(R"({"kind": "Name", "range": {"lineno": 1, "zz": 1}, "fields": {"id": "x"}})",
+           "did not read `zz` of range");
+    // an id that is not an integer, and one above the range of a node id
+    throws(R"({"kind": "Name", "id": "x", "fields": {"id": "x"}})",
+           "`id` is a string and not an integer");
+    throws(R"({"kind": "Name", "id": 99999999999999, "fields": {"id": "x"}})",
+           "`id` is out of range");
+
+    // a node of the wrong family in a member that holds nodes: a static_cast of it into a typed
+    // slot would be a type the printer and ast::equal then dereference. The nodes are valid ones
+    // of their own kind, the family is the only error
+    throws(R"({"kind": "Module", "fields": {"body": [)" + name + "]}}",
+           "`body` holds a statement, not an expression");
+    throws(R"({"kind": "Expr", "fields": {"value": )" + pass + "}}",
+           "`value` holds an expression, not a statement");
+    throws(R"({"kind": "BinOp", "fields": {"left": )" + pass + R"(, "op": "Add", "right": )" +
+               name + "}}",
+           "`left` holds an expression, not a statement");
+    // the comment of a statement is a Comment node and nothing else
+    throws(R"({"kind": "Pass", "fields": {"comment": )" + name + "}}",
+           "`comment` holds a Comment, not `Name`");
+    // a FormattedValue whose format spec is not a JoinedStr: the message names the member, the kind
+    // of the slot and the kind the document holds
+    throws(R"({"kind": "FormattedValue", "fields": {"value": )" + name + R"(, "format_spec": )" +
+               name + R"(, "debug_text": "", "implicit_conversion": false}})",
+           "`format_spec` holds a JoinedStr, not `Name`");
+    // the same as the module above, through import_module_json: the module the import made is
+    // freed on the error
+    CHECK_THROWS_WITH(import_module_json(R"({"kind": "Module", "fields": {"body": [)" + name +
+                                             "]}}",
+                                         ImportOptions()),
+                      Catch::Matchers::ContainsSubstring("`body` holds a statement"));
+
+    // the family of the slot the document holds a node in, checked on the C++ type of that slot
+    // and not on the name of the member: `body` holds statements in a module and an expression in
+    // a lambda. Every case below is the document of the program above with one member changed
+    {
+        // the body of a module holds statements: a Name and an expression there are nodes of
+        // another family, and the printer and ast::equal would dereference them
+        CHECK_THROWS_WITH(import_module_json(json::dump(
+                              change_element(document, "body",
+                                   name_node())),
+                              ImportOptions()),
+                          Catch::Matchers::ContainsSubstring("holds"));
+        // an expression of the body of the document of the program above, as a statement
+        CHECK_THROWS_WITH(import_module_json(json::dump(
+                              change_element(document, "body",
+                                   node_of(document, "BinOp"))),
+                              ImportOptions()),
+                          Catch::Matchers::ContainsSubstring("holds"));
+        // the elements of a display hold expressions: a statement there is of another family
+        CHECK_THROWS_WITH(import_json(mod, json::dump(change_element(
+                              node_of(document, "ListExpr"), "elts", pass_node())),
+                              ImportOptions()),
+                          Catch::Matchers::ContainsSubstring("holds"));
+        // the targets of an assignment hold expressions
+        CHECK_THROWS_WITH(import_json(mod, json::dump(change_element(
+                              node_of(document, "Assign"), "targets", pass_node())),
+                              ImportOptions()),
+                          Catch::Matchers::ContainsSubstring("holds"));
+        // the comments inside the brackets of a call hold comments: an expression there is of
+        // another family. The program above holds no comment inside brackets, so the document is
+        // the one of a program that does
+        json::Value const commented = program("print(  # a comment\n        1)\n").document;
+        json::Value const& comments = member_of(commented, "Call", "comments");
+        REQUIRE(!comments.as_array().empty());
+        CHECK_THROWS_WITH(import_json(mod, json::dump(change_element(commented, "comments",
+                                                                     name_node())),
+                              ImportOptions()),
+                          Catch::Matchers::ContainsSubstring("holds"));
+        // the comment of a statement is a Comment node whatever the kind of the statement is: an
+        // expression there is not a comment, and the error names the kind of the slot
+        CHECK_THROWS_WITH(import_json(mod, json::dump(change_member(
+                              node_of(document, "Assign"), "comment", name_node())),
+                              ImportOptions()),
+                          Catch::Matchers::ContainsSubstring("Comment"));
+        // the format spec of a formatted value is a JoinedStr or nothing
+        CHECK_THROWS_WITH(import_json(mod, json::dump(change_member(
+                              node_of(document, "FormattedValue"), "format_spec",
+                              name_node())),
+                              ImportOptions()),
+                          Catch::Matchers::ContainsSubstring("JoinedStr"));
+    }
+
+    // a member a slot that holds one expression requires: the export always writes it, and a node
+    // that is missing or null there would be a null child the passes dereference
+    {
+        CHECK_THROWS_WITH(import_json(mod, json::dump(change_member(
+                              node_of(document, "BinOp"), "left", json::Value())),
+                              ImportOptions()),
+                          Catch::Matchers::ContainsSubstring("and not null"));
+        CHECK_THROWS_WITH(import_json(mod, json::dump(change_member(
+                              node_of(document, "Expr"), "value", json::Value())),
+                              ImportOptions()),
+                          Catch::Matchers::ContainsSubstring("and not null"));
+    }
+
+    // the lengths of the members that hold one array each: a compare of n terms holds n
+    // operators and n + 1 operands, a display of n entries holds n keys and n values
+    {
+        // one operator more than the compare of the program holds
+        json::Array ops = member_of(document, "Compare", "ops").as_array();
+        ops.push_back(ops[0]);
+        CHECK_THROWS_WITH(import_json(mod, json::dump(change_member(
+                              node_of(document, "Compare"), "ops", json::Value(ops))),
+                              ImportOptions()),
+                          Catch::Matchers::ContainsSubstring("operators"));
+        CHECK_THROWS_WITH(import_json(mod, json::dump(change_member(
+                              node_of(document, "DictExpr"), "values",
+                              json::Value(json::Array{}))),
+                              ImportOptions()),
+                          Catch::Matchers::ContainsSubstring("keys"));
+    }
+
+    // the parts of an imaginary of the codec: an object of exactly `real` and `imaginary`
+    {
+        json::Value parts(json::Object{{"real", json::Value(0.0)},
+                                       {"imaginary", json::Value(2.0)},
+                                       {"zz", json::Value(int64(3))}});
+        CHECK_THROWS_WITH(import_json(mod, json::dump(change_member(
+                              node_of(document, "Constant"), "value", parts)),
+                              ImportOptions()),
+                          Catch::Matchers::ContainsSubstring("did not read"));
+    }
+
+    // a document that nests deeper than the recursion limit: the import stops at the limit, the
+    // decoder of the document may stop first (json::ParseError, its `recursion` member)
+    std::string deep = "{\"kind\": \"Expr\", \"fields\": {\"value\": ";
+    for (int i = 0; i < 200000; ++i) {
+        deep += "{\"kind\": \"Expr\", \"fields\": {\"value\": ";
+    }
+    deep += "null";
+    for (int i = 0; i < 200000; ++i) {
+        deep += "}}";
+    }
+    deep += "}";
+    bool stopped = false;
+    try {
+        import_json(mod, deep, ImportOptions());
+    } catch (AstJsonError const&) {
+        stopped = true;
+    } catch (json::ParseError const& error) {
+        stopped = error.error.recursion;
+    }
+    CHECK(stopped);
+
+    // the same, the document is built in code and not read from text: the decoder of the text
+    // stops first (json::parse holds 10000 nested containers), the import is what stops here. The
+    // depth is carried down (Reader::depth) and check_recursion counts it at every entry: a
+    // document nested deeper than the limit is an AstJsonError, on every platform (WebAssembly
+    // has no measurable JS stack, its limit is a fixed depth)
+    // the levels are moved in and taken apart one at a time: a copy or the destructor of a value
+    // nested 200000 deep would recurse once per level and run out of stack in the test itself
+    auto operand = [](json::Value& node) -> json::Value& {
+        return node.as_object()[1].second.as_object()[1].second;
+    };
+    auto nest = [](int levels) {
+        json::Object fields;
+        fields.emplace_back("value", json::Value(int64(1)));
+        fields.emplace_back("source", json::Value("1"));
+        json::Object leaf;
+        leaf.emplace_back("kind", json::Value("Constant"));
+        leaf.emplace_back("fields", json::Value(std::move(fields)));
+        json::Value node(std::move(leaf));
+        for (int level = 0; level < levels; ++level) {
+            json::Object unary_fields;
+            unary_fields.emplace_back("op", json::Value("USub"));
+            unary_fields.emplace_back("operand", std::move(node));
+            json::Object unary;
+            unary.emplace_back("kind", json::Value("UnaryOp"));
+            unary.emplace_back("fields", json::Value(std::move(unary_fields)));
+            node = json::Value(std::move(unary));
+        }
+        return node;
+    };
+    json::Value nested = nest(200000);
+    bool deep_stopped = false;
+    try {
+        import_node(mod, nested, ImportOptions());
+    } catch (AstJsonError const& error) {
+        deep_stopped = std::string(error.what()).find("nests deeper") != std::string::npos;
+    }
+    while (nested.find("fields") != nullptr && nested.find("kind")->as_string() == "UnaryOp") {
+        json::Value inner = std::move(operand(nested));
+        nested = std::move(inner);
+    }
+    CHECK(deep_stopped);
 }

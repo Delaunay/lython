@@ -33,8 +33,9 @@ struct Signature {
     Array<StringRef> type_params;  // def f[T], and class C[T] for the methods
     bool             method  = false;  // the first parameter (self, cls) is not passed
     bool             builtin = false;  // builtin style messages ("len expected at most 1 argument")
-    // the declaration the signature was made from (a FunctionDef of builtins.pyi): the hover
-    // reads its docstring through it
+    // the declaration the signature was made from (a FunctionDef of builtins.pyi, a function of
+    // the program): the hover reads its docstring through it, the soundness rules of the module
+    // (`f.__defaults__ = ()`) are keyed on it
     FunctionDef* decl = nullptr;
 };
 
