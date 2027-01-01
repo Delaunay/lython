@@ -283,12 +283,15 @@ none is split into sections: the tests job of CI runs ctest with ``--timeout 60`
 sanitizers job with ``--timeout 600``, and the sweep is well inside both (the sanitized build
 runs it 2-5x slower and still under a minute).
 
-``fuzz_test`` takes two options, which Catch2 does not parse (``tests/main.cpp`` reads them off
-the command line and keeps them out of Catch2's way):
+``fuzz_test`` takes two options, which Catch2 does not parse (``tests/fuzz_main.cpp`` — the main
+of this binary alone, ``tests/main.cpp`` and every other test binary are untouched — reads them
+off the command line and keeps them out of Catch2's way):
 
 * ``--seed-base <n>`` — the sweep starts at that seed instead of 0
-* ``--count <n>`` — that many seeds of each sweep instead of the fixed set (``0`` walks all of
-  them)
+* ``--count <n>`` — the ``n`` seeds ``base .. base + n - 1`` of **every** sweep, whatever the
+  size of its fixed set: ``--count 2000`` walks 2000 seeds of ``typed_program``, of ``module``
+  and of each mutation sweep, not the 101 / 8 / 16 of the CI set. ``--count 0`` keeps the fixed
+  set of each case (moved by ``--seed-base``)
 
 ::
 
@@ -318,11 +321,11 @@ of their own, so a shorter sweep does not need the Makefile::
    cmake --build build/build/Debug --target fuzz-long
 
 The sweep is red on seeds it has never walked before, which is what it is for: the
-``delete_definition`` mutants of the seeds 100006 and 100007 (of the first 50) are accepted by
-lython, and both are written to ``fuzz_failures/`` with their decision path -- that is the
-program a ticket about them carries. A sweep that found nothing at all would be a sweep that
-checked nothing, and the cases say so (``FUZZ_mutations`` fails when every mutant of its seeds
-was skipped).
+``delete_definition`` mutants of the seeds 100006 and 100007 are accepted by lython, and both
+are written to ``fuzz_failures/`` with their decision path -- that is the program a ticket about
+them carries (filed as a ticket of its own, a gap of the analysis and not of this wiring). A
+sweep that found nothing at all would be a sweep that checked nothing, and the cases say so
+(``FUZZ_mutations`` fails when every mutant of its seeds was skipped).
 
 Reproducing a failure
 ---------------------
@@ -346,14 +349,20 @@ moves it) and prints the command that gives it back:
   the *program it came from*
 
 The seed base is in the name so two runs over two seed ranges do not overwrite each other. Two
-ways to get the source back:
+ways to get the source back -- **always with the rule**: a path holds no rule of its own, and
+without one ``fuzzer -r`` replays it as ``module``, which writes a different program:
 
 ::
 
    fuzzer typed_program -s 100006 -d 4 -b 120                       # the seed and the limits
    fuzzer typed_program -r fuzz_failures/<name>.path                # the path, limits read back
 
-and the mutant itself is read with the linter, which is the same analysis the case ran:
+Both give the *program the seed generated*, never the mutant: the ``.path`` of a mutant is the
+decision path of the program it came from.
+
+The mutant itself is read with the linter, which is the same analysis the case ran. The saved
+file is a program as it is: every header line and the note of the failure are ``#`` comments, so
+nothing has to be stripped first:
 
 ::
 
@@ -363,7 +372,8 @@ A crash found is its own ticket, with the minimized program attached: the ``.py`
 ``fuzz_failures/`` is exactly that program, and the ``.path`` is what makes it reproducible
 without the seed. The ticket names the rule, the seed, the limits and the command above, and
 carries the file. A crash of the fuzzer itself (a signal, an abort, a hang) is the same: the
-last program it wrote is the one to attach, and ``fuzzer -r`` gives it back whatever the seed.
+last program it wrote is the one to attach, and ``fuzzer <rule> -r <name>.path`` gives it back
+whatever the seed was.
 
 The CPython oracle
 ------------------

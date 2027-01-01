@@ -100,16 +100,16 @@ constexpr int MODULE_COUNT = 8;
 //
 // `--seed-base` / `--count`
 //
-// Catch2 does not parse them: tests/main.cpp asks the binary for the command line Catch2 must
-// be given (the hook `lython_catch_arguments`, below) and the sweep of every case starts at the
-// seed they name. With no argument the binary is the seeded CI set: the seeds 0..100 of
-// `typed_program`, the eight seeds of `module`, the 60 programs of the nine untyped rules of
-// FUZZ_no_crash, and the sixteen seeds of the mutation sweep -- a few hundred programs, 1.4 s
-// in a Debug build. `--count N` takes the first N seeds of each sweep (0 takes all of them)
-// and `--seed-base B` moves the start, so the long sweep of `make fuzz-long` walks seeds
-// 100000..101999 without repeating what CI already walked. The mutation sweep walks the fixed
-// seeds of `MUTATION_SEEDS` moved by the base, not `base + i`: they are the seeds the sweep was
-// chosen on.
+// Catch2 does not parse them: tests/fuzz_main.cpp -- the main of this binary alone -- reads them
+// off the command line before it hands the rest to Catch2 (`fuzz_sweep_arguments`, below) and
+// the sweep of every case starts at the seed they name. With no argument the binary is the
+// seeded CI set: the seeds 0..100 of `typed_program`, the eight seeds of `module`, the 60
+// programs of the nine untyped rules of FUZZ_no_crash, and the sixteen seeds of the mutation
+// sweep -- a few hundred programs, 1.4 s in a Debug build. `--count N` walks the N seeds
+// `base .. base + N - 1` of every sweep, whatever the size of its fixed set, and `--seed-base B`
+// moves the start: the long sweep of `make fuzz-long` walks seeds 100000..101999 of every rule
+// without repeating what CI already walked. `--count 0` keeps the fixed set of each case (moved
+// by the base).
 //
 unsigned g_seed_base = 0;
 int      g_count     = 0;  // 0: the whole fixed set of the case
@@ -126,9 +126,11 @@ std::vector<unsigned> sweep_seeds(unsigned base, int count) {
     return seeds;
 }
 
-// how many seeds of a fixed set the run takes: `count` of them, all of them when count is 0
+// how many seeds of a sweep the run takes: exactly `count` of them when `--count` was given --
+// the fixed set is a ceiling only for the run with no argument, so that `--count 2000` walks
+// 2000 seeds and not the 101 of the CI set -- and all of the fixed ones otherwise
 int sweep_count(int fixed) {
-    return g_count > 0 ? (g_count < fixed ? g_count : fixed) : fixed;
+    return g_count > 0 ? g_count : fixed;
 }
 
 // the seeds of a sweep of `fixed` programs
@@ -178,10 +180,10 @@ void set_count(std::string const& value) {
     g_count = int(number);
 }
 
-// the command line Catch2 is given: the two sweep options are read and taken out of it,
-// wherever they are on it (`fuzz_test --seed-base 100000 --count 2000 FUZZ_mutations` and
-// `fuzz_test FUZZ_mutations --count 20` both work), and every other argument is left for Catch2
-static std::vector<char*> sweep_catch_arguments(int argc, char* argv[]) {
+// the two sweep options are read and taken out of the command line, wherever they are on it
+// (`fuzz_test --seed-base 100000 --count 2000 FUZZ_mutations` and `fuzz_test FUZZ_mutations
+// --count 20` both work), and every other argument is left for Catch2
+static std::vector<char*> read_sweep_options(int argc, char* argv[]) {
     std::vector<char*> rest;
     rest.reserve(size_t(argc));
     rest.push_back(argv[0]);
@@ -210,12 +212,6 @@ static std::vector<char*> sweep_catch_arguments(int argc, char* argv[]) {
         }
     }
     return rest;
-}
-
-// the hook tests/main.cpp calls (the weak function it looks up: every other test binary defines
-// none and is given its arguments as they are)
-extern "C" std::vector<char*> lython_catch_arguments(int argc, char* argv[]) {
-    return sweep_catch_arguments(argc, argv);
 }
 
 // where a failing program is written (the build directory by default, LY_FUZZ_DIR to move it)
@@ -341,6 +337,15 @@ void round_trip(Program const& program) {
 
 }  // namespace
 
+// the command line Catch2 is given: the sweep options read off it and gone from it. tests/
+// fuzz_main.cpp calls it once, before Catch2 sees any argument (it is declared there, in the
+// namespace lython)
+namespace lython {
+std::vector<char*> fuzz_sweep_arguments(int argc, char* argv[]) {
+    return read_sweep_options(argc, argv);
+}
+}  // namespace lython
+
 TEST_CASE("FUZZ_typed_programs", "[fuzz]") {
     // the differential step against CPython: off by default, never in CI (it needs python3)
     bool const with_python = with_cpython();
@@ -460,20 +465,16 @@ TEST_CASE("FUZZ_round_trip", "[fuzz]") {
 // generated typed program has no `return` or `break` inside a block) -- and the counts the
 // sweep reports say so per seed.
 //
-// `--seed-base` walks the same sweep over other seeds (`make fuzz-long` walks 100000..101999)
-// and `--count` takes that many of them; the checked-in corpus is read whatever they say, it is
+// `--seed-base` walks the same sweep over other seeds and `--count` takes that many of them
+// (`make fuzz-long` walks 100000..101999); the checked-in corpus is read whatever they say, it is
 // the pin of the semantics and does not depend on the generator
 constexpr int MUTATION_SEEDS[] = {0, 1, 2, 4, 5, 6, 7, 8, 9, 12, 13, 15, 16, 17, 18, 19};
 
-// the seeds of a mutation sweep: the sixteen of the CI set moved by `--seed-base`, or the
-// first `--count` of them
+// the seeds of a mutation sweep: with no argument the sixteen of the CI set (moved by
+// `--seed-base`), with `--count N` the N seeds `base .. base + N - 1` -- the long sweep walks
+// 2000 of them, not the sixteen the mutation sweep was chosen on
 std::vector<unsigned> mutation_seeds() {
-    std::vector<unsigned> seeds;
-    int const             count = sweep_count(int(sizeof(MUTATION_SEEDS) / sizeof(MUTATION_SEEDS[0])));
-    for (int i = 0; i < count; i++) {
-        seeds.push_back(g_seed_base + unsigned(MUTATION_SEEDS[i]));
-    }
-    return seeds;
+    return sweep_seeds(g_seed_base, sweep_count(int(sizeof(MUTATION_SEEDS) / sizeof(MUTATION_SEEDS[0]))));
 }
 
 // what the CLI contract checks: the mutant is refused by `rvm::VM` with `strict_sema` and a
@@ -540,13 +541,17 @@ bool parser_record(String const& code) {
     return fuzz::parser_record(code);
 }
 
-// the note of a failing mutant: what was expected, what came, and how to give the mutant back
+// the note of a failing mutant: what was expected, what came, and how to give the mutant back.
+// On ONE line, because `save_failure` writes it after a `# `: a note that held a newline would
+// leave a line of it uncommented -- a program that does not parse, and not the program a ticket
+// about a crash can carry as it is
 String mutation_note(Mutant const& mutant, Outcome const& outcome, Program const& base) {
     std::stringstream ss;
     ss << "mutation " << String(mutant.kind.c_str()) << " on " << String(base.rule.c_str())
        << " seed " << base.seed << " (line " << mutant.source_line << ": "
-       << String(mutant.source_text.c_str()) << ")\nexpected " << String(mutant.code_expected.c_str())
-       << " line " << mutant.line << ", got " << first_diagnostic(outcome);
+       << String(mutant.source_text.c_str()) << ") -- expected "
+       << String(mutant.code_expected.c_str()) << " line " << mutant.line << ", got "
+       << first_diagnostic(outcome);
     return String(ss.str());
 }
 

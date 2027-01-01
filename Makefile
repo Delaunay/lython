@@ -68,12 +68,12 @@ build-emacscripten: build-wasm
 
 # the long fuzz sweep (docs/fuzzing.rst, "The seeds, the ctests and the long sweep"): the
 # seeded ctest first -- the run CI makes, so a regression of the sweep is caught before the
-# long one -- then the binary over 2000 seeds of `typed_program` starting at 100000, seeds no
-# ctest ever walks (`fuzz-long` is a custom target of tests/CMakeLists.txt and never a test,
-# a 2000 seed sweep would make the CI depend on how long a machine takes). A failure writes
-# its program and its decision path to $(FUZZ_BUILD)/fuzz_failures/; `fuzzer <rule> -r
-# <name>.path` gives the program back, and a crash found there is its own ticket with the
-# minimized program attached
+# long one -- then the binary over 2000 seeds of every sweep starting at 100000 (`typed_program`,
+# `module` and the mutation sweep), seeds no ctest ever walks (`fuzz-long` is a custom target of
+# tests/CMakeLists.txt and never a test, a 2000 seed sweep would make the CI depend on how long
+# a machine takes). A failure writes its program and its decision path to
+# $(FUZZ_BUILD)/fuzz_failures/; `fuzzer <rule> -r <name>.path` gives the program back, and a
+# crash found there is its own ticket with the minimized program attached
 FUZZ_BUILD ?= build/build/Debug
 FUZZ_SEED_BASE ?= 100000
 FUZZ_COUNT ?= 2000
