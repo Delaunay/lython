@@ -164,6 +164,13 @@ bool SemanticAnalyser::add_name(ExprNode* expr, ExprNode* value, ExprNode* type)
         // later binding of another type is an error (`Any` opts out, see check_one_type). The
         // name keeps the type of its first binding (the report is the only diagnostic of the
         // name, the uses of it are not reported again)
+        //
+        // the first binding of the name is the declaration of it: a plain assignment of a value
+        // of another type is checked against it right away (`x: int = f()` of a generator, the
+        // call is a generator[T]; `x: str = 1`)
+        if (previous == nullptr && annotated && type != nullptr && value != nullptr) {
+            typecheck(expr, type, value, type, LOC);
+        }
         if (previous != nullptr) {
             // the declaration of a name is not a binding of its own: the type of the name is the
             // one of its first binding in the scope it is declared for, the declaration is not a
@@ -5096,6 +5103,10 @@ void SemanticAnalyser::functiondef_body(FunctionDef* n, Arrow* fun_type, TypeExp
     block.node  = n;
     PopGuard blocks(code_blocks, block);
 
+    // the parser saw a `yield` in the body: the annotation is what the function yields, even
+    // before the first `yield` is analysed (a `return` before it is the StopIteration value)
+    get_context().generator = n->generator;
+
     exec_body(n->body, depth);
 
     if (n->async && get_context().yield && current_block()->value_return != nullptr) {
@@ -6038,9 +6049,11 @@ TypeExpr* SemanticAnalyser::returnstmt(Return* n, int depth) {
     // the value must be what the annotation says (an i32 can be returned as a f64, not the reverse)
     //
     // In a generator the annotation says what the function *yields* (`-> T` means "yields T"):
-    // the value of a `return` is the value of the StopIteration, nothing is known about it
+    // the value of a `return` is the value of the StopIteration, nothing is known about it.
+    // A generator is a generator whatever the body does: a `return` before the first `yield` is
+    // one too (python runs it), so the parser's flag is used, not the yields seen so far
     if (fun_t != nullptr && fun_t->returns != nullptr && return_t != nullptr &&
-        !get_context().yield && !compatible(fun_t->returns, return_t)) {
+        !get_context().generator && !compatible(fun_t->returns, return_t)) {
         SEMA_ERROR(n->value.fold(nullptr), TypeError, n->value.fold(nullptr), return_t, nullptr, fun_t->returns, LOC);
     }
 

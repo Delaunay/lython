@@ -1196,23 +1196,28 @@ static BindingEntry* callee_binding(Bindings& bindings, ExprNode* func) {
 // * a coroutine function (`async def`) returns a `coroutine[R]`, awaiting it gives `R`
 //
 // The annotation says nothing about the yield type when the function is annotated with a
-// protocol or an unknown type: the result is the annotation itself.
+// protocol or an unknown type: the result is the annotation itself. `yields` is the type the
+// function yields (nullptr when it is not known: a lambda has no annotation), `annotated` the
+// type of the annotation itself.
 static TypeExpr* generator_call_result(SemanticAnalyser* sema,
                                        Node*            n,
                                        bool             generator,
                                        bool             async,
-                                       Arrow*           arrow) {
+                                       TypeExpr*        yields,
+                                       TypeExpr*        annotated) {
     if (!generator && !async) {
         return nullptr;
     }
     if (generator) {
-        if (arrow->returns == nullptr || !protocol_name(arrow->returns).empty()) {
+        // a protocol annotation (Iterator[T], Iterable[T]) or an unknown one: the annotation is
+        // the result, it says nothing about the elements
+        if (yields == nullptr || !protocol_name(annotated).empty()) {
             return nullptr;
         }
-        TypeExpr* yields = sema->read_result(arrow->returns);
-        return async ? make_iterator(yields, n) : make_object_type("generator", yields, n);
+        TypeExpr* elt = sema->read_result(yields);
+        return async ? make_iterator(elt, n) : make_object_type("generator", elt, n);
     }
-    return make_object_type("coroutine", sema->read_result(arrow->returns), n);
+    return make_object_type("coroutine", sema->read_result(annotated), n);
 }
 
 TypeExpr* SemanticAnalyser::call(Call* n, int depth) {
@@ -1406,18 +1411,23 @@ TypeExpr* SemanticAnalyser::call(Call* n, int depth) {
         }
 
         // the result of a generator / coroutine function, see generator_call_result
-        if (TypeExpr* result = generator_call_result(this, n, def->generator, def->async, arrow)) {
+        if (TypeExpr* result = generator_call_result(this, n, def->generator, def->async,
+                                                    arrow->returns, arrow->returns)) {
             return result;
         }
         return read_result(arrow->returns);
     }
 
-    // a lambda: the same rule, the arrow is the type sema made from its body
-    if (Lambda* lam = cast<Lambda>(n->func)) {
-        if (Arrow* arrow = cast<Arrow>(lam->type)) {
-            return generator_call_result(this, n, lam->generator, false, arrow);
+    // a lambda: the arguments are checked by the call of a function value below (its arrow is
+    // the type sema made from its body: arity, keyword arguments, the types), the result is the
+    // type of the call. A generator lambda is a generator function: a call of it is
+    // `generator[Any]`: a lambda has no annotation, the elements it yields are unknown
+    Lambda* lam = cast<Lambda>(n->func);
+    if (lam != nullptr && lam->generator) {
+        if (lam->type == nullptr) {
+            return nullptr;
         }
-        return nullptr;
+        return make_object_type("generator", make_any(n), n);
     }
 
     // an object with __call__

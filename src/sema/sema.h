@@ -67,6 +67,9 @@ struct SemaVisitorTrait {
 struct SemaContext {
     bool yield = false;
     bool arrow = false;
+    // the function being analysed is a generator: its parser saw a `yield` in the body, so the
+    // annotation says what it yields (and a `return value` is the value of the StopIteration)
+    bool generator = false;
 };
 
 // a name the module binds with a `def` or a `class` (its definition node): the binding is added
