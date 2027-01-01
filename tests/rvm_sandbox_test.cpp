@@ -737,7 +737,8 @@ TEST_CASE("RVM_sandbox_depth") {
 //
 // A thread that is started and never joined is not covered here: the end of such a program waits
 // for it (join_pending_threads, threads.cpp), a bug of its own filed as 5ecea3308007. A thread
-// that is left running is stopped: the VM of a program that is over does not run any longer.
+// that is left running is stopped: the VM of a program that is over does not run any longer
+// (stop_running_threads, threads.cpp)
 TEST_CASE("RVM_sandbox_thread_budget", "[threads]") {
     outlog().disable_all();
     rvm::SandboxOptions options;
