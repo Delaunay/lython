@@ -235,3 +235,44 @@ c = C(1)
 # <<
 
 # >> error:: TypeError: C() takes no arguments
+# > 
+# >> code
+class C:
+    x: i32
+
+def new(cls, v: i32):
+    return cls()
+
+C.__new__ = new
+c = C(1)
+# <<
+
+# > 
+# >> code
+class C:
+    x: i32
+
+init = lambda self, v: setattr(self, "x", v)
+
+if True:
+    class C:
+        def __init__(self, v: i32):
+            self.x = v
+else:
+    class C:
+        x: i32
+
+c = C(1)
+d = c.x
+# <<
+
+# > 
+# >> code
+class C:
+    x: i32
+    print("x")
+
+c = C(1)
+# <<
+
+# >> error:: TypeError: C() takes no arguments

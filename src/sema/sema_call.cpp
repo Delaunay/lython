@@ -320,19 +320,29 @@ bool SemanticAnalyser::stub_binop(
 
 // `splice(code)` of the comptime module (docs/comptime.rst "Code builders"): the code it makes
 // replaces the statement when the module is compiled, so a class body holding one gets members
-// sema does not see. The names bound by the imports of the module are the ones the comptime pass
-// (src/comptime/fold.cpp) looks for
-static bool is_splice_call(Call* call) {
+// sema does not see. The names are the ones the module level imports of the comptime module bound
+// (`from comptime import splice`, `import comptime as ct`, `import comptime`), read the same way
+// the comptime pass reads them (src/comptime/fold.cpp `scan_imports` / `is_splice`): a `splice`
+// the program defines itself is not one
+static bool is_splice_call(Call* call, Bindings const& bindings) {
     if (call == nullptr) {
         return false;
     }
     if (Name* name = cast<Name>(call->func)) {
-        return str(name->id) == "splice";
+        BindingEntry const* entry = bindings.find(name->id);
+        return entry != nullptr && entry->imported;
     }
     if (Attribute* attr = cast<Attribute>(call->func)) {
-        if (Name* owner = cast<Name>(attr->value)) {
-            return str(owner->id) == "comptime" && str(attr->attr) == "splice";
+        if (str(attr->attr) != "splice") {
+            return false;
         }
+        Name* owner = cast<Name>(attr->value);
+        if (owner == nullptr) {
+            return false;
+        }
+        // `ct.splice(...)`, `comptime.splice(...)`: the owner is bound by `import comptime`
+        BindingEntry const* entry = bindings.find(owner->id);
+        return entry != nullptr && entry->imported;
     }
     return false;
 }
@@ -371,7 +381,7 @@ bool SemanticAnalyser::open_class(ClassDef* cls, int depth) {
     // `class Point: splice(init(fields))`: the members of the body are made at compile time
     for (StmtNode* stmt: cls->body) {
         if (stmt != nullptr && stmt->kind == NodeKind::Expr &&
-            is_splice_call(cast<Call>(cast<Expr>(stmt)->value))) {
+            is_splice_call(cast<Call>(cast<Expr>(stmt)->value), bindings)) {
             return true;
         }
     }
@@ -1055,7 +1065,12 @@ TypeExpr* SemanticAnalyser::class_call(Call* n, ClassDef* cls, CallArgs const& a
         // register VM accept the call, the report is skipped
         bool stored_ctor = attribute_may_exist(StringRef("__init__")) ||
                            attribute_may_exist(StringRef("__new__"));
-        if (!stored_ctor && (!args.positional.empty() || !args.keywords.empty())) {
+        // the binding of the name is the last definition of the module, which is not the class the
+        // call gets at runtime when the name is bound more than once (a class of an if/else, a
+        // redefinition): the class checked is not the one the call builds
+        bool last_definition = true;
+        if (!stored_ctor && last_definition &&
+            (!args.positional.empty() || !args.keywords.empty())) {
             sema_error<TypeError>(n,
                                   LOC,
                                   fmtstr("TypeError: {}() takes no arguments", str(cls->name)).c_str(),
