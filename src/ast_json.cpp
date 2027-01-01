@@ -2032,7 +2032,7 @@ void read(Reader& reader, ImportFrom* n) {
         if (number < 0 || number > max_import_level) {
             throw AstJsonError(fmtstr("{}: the member `level` is {} and not a level of an "
                                       "import between 0 and {}",
-                                      reader.kind, type_name(level->data), max_import_level));
+                                      reader.kind, number, max_import_level));
         }
         n->level = Optional<int>(int(number));
     }
