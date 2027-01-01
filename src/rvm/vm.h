@@ -435,6 +435,9 @@ struct VM {
     //  step_limited     every safe point (call, backward jump) uses one step of step_budget, a
     //                   RuntimeError once it is exhausted (raised again at every safe point
     //                   after that): the evaluation is bounded and deterministic
+    //                   the natives too: a native call uses a step and the ones whose work is
+    //                   not bounded by the size of their inputs (a quadratic search, the decimal
+    //                   digits of a big int) charge VM::tick_native in their loop
     // fold the constants of the code it compiles (comptime/fold.h), `lython rvm --no-fold`
     bool                     fold_constants  = true;
     // the optimize level of the code it compiles (python's -O): 0 the default, 1 strips the
@@ -463,6 +466,38 @@ struct VM {
     }
     [[noreturn]] void size_exceeded();
     [[noreturn]] void budget_exhausted();
+    // The work the natives did since the last safe point. The interpreter stops a loop that runs
+    // over step_budget at its safe points, but a native is opaque: once it is entered the dispatch
+    // loop is not running, so a quadratic native (`s.count(t)`, the decimal digits of a big int,
+    // `int.from_bytes`) would run to the end whatever the budget. The natives that can call it
+    // charge VM::tick_native() in their loop; the charge is nothing for a VM without a step
+    // budget (one predictable branch), so a program runs as before.
+    int64_t native_work = 0;
+    // charge `n` units of native work against step_budget (the natives call it per loop iteration
+    // or per `n` bytes scanned: native_work_shift is the divisor)
+    void tick_native(std::size_t n = 1) {
+        if (step_limited) {
+            int64_t units = int64_t(n) >> native_work_shift;
+            // a charge is never less than one step: the natives tick once per loop iteration
+            // (n == 1), and a shift would round that to zero, letting the loop run to the end
+            if (units == 0) {
+                units = 1;
+            }
+            native_work += units;
+            if (native_work > step_budget) {
+                budget_exhausted();
+            }
+        }
+    }
+    // one step per 256 bytes of input: the charge of a native whose cost is proportional to its
+    // input, so that the budget bounds the bytes scanned without making the small inputs of a
+    // folded program cost anything
+    std::size_t native_work_shift = 8;
+    // the natives that build the decimal digits of a big int outside of a loop (repr, str):
+    // charge the digits they produced
+    void tick_bytes(std::size_t n) {
+        tick_native(n >> native_work_shift);
+    }
     // a limit of the host stopped the run (limits.h): a LimitError, a C++ exception carrying no
     // TValue, that no python `except` clause can catch. The unwinder passes it through every
     // frame; run_module records its `reason` and returns ok = false with one line of error

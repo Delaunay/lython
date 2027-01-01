@@ -1172,6 +1172,14 @@ Frame* VM::prepare_call(TValue fn, CallArgs const& args, TValue& result, bool& d
         switch (fn.o->kind) {
         case ObjType::Native: {
             Native* native = fn.as<Native>();
+            // a call of a native uses a step of the budget like any other call: the natives that
+            // can run long charge VM::tick_native() in their loop (see VM::native_work)
+            if (step_limited) {
+                native_work += 1;
+                if (native_work > step_budget) {
+                    budget_exhausted();
+                }
+            }
             if (native->owner_class != nullptr && native->self.is_undef()) {
                 check_self(native, args);
             }
@@ -2105,7 +2113,8 @@ VM::Status VM::run(std::size_t base) {
     }                                          \
     if (step_limited && step_budget-- <= 0) {  \
         budget_exhausted();                    \
-    }
+    }                                          \
+    native_work = 0;                           \
 
             for (;;) {
                 Instruction i = code[frame->pc++];
