@@ -916,7 +916,7 @@ void thread_main(std::shared_ptr<ThreadState> state) {
         {
             std::lock_guard<std::mutex> lock(state->mutex);
             state->vm = std::shared_ptr<VM>(&vm, [](VM*) {});
-            }
+        }
         // the bootstrap below is the program of the thread: it runs under the limits of the run
         // it belongs to (VM::run_source spends the steps of the run from the budget of the
         // sandbox, and the counter the threads of the program share is the one of that run). It

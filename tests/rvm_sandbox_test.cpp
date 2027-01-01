@@ -401,6 +401,42 @@ TEST_CASE("RVM_sandbox_limits") {
         deep = deep || reason == rvm::StopReason::Depth;
     }
     REQUIRE(deep);
+
+    // a native that runs long is interrupted too: str.count on a large string is quadratic, the
+    // sandbox stops it in the middle of the native (a VM without a step budget runs it whole)
+    rvm::SandboxOptions       bounded;
+    bounded.caps              = Capabilities::comptime();
+    bounded.limits.steps      = 1000;
+    bounded.limits.max_object_size = 1 << 20;
+    std::unique_ptr<rvm::VM>  slow = rvm::VM::sandbox(bounded);
+    rvm::RunResult            native = slow->run_source("x = ('a' * 1000000).count('a')\nprint('done')\n");
+    INFO(native.error);
+    REQUIRE(!native.ok);
+    REQUIRE(slow->limits_hit > 0);
+    // the native charge comes off the same budget the interpreter counts: a native called again
+    // and again spends it once, it does not get an allowance of `steps` between two safe points
+    rvm::SandboxOptions       repeated;
+    repeated.caps             = Capabilities::comptime();
+    repeated.limits.steps     = 100000;
+    repeated.limits.max_object_size = 1 << 20;
+    std::unique_ptr<rvm::VM>  many = rvm::VM::sandbox(repeated);
+    rvm::RunResult            over = many->run_source("s = 'a' * 90000\n"
+                                                      "n = 0\n"
+                                                      "for i in range(30000):\n"
+                                                      "    n += s.count('a')\n"
+                                                      "print(n)\n");
+    INFO(over.error);
+    REQUIRE(!over.ok);
+    REQUIRE(many->limits_hit > 0);
+
+    rvm::SandboxOptions       free_running;
+    free_running.caps                 = Capabilities::comptime();
+    free_running.limits.max_object_size = 1 << 20;
+    std::unique_ptr<rvm::VM>  whole = rvm::VM::sandbox(free_running);
+    rvm::RunResult            same  = whole->run_source("x = ('a' * 1000000).count('a')\nprint('done')\n");
+    INFO(same.error);
+    REQUIRE(same.ok);
+    REQUIRE(whole->limits_hit == 0);
 }
 // =============================================================================
 // The hard limits of a sandboxed run: the guest cannot swallow them
@@ -596,6 +632,23 @@ TEST_CASE("RVM_sandbox_time") {
     REQUIRE(fast->captured_stdout() == "done\nagain\n");
 }
 
+// the wall time of a program that never waits: the clock is read at the safe points, so a CPU loop
+// with no step limit stops at its deadline (VM::check_limits)
+TEST_CASE("RVM_sandbox_time_loop") {
+    outlog().disable_all();
+    rvm::SandboxOptions options;
+    options.caps           = Capabilities::none();
+    options.limits.seconds = 0.2;
+    options.deny_modules   = {"threads"};
+    std::unique_ptr<rvm::VM> made  = rvm::VM::sandbox(options);
+    auto                     start = std::chrono::steady_clock::now();
+    rvm::RunResult           result = made->run_source("while True:\n    pass\n");
+    double elapsed = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
+    REQUIRE(!result.ok);
+    REQUIRE(result.reason == rvm::StopReason::Time);
+    REQUIRE(elapsed < 5);
+}
+
 // the output: a program that prints too much stops with StopReason::Output
 TEST_CASE("RVM_sandbox_output") {
     outlog().disable_all();
@@ -740,6 +793,26 @@ TEST_CASE("RVM_sandbox_thread_budget", "[threads]") {
     // the thread was stopped by the budget it shares with the program that started it: it did not
     // outlive it, and the program that waited for it is stopped too
     REQUIRE(result.reason == rvm::StopReason::Budget);
+
+    // the work of a native (str.count charges VM::tick_native, a step per match: 90000 per call)
+    // comes off the counter the thread shares with the program: the thread spends about 540000
+    // steps and ends, the program then runs 600000 more and is stopped. Charged to a budget of the
+    // thread's own, neither of the two would run out
+    std::unique_ptr<rvm::VM> native = rvm::VM::sandbox(options);
+    rvm::RunResult           counted = native->run_source(
+        "import threads\n"
+        "def work():\n"
+        "    s = 'a' * 90000\n"
+        "    for i in range(6):\n"
+        "        s.count('a')\n"
+        "if __name__ == '__main__':\n"
+        "    t = threads.Thread(work)\n"
+        "    t.start()\n"
+        "    t.join()\n"
+        "    for i in range(600000):\n"
+        "        pass\n");
+    INFO(counted.error);
+    REQUIRE(counted.reason == rvm::StopReason::Budget);
 }
 
 // the VM of the host stays alive after a hostile program stopped on a limit
@@ -790,7 +863,7 @@ TEST_CASE("RVM_sandbox_heap_measured") {
     REQUIRE(made->captured_stdout() == "100000\n");
     // the heap of 200000 lists is walked a few times, not once per safe point nor once per
     // append (VM::count_grown charges the growth of the list, not the whole list again)
-    REQUIRE(elapsed < 1);
+    REQUIRE(elapsed < 10);  // 0.3 s in Debug: the sanitized builds are much slower
     // the interval between two walks scales with the heap (VM::check_memory): 13 walks here, a
     // fixed interval of 64 KiB walks it 330 times
     REQUIRE(made->stats.heap_measures < 64);
@@ -994,9 +1067,9 @@ TEST_CASE("RVM_sandbox_thread_limit", "[threads]") {
     REQUIRE(result.limit_message.find("step budget") != std::string::npos);
 }
 
-// a VM with no limit at all: a wait without a timeout is unbounded, as CPython's is. A thread
-// that sleeps longer than the bound of a sandbox (30 s) is joined by its program, and a channel
-// that is empty blocks its reader until something is sent to it
+// a VM with no limit at all: a wait without a timeout is unbounded, as CPython's is. A thread is
+// joined by its program without a timeout, and a channel that is empty blocks its reader until
+// something is sent to it
 TEST_CASE("RVM_sandbox_unlimited_waits", "[threads]") {
     outlog().disable_all();
     rvm::SandboxOptions        options;

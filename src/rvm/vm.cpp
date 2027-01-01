@@ -367,14 +367,17 @@ void VM::work(int64_t n) {
     if (shutdown_budget > 0) {
         return;
     }
-    // the steps the threads spent since the last safe point are read here too: a native that
-    // charges its own work must not spend a budget that is already gone
-    if (steps_left != nullptr) {
-        sync_steps();
-    }
     // the natives bound their own work: the charge goes to the counter the threads share when
-    // there is one, so it is not lost at the next safe point (VM::sync_steps)
+    // there is one. A charge the slice of this VM covers is spent from it like the steps of
+    // VM::step (written back at the next sync), so a native that ticks per iteration does not
+    // touch the atomic counter every time
     if (steps_left != nullptr) {
+        if (steps_cache > n) {
+            steps_cache -= n;
+            steps_spent = steps_spent.load(std::memory_order_relaxed) + n;
+            return;
+        }
+        sync_steps();
         steps_left->fetch_sub(n, std::memory_order_relaxed);
         sync_steps();
         if (steps_cache <= 0) {
@@ -1653,6 +1656,9 @@ Frame* VM::prepare_call(TValue fn, CallArgs const& args, TValue& result, bool& d
         switch (fn.o->kind) {
         case ObjType::Native: {
             Native* native = fn.as<Native>();
+            // a call of a native uses a step of the budget like any other call: the natives that
+            // can run long charge VM::tick_native() where their work is done (see VM::tick_native)
+            step();
             if (native->owner_class != nullptr && native->self.is_undef()) {
                 check_self(native, args);
             }
