@@ -17,6 +17,13 @@ capability                      what the server answers
 ``referencesProvider``          ``textDocument/references`` is answered
 =============================== ===============================================
 
+The table is exactly what ``lsp_capabilities()`` (``src/lsp/hover.cpp``) writes: the whole
+``capabilities`` member of the answer of ``initialize`` (which also carries ``serverInfo``,
+``src/cli/commands/tooling.cpp``). A method the server does not advertise is not registered, and a
+client that sends one gets a JSON-RPC error of the method not found.
+
+.. _lsp_documents:
+
 The documents
 -------------
 
@@ -31,6 +38,14 @@ have unsaved changes.
 * ``textDocument/didClose`` forgets it: a request on a document that is not open is answered with
   nothing.
 
+An import of a document is read from the disk, by the importer of the store: its modules are not
+shared with the rest of the process (``ImportLib::instance()``). The modules are looked up in
+the current directory and then in the paths of that importer, the ``PYTHONPATH`` of the server and the
+directories ``DocumentStore::add_import_path`` added (``ImportLib::lookup_module``,
+``src/sema/importlib.cpp:140-188``; the paths are the ones the store passes to
+``ImportLib::internal_importfile``, ``src/sema/importlib.cpp:323-332``). A module that is in none of
+those directories is not found, and the import gets a ``ModuleNotFoundError``.
+
 Each analysis publishes ``textDocument/publishDiagnostics`` (``{"uri": ..., "diagnostics": [...]}``).
 Each record of :doc:`sema` is sent as an LSP ``Diagnostic`` (``lsp_diagnostic_json``): its
 ``range`` converted with ``lsp_range`` (0 based lines, UTF-16 columns), a numeric ``severity``
@@ -38,6 +53,11 @@ Each record of :doc:`sema` is sent as an LSP ``Diagnostic`` (``lsp_diagnostic_js
 ``message``. The notification is written on the
 protocol stream itself: a notification gets no reply, so ``jsonrpc::Server::write`` (which answers
 the messages of a dispatcher) writes nothing for it.
+
+The two documents of a package over the wire, with the hover of a name one document imports from
+the other, are exercised by ``tests/cli/lsp_cross_document.py`` (the ctest
+``lython_lsp_cross_document``); the document flow of one document, and the flow of the whole
+protocol, are ``tests/cli/lsp_document_flow.py`` (``lython_lsp_document_flow``).
 
 The positions
 -------------
@@ -51,6 +71,21 @@ is written once, in ``src/lsp/positions.cpp``:
   code unit of a half pair is the column of the pair;
 * a column past the end of a line is the end of that line: it does not spill onto the next ones;
 * a position outside the document (before the first line or after the last) is refused.
+
+A hover request carries the position the client sent (``params.position``), it is converted once
+with ``lython_position`` before the walk of the document, and the answer carries the range of the
+word the walk found, converted with ``lsp_range``: the range of the word of the document the client
+sent, not the range of the definition it is bound to (a ``textDocument/definition`` request answers
+the range of the definition the word is bound to, "The definition" below).
+``greet`` of ``return greet("lython")`` (line 5, columns 11 to 16 of ``main.py``) answers the hover
+of the function of the package, with the range of that word, not the range of its ``def`` in the
+other document.
+
+The ranges are written in the LSP form (0 based lines, end exclusive): ``greet`` of
+``return greet("lython")`` answers the range ``5:11-5:16``. The numbers are the same on both sides
+only because the line is ASCII: LSP counts UTF-16 code units, lython counts bytes, and a character
+of two or three bytes is one code unit but two or three bytes (``LSP_Hover_Unicode``,
+``tests/lsp_test.cpp``).
 
 The hover
 ---------
@@ -81,6 +116,8 @@ module function does not show the docstring of the function.
 The type of a definition is the type sema bound to it: the arrow of a function
 (``Callable[[str], str]``), the type of a class (``Type``: sema models a class as the type
 ``Type``, not by its name).
+
+.. _lsp_limits:
 
 Known limits
 ------------
