@@ -159,10 +159,12 @@ The steps are counted, not timed, so the same program always folds the same way.
 opaque: the dispatch loop is not running while it runs, so the natives that can run long charge
 ``VM::tick_native`` themselves, one step per loop iteration (a find per occurrence of
 ``str.count``, a shift per byte of ``int.from_bytes``) or one step per 256 bytes scanned, and the
-conversion of a big int to its digits is charged from the size of the value before it runs. A
-quadratic native on inputs below the size limit is interrupted where its work is, not only at the
-next safe point. The charge is nothing for a VM without a step budget, so a program runs as
-before.
+conversion of a big int to its digits is charged from the size of the value before it runs. The
+charge is in proportion to the bytes moved, so ``steps`` buy ``steps`` of native work whatever
+the size of the input (a 1 MiB ``int.from_bytes`` stops after a few thousand iterations with the
+default 100000 steps, in about 0.2 s). A quadratic native on inputs below the size limit is
+interrupted where its work is, not only at the next safe point. The charge is nothing for a VM
+without a step budget, so a program runs as before.
 
 Testing
 -------
