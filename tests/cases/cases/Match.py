@@ -174,11 +174,45 @@ def mapping_keys(d: dict[str, i32]) -> i32:
             o: dict[str, i32] = rest
             return r
         case {1: v}:
+            # the key is not a str: the case does not match, it is not an error, and the value
+            # is not known either: the name bound to it keeps the type of its annotation
+            v: str = "s"
+            s: i32 = v
             return 0
     return -1
 # <<
 
-# >> error:: TypeError: expression `1` of type `i32` is not compatible with type `str`
+# >> error:: TypeError: expression `s` of type `i32` is not compatible with expression `v` of type `str`
+
+# a class pattern of a builtin type: a single positional sub-pattern captures the value matched,
+# narrowed to that type. `bool` is an integer: a case on a `bool | str` keeps the bool
+# > 
+# >> code
+def narrow_builtin(v: i32 | str) -> i32:
+    match v:
+        case int(x):
+            y: str = x
+            return 0
+        case str() as s:
+            t: i32 = s
+            return 1
+    return -1
+# <<
+
+# >> error:: TypeError: expression `y` of type `str` is not compatible with expression `x` of type `int`
+# >> error:: TypeError: expression `t` of type `i32` is not compatible with expression `s` of type `str`
+
+# a builtin class pattern that takes more than one positional sub-pattern: python raises
+# > 
+# >> code
+def narrow_builtin_arity(v: i32 | str) -> i32:
+    match v:
+        case int(a, b):
+            return 0
+    return -1
+# <<
+
+# >> error:: TypeError: int() accepts 1 positional sub-pattern (2 given)
 
 # a mapping pattern on a subject that is not a mapping: the keys and the values are not known,
 # the sub-patterns are not typed and `rest` is a dict of unknown values

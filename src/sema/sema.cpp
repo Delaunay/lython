@@ -6758,8 +6758,15 @@ TypeExpr* SemanticAnalyser::matchmapping(MatchMapping* n, int depth) {
 
     for (auto* key: n->keys) {
         TypeExpr* key_t = exec(key, depth);
-        if (dict != nullptr && key_t != nullptr && dict->key != nullptr) {
-            typecheck(key, key_t, nullptr, dict->key, LOC);
+        // a key whose type is not the key type of the subject: python does not raise, the case
+        // simply does not match (CPython prints 0 for `case {1: v}` on a `dict[str, int]`), so
+        // it is not an error. Its value is not known either: the sub-pattern is not typed
+        if (dict != nullptr && dict->key != nullptr && key_t != nullptr &&
+            !compatible(dict->key, key_t, depth + 1)) {
+            for (auto* pat: n->patterns) {
+                exec_pattern(pat, nullptr, depth);
+            }
+            return nullptr;
         }
     }
     for (auto* pat: n->patterns) {
@@ -6818,9 +6825,12 @@ TypeExpr* SemanticAnalyser::matchclass(MatchClass* n, int depth) {
     ClassDef* cls   = class_pattern_class(n);
 
     // a builtin type of the stub (`case int(x)`, `case str(x)`): the programs do not bind it as
-    // a name, but the pattern is a class pattern: it narrows the subject to that type and its
-    // sub-patterns are not checked against it (a builtin type has no attributes to match)
+    // a name, but the pattern is a class pattern: it narrows the subject to that type, and its
+    // single positional sub-pattern captures the value matched (a builtin type has no attributes
+    // to match: its sub-patterns are not checked against its attributes)
     bool builtin_cls = cls == nullptr && equal(cls_t, Type_t()) && stub_class_of(n) != nullptr;
+    // the type a builtin class pattern narrows the subject to (`case int(x)`: an int)
+    TypeExpr* builtin_t = builtin_cls ? class_pattern_type(n, depth) : nullptr;
 
     if (cls == nullptr && !builtin_cls && cls_t != nullptr) {
         SEMA_ERROR(n, TypeError, "TypeError: called match pattern must be a class");
@@ -6839,6 +6849,19 @@ TypeExpr* SemanticAnalyser::matchclass(MatchClass* n, int depth) {
         return type != nullptr && type->kind != NodeKind::Arrow ? type : nullptr;
     };
 
+    // the number of positional sub-patterns a builtin type takes: one, it captures the value
+    // matched (`case int(x)`, `case str(x)`, `case list(x)`). A parameterised class (`case
+    // list[int]`) is a value pattern: its class is not a name, stub_class_of does not resolve it
+    bool takes_one = builtin_t != nullptr;
+
+    if (takes_one && int(n->patterns.size()) > 1) {
+        SEMA_ERROR(n,
+                   TypeError,
+                   fmt::format("TypeError: {}() accepts 1 positional sub-pattern ({} given)",
+                               str(n->cls),
+                               n->patterns.size()));
+    }
+
     Array<StringRef> names;
     // a class sema cannot see through (a decorator like @dataclass adds __match_args__, a
     // metaclass, unknown bases) or whose __match_args__ is stored later: not checked
@@ -6856,7 +6879,9 @@ TypeExpr* SemanticAnalyser::matchclass(MatchClass* n, int depth) {
     }
 
     for (int i = 0; i < int(n->patterns.size()); i++) {
-        TypeExpr* type = known && i < int(names.size()) ? attr_type(names[i]) : nullptr;
+        TypeExpr* type = known && i < int(names.size())
+                           ? attr_type(names[i])
+                           : (builtin_t != nullptr && i == 0 && takes_one ? builtin_t : nullptr);
         exec_pattern(n->patterns[i], type, depth);
     }
     for (int i = 0; i < int(n->kwd_patterns.size()); i++) {
