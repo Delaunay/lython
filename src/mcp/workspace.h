@@ -20,6 +20,7 @@
 //
 
 #include <cstdint>
+#include <memory>
 #include <string>
 #include <unordered_map>
 
@@ -29,6 +30,7 @@
 #include "mcp/tools.h"
 #include "sema/importlib.h"
 #include "sema/sema.h"
+#include "tooling/module.h"
 
 namespace lython {
 namespace mcp {
@@ -95,6 +97,10 @@ class Workspace
     // the extra import path the server was given (`lython mcp --path`)
     void add_import_path(std::string const& path);
 
+    // the import paths the modules of the index are looked up in: the canonical root and every
+    // `--path` the server was given, in that order
+    std::vector<std::string> import_search() const;
+
     // the paths of every `.py` / `.ly` file of the root, sorted, as `diagnostics` walks them
     std::vector<std::string> python_files() const;
 
@@ -116,6 +122,19 @@ class Workspace
   public:
     SymbolIndex const& symbol_index(std::string const& path);
 
+    // the index of the usage tracing tools (src/tooling): one per request, never cached.
+    //
+    // The file the call names is parsed and analysed by the index itself (its own `ImportLib`, so
+    // the modules it reads are the modules of the index and the cache never frees them), its
+    // imports are loaded and its symbol table and call graph are built. The imports are looked up
+    // in the canonical root and in the extra import paths of the server (`--path`), never in the
+    // working directory of the process: an import of a file of the root cannot reach out of it.
+    //
+    // Throws when the workspace refuses the path (the message of the analysis) and when the module
+    // of the file could not be parsed at all. A file that parsed with syntax errors is indexed too
+    // (`ModuleSource::error` says the index is partial, the tools answer it with `"error": true`)
+    std::unique_ptr<tooling::SourceIndex> index(std::string const& path);
+
     // the symbol of `name` over the files of the workspace, matched on its trailing segments
     // (`C.m`, `mod.C.m` and `pkg.mod.C.m` find the same symbol). A name two files hold resolves
     // to the first one the workspace walked
@@ -130,6 +149,9 @@ class Workspace
 
     std::string root_dir;
     std::unordered_map<std::string, Entry> entries;
+    // the extra import paths the server was given (`lython mcp --path`), the ones the index looks
+    // its imports up in beside the root
+    std::vector<std::string> import_dirs;
     // the index of every analysis that was indexed, keyed by the analysis it was built from
     // (a file analysed again gets a new analysis and a new index; the one of the analysis that
     // was freed is dropped here)

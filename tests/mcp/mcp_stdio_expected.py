@@ -6,7 +6,7 @@ serverInfo is the revision of the build, so it is written as a placeholder here 
 placeholder in tests/CMakeLists.txt (the `lython_mcp` ctest).
 
 The script of mcp_stdio.sh holds one line of every case: initialize (its protocolVersion echoed),
-a notification (no reply), tools/list, ping, a line that is not JSON (-32700, id null), a line over
+a notification (no reply), tools/list (the table of every tool of the server), ping, a line that is not JSON (-32700, id null), a line over
 the 16 MiB cap (one -32600, id null: the server drops the line and stays up), an unknown method
 (-32601), a request with an id of null (answered with an id of null) and a message whose method is
 not a string (not a message of the protocol: no reply), plus one `outline` and one `show` call over
@@ -16,7 +16,7 @@ the package module of the fixture.
 
 The server runs on the fixture of tests/mcp/proj (tests/CMakeLists.txt passes `--root`), so the
 `tools/list` reply holds the tool table, the `tools/call` replies of `diagnostics` are the records
-of that fixture (four files, two records, sorted by (file, line)) and the ones of `outline` and of
+of that fixture (five files, two records, sorted by (file, line)) and the ones of `outline` and of
 `show` are the API of its package module.
 """
 
@@ -63,7 +63,75 @@ TYPE_OF_TOOL = (',{"name":"type_of",'
                 '"col":{"type":"integer","description":"the 0-based column of the name"},'
                 '"symbol":{"type":"string","description":"the qualified name of the symbol '
                 'whose type is asked for"}},'
-                '"required":[]}}]}')
+                '"required":[]}}')
+
+# the tool table of `tools/list`: the six usage tracing tools. Every one of them reads one file of
+# the workspace and answers the document of one query of src/tooling/query.h, so every one of them
+# takes a `file` and every one of them ends with the same tail (`truncated`, `total`, `max_results`,
+# `unresolved`); the rest of their parameters is the query itself
+USAGE_TOOLS = (',{"name":"find_definition","description":"where a name is defined, or what the '
+               'node at a position of a file is",'
+               '"inputSchema":{"type":"object","properties":{'
+               '"file":{"type":"string","description":"the file to read, relative to the '
+               'workspace"},'
+               '"symbol":{"type":"string","description":"the name to define (a bare name, `C.m` '
+               'for a method, the name of an imported module)"},'
+               '"line":{"type":"integer","description":"the 1-based line of the position, with '
+               'col"},'
+               '"col":{"type":"integer","description":"the 0-based column of the position, with '
+               'line"},'
+               '"max_results":{"type":"integer","description":"the most entries the answer holds '
+               '(1..500)"}},"required":["file"]}}')
+USAGE_TOOLS += (',{"name":"find_references","description":"every use of a name of one file, '
+                'filtered by kind, each with the line it is on",'
+                '"inputSchema":{"type":"object","properties":{'
+                '"file":{"type":"string","description":"the file to read, relative to the '
+                'workspace"},'
+                '"symbol":{"type":"string","description":"the name whose uses are asked for"},'
+                '"kind":{"type":"string","description":"the kind of the uses: \\"read\\", '
+                '\\"write\\", \\"call\\", \\"import\\" or \\"all\\""},'
+                '"max_results":{"type":"integer","description":"the most entries the answer holds '
+                '(1..500)"}},"required":["file","symbol"]}}')
+USAGE_TOOLS += (',{"name":"callers","description":"the functions that call one function, and the '
+                'call sites of each of them",'
+                '"inputSchema":{"type":"object","properties":{'
+                '"file":{"type":"string","description":"the file to read, relative to the '
+                'workspace"},'
+                '"function":{"type":"string","description":"the function the callers are asked '
+                'for"},'
+                '"depth":{"type":"integer","description":"how many levels of callers are followed '
+                '(1..5)"},'
+                '"max_results":{"type":"integer","description":"the most entries the answer holds '
+                '(1..500)"}},"required":["file","function"]}}')
+USAGE_TOOLS += (',{"name":"callees","description":"the functions one function calls, and the call '
+                'sites of each of them",'
+                '"inputSchema":{"type":"object","properties":{'
+                '"file":{"type":"string","description":"the file to read, relative to the '
+                'workspace"},'
+                '"function":{"type":"string","description":"the function the callees are asked '
+                'for"},'
+                '"depth":{"type":"integer","description":"how many levels of callees are followed '
+                '(1..5)"},'
+                '"max_results":{"type":"integer","description":"the most entries the answer holds '
+                '(1..500)"}},"required":["file","function"]}}')
+USAGE_TOOLS += (',{"name":"call_paths","description":"the call chains that reach one function from '
+                'another one",'
+                '"inputSchema":{"type":"object","properties":{'
+                '"file":{"type":"string","description":"the file to read, relative to the '
+                'workspace"},'
+                '"from":{"type":"string","description":"the function the path starts from '
+                '(\\"<module>\\" for the top level of the module)"},'
+                '"to":{"type":"string","description":"the function the path reaches"},'
+                '"max_results":{"type":"integer","description":"the most paths the answer holds '
+                '(1..500)"}},"required":["file","from","to"]}}')
+USAGE_TOOLS += (',{"name":"unused","description":"the definitions of one file nothing refers to",'
+                '"inputSchema":{"type":"object","properties":{'
+                '"file":{"type":"string","description":"the file to read, relative to the '
+                'workspace"},'
+                '"scope":{"type":"string","description":"the module whose unused definitions are '
+                'asked for (the entry module when it is absent)"},'
+                '"max_results":{"type":"integer","description":"the most entries the answer holds '
+                '(1..500)"}},"required":["file"]}}]}}')
 
 # the records of the fixture, in the order the tool sorts them (by file, then by line)
 SYNTAX = ('{"code":"E-syntax","severity":"error","message":"SyntaxError: Expected: identifier '
@@ -73,7 +141,7 @@ MISSING = ('{"code":"E-import-module-not-found","severity":"error","message":"Mo
            'No module named \'nope\'","file":"import.py","range":{"lineno":2,"col_offset":0,'
            '"end_lineno":2,"end_col_offset":11},"related":[]}')
 ALL = ('{"diagnostics":[' + MISSING + ',' + SYNTAX + '],'
-       '"files":4,"skipped":[],"summary":"2 error(s), 0 warning(s)"}')
+       '"files":5,"skipped":[],"summary":"2 error(s), 0 warning(s)"}')
 
 # the API of tests/mcp/proj/pkg/mod.py, as `outline` writes it: the classes (the nested one
 # qualified through its own), the functions, the methods (with the signature built out of the
@@ -133,7 +201,7 @@ EXPECTED = [
     '{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2025-06-18","serverInfo":'
     '{"name":"lython","version":"<hash>"},"capabilities":{"tools":{}}}}',
     '{"jsonrpc":"2.0","id":2,"result":' + OUTLINE_TOOL + SHOW_TOOL + DIAGNOSTICS_TOOL +
-    TYPE_OF_TOOL + '}',
+    TYPE_OF_TOOL + USAGE_TOOLS + '',
     '{"jsonrpc":"2.0","id":3,"result":{}}',
     '{"jsonrpc":"2.0","id":6,"result":{"content":[{"type":"text","text":"2 error(s), 0 '
     'warning(s)"}],"isError":false,"structuredContent":' + ALL + '}}',

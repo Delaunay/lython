@@ -41,6 +41,18 @@ void write_file(std::string const& path, std::string const& text) {
     out << text;
 }
 
+// the number of UTF-8 characters of a text: the continuation bytes of a multi byte sequence are
+// not characters of their own (the bound of the tools counts characters, src/mcp/tools.cpp)
+std::size_t utf8_length(std::string const& text) {
+    std::size_t count = 0;
+    for (unsigned char byte: text) {
+        if ((byte & 0xC0) != 0x80) {
+            count += 1;
+        }
+    }
+    return count;
+}
+
 // the codes of a list of records, in order
 std::vector<std::string> codes_of(Array<Diagnostic> const& diagnostics) {
     std::vector<std::string> out;
@@ -284,7 +296,9 @@ TEST_CASE("MCP_workspace") {
     SECTION("every .py / .ly file of the root is walked") {
         Workspace workspace(fixture_root());
         std::vector<std::string> files = workspace.python_files();
-        REQUIRE(files == std::vector<std::string>{"clean.py", "import.py", "pkg/mod.py", "syntax.py"});
+        REQUIRE(files == std::vector<std::string>{"clean.py", "import.py", "long_line.py",
+                                                  "pkg/mod.py", "syntax.py"});
+        REQUIRE(files.size() == 5);
     }
 }
 
@@ -324,14 +338,15 @@ TEST_CASE("MCP_tool_diagnostics") {
 
         REQUIRE_FALSE(result.is_error);
         REQUIRE(result.summary == "2 error(s), 0 warning(s)");
-        REQUIRE(result.structured.find("files")->as_int() == 4);
+        // five files of the fixture: clean.py, import.py, long_line.py, pkg/mod.py and syntax.py
+        REQUIRE(result.structured.find("files")->as_int() == 5);
         // nothing was skipped: the summary of a complete walk stays the one of the records
         REQUIRE(result.structured.find("skipped")->as_array().empty());
         REQUIRE(member_text(result.structured, "summary") == "2 error(s), 0 warning(s)");
 
         json::Array const& diagnostics = result.structured.find("diagnostics")->as_array();
         REQUIRE(diagnostics.size() == 2);
-        // sorted by file: import.py before syntax.py (clean.py has no record)
+        // sorted by file: import.py before syntax.py (clean.py and long_line.py have no record)
         REQUIRE(member_text(diagnostics[0], "file") == "import.py");
         REQUIRE(member_text(diagnostics[1], "file") == "syntax.py");
         REQUIRE(member_text(diagnostics[0], "code") == "E-import-module-not-found");
@@ -396,13 +411,19 @@ TEST_CASE("MCP_tool_diagnostics") {
 
     SECTION("the tool table and the call") {
         json::Array tools = tool_descriptions();
-        // the table of the server: `outline`, `show`, `diagnostics` and `type_of`, every one with
-        // its schema
-        REQUIRE(tools.size() == 4);
+        // the table of the server: the four tools of the workspace (`outline`, `show`,
+        // `diagnostics`, `type_of`) and the six usage tracing tools, every one with its schema
+        REQUIRE(tools.size() == 10);
         REQUIRE(member_text(tools[0], "name") == "outline");
         REQUIRE(member_text(tools[1], "name") == "show");
         REQUIRE(member_text(tools[2], "name") == "diagnostics");
         REQUIRE(member_text(tools[3], "name") == "type_of");
+        REQUIRE(member_text(tools[4], "name") == "find_definition");
+        REQUIRE(member_text(tools[5], "name") == "find_references");
+        REQUIRE(member_text(tools[6], "name") == "callers");
+        REQUIRE(member_text(tools[7], "name") == "callees");
+        REQUIRE(member_text(tools[8], "name") == "call_paths");
+        REQUIRE(member_text(tools[9], "name") == "unused");
         for (json::Value const& tool: tools) {
             REQUIRE_FALSE(member_text(tool, "description").empty());
         }
@@ -428,6 +449,21 @@ TEST_CASE("MCP_tool_diagnostics") {
         REQUIRE(member_text(*type_properties.find("symbol"), "type") == "string");
         // the parameters are all optional: a call gives either a position or a symbol
         REQUIRE(type_schema.find("required")->as_array().empty());
+
+        // the usage tracing tools: `file` is required by every one of them, and the ones that ask
+        // for a name require it too
+        json::Array const& definition_required =
+                member_array(*tools[4].find("inputSchema"), "required");
+        REQUIRE(definition_required.size() == 1);
+        REQUIRE(definition_required[0].as_string() == "file");
+        json::Value const& references_schema = *tools[5].find("inputSchema");
+        json::Array const& references_required = member_array(references_schema, "required");
+        REQUIRE(references_required.size() == 2);
+        REQUIRE(references_required[0].as_string() == "file");
+        REQUIRE(references_required[1].as_string() == "symbol");
+        REQUIRE(member_text(*references_schema.find("properties")->find("kind"), "type") == "string");
+        REQUIRE(member_text(*tools[6].find("inputSchema")->find("properties")->find("depth"),
+                            "type") == "integer");
 
         Workspace workspace(fixture_root());
         json::Value call = json::parse(R"({"name": "diagnostics",
@@ -980,20 +1016,35 @@ TEST_CASE("MCP_tool_type_of") {
         REQUIRE(comment.summary == "no name at that position");
     }
 
-    SECTION("a file that did not parse is an isError result") {
-        ToolResult result = tool_type_of(workspace, json::parse(
-                                             R"({"file": "syntax.py", "line": 3, "col": 11})"));
-        REQUIRE(result.is_error);
-        REQUIRE(result.summary.find("the file has syntax errors, its names have no type") !=
-                std::string::npos);
-        // the first record of the parser says why
-        REQUIRE(result.summary.find("SyntaxError") != std::string::npos);
+    SECTION("a file that parsed with errors answers with error: true") {
+        // a file of its own: the parser stopped at the `:` of line 2 and kept the statement it had
+        // read before it, so the file is indexed and answered. Sema never ran on it, so the type it
+        // did not record is "unknown" and the document says the file is partial
+        std::string root = scratch_root("lython_mcp_type_of_partial");
+        write_file(root + "/partial.py", "x = 1\ndef broken(:\n    pass\n");
 
-        // the same for a symbol of that file
-        ToolResult symbol = tool_type_of(workspace, json::parse(
-                                              R"({"file": "syntax.py", "symbol": "broken"})"));
-        REQUIRE(symbol.is_error);
-        REQUIRE(symbol.summary.find("the file has syntax errors") != std::string::npos);
+        Workspace partial(root);
+        ToolResult result = tool_type_of(partial, json::parse(
+                                             R"({"file": "partial.py", "line": 1, "col": 0})"));
+        REQUIRE_FALSE(result.is_error);
+        REQUIRE(member_text(result.structured, "file") == "partial.py");
+        REQUIRE(member_text(result.structured, "symbol") == "x");
+        REQUIRE(member_text(result.structured, "type") == "unknown");
+        REQUIRE(result.structured.find("error")->as_bool());
+
+        // the same file through `find_references`: the index of it is partial too
+        ToolResult references = tool_find_references(partial, json::parse(
+                                                        R"({"file": "partial.py", "symbol": "x"})"));
+        REQUIRE_FALSE(references.is_error);
+        REQUIRE(references.structured.find("error")->as_bool());
+
+        fs::remove_all(root);
+
+        // a file that parsed cleanly carries no such flag
+        ToolResult clean = tool_type_of(workspace, json::parse(
+                                            R"({"file": "pkg/mod.py", "line": 48, "col": 0})"));
+        REQUIRE_FALSE(clean.is_error);
+        REQUIRE(clean.structured.find("error") == nullptr);
     }
 
     SECTION("the parameters") {
@@ -1034,5 +1085,151 @@ TEST_CASE("MCP_tool_type_of") {
         json::Value failed = call(R"({"symbol": "nope.nope"})");
         REQUIRE(failed.find("isError")->as_bool());
         REQUIRE(member_text(failed.find("content")->as_array()[0], "text") == "unknown symbol: nope.nope");
+    }
+}
+
+TEST_CASE("MCP_usage_tracing_tools") {
+    outlog().disable_all();
+
+    // the fixture of tests/mcp/proj/pkg/mod.py: `use` calls `top`, `C.m` is a method of the class
+    Workspace workspace(fixture_root());
+
+    // the document of one call, as `tool_call` writes it
+    auto query = [&](std::string const& name, std::string const& arguments) {
+        json::Value answer = tool_call(workspace, json::parse(
+                                         R"({"name": ")" + name + R"(", "arguments": )" + arguments + "}"));
+        REQUIRE(answer.find("isError")->as_bool() == false);
+        return *answer.find("structuredContent");
+    };
+
+    SECTION("confined to the root; a file that parsed with errors answers with `error: true`") {
+        // a path outside the root is refused by the workspace, as every other tool refuses it
+        ToolResult outside = tool_call_paths(workspace, json::parse(
+                                                  R"({"file": "/etc/passwd", "from": "a", "to": "b"})"));
+        REQUIRE(outside.is_error);
+        REQUIRE(outside.summary.find("outside the workspace") != std::string::npos);
+
+        // a file that is not there is a read error, not a protocol error
+        ToolResult missing = tool_find_references(workspace,
+                                                  json::parse(R"({"file": "nope.py", "symbol": "x"})"));
+        REQUIRE(missing.is_error);
+        REQUIRE(missing.summary.find("cannot stat") != std::string::npos);
+
+        // a file that parsed with errors is indexed too: the answer is not an isError result, it
+        // carries "error": true. The fixture of tests/mcp/proj/syntax.py: the parser stopped at
+        // the `:` of line 3, so the module it kept has no body and the symbol table of the index
+        // is empty -- the file is answered for, it is not dropped
+        ToolResult answer = tool_find_references(workspace,
+                                                 json::parse(R"({"file": "syntax.py",
+                                                                 "symbol": "broken"})"));
+        REQUIRE_FALSE(answer.is_error);
+        REQUIRE(answer.structured.find("error")->as_bool());
+        REQUIRE(member_array(answer.structured, "definitions").empty());
+
+        // the same file through `call_paths`: the flag is on the document too
+        ToolResult paths = tool_call_paths(workspace,
+                                           json::parse(R"({"file": "syntax.py",
+                                                           "from": "<module>", "to": "broken"})"));
+        REQUIRE_FALSE(paths.is_error);
+        REQUIRE(paths.structured.find("error")->as_bool());
+
+        // the records of the parser are still in the diagnostics of the index: the file is indexed
+        // with its errors, it is not dropped
+        std::unique_ptr<tooling::SourceIndex> indexed = workspace.index("syntax.py");
+        REQUIRE(indexed != nullptr);
+        REQUIRE(indexed->entry() != nullptr);
+        REQUIRE(indexed->entry()->error);
+        REQUIRE(codes_of(indexed->diagnostics()) == std::vector<std::string>{"E-syntax"});
+
+        // a file that parsed cleanly carries no such flag
+        json::Value clean = query("find_references", R"({"file": "pkg/mod.py", "symbol": "top"})");
+        REQUIRE(clean.find("error") == nullptr);
+    }
+
+    SECTION("the source line of a use is bounded to 200 characters") {
+        // the fixture of tests/mcp/proj/long_line.py: one line of 311 characters -- the 15 of the
+        // call and of the comment it opens in ASCII, the 296 after it two bytes each (607 bytes in
+        // all). The bound counts characters and cuts on a character boundary, so the answer holds
+        // 200 characters and "...": 203 UTF-8 characters and 387 bytes, not 200 bytes, which would
+        // leave the sequence the cut lands in half read. The file parses cleanly and imports
+        // nothing, so the fixture keeps its "2 error(s), 0 warning(s)" however many files it holds
+        json::Value answer = query("find_references",
+                                   R"({"file": "long_line.py", "symbol": "wide"})");
+        json::Array const& uses = member_array(answer, "uses");
+        REQUIRE(uses.size() == 1);
+        // the file parses cleanly: the answer carries no `error` flag
+        REQUIRE(answer.find("error") == nullptr);
+        std::string const line = member_text(uses[0], "line");
+        REQUIRE(utf8_length(line) == 203);
+        REQUIRE(line.compare(0, 11, "    wide(1)") == 0);
+        // the answer holds the 200 characters of the line and the three bytes of "...": the first
+        // 14 characters are the ASCII of the call and of the comment it opens, the next 185 are two
+        // bytes each, then the three bytes of "..." -- 387 bytes in all, one byte more than a bound
+        // that counted bytes would have answered (200 + 3)
+        REQUIRE(line.size() == 14 + 185 * 2 + 3);
+        REQUIRE(line.compare(line.size() - 3, 3, "...") == 0);
+        // the cut landed on a character boundary: the 200 characters before the "..." are whole
+        // characters (a cut inside a sequence would make `utf8_length` count the continuation
+        // bytes), the whole answer is valid UTF-8 (no sequence is left half read anywhere in it),
+        // and the 200th character is the one the cut stopped in front of: the byte before it is the
+        // continuation of the one before that, the byte after it is the first byte of the sequence
+        // the cut left out
+        REQUIRE(utf8_length(line.substr(0, line.size() - 3)) == 200);
+    }
+
+    SECTION("the queries answer what the index holds") {
+        json::Value definitions = query("find_definition", R"({"file": "pkg/mod.py", "symbol": "C.m"})");
+        REQUIRE(member_text(member_array(definitions, "definitions")[0], "qualified_name") == "C.m");
+
+        json::Value references = query("find_references", R"({"file": "pkg/mod.py", "symbol": "top"})");
+        REQUIRE(member_array(references, "definitions").size() == 1);
+        REQUIRE(member_array(references, "uses").size() == 1);
+        REQUIRE(member_text(member_array(references, "uses")[0], "kind") == "call");
+        REQUIRE(member_text(member_array(references, "uses")[0], "line") == "    top(v)");
+
+        json::Value callers = query("callers", R"({"file": "pkg/mod.py", "function": "top"})");
+        REQUIRE(member_array(callers, "callers").size() == 1);
+        REQUIRE(member_text(member_array(callers, "callers")[0], "name") == "use");
+
+        json::Value callees = query("callees", R"({"file": "pkg/mod.py", "function": "use"})");
+        REQUIRE(member_array(callees, "callees").size() == 1);
+        REQUIRE(member_text(member_array(callees, "callees")[0], "name") == "top");
+
+        json::Value paths = query("call_paths",
+                                  R"({"file": "pkg/mod.py", "from": "<module>", "to": "top"})");
+        REQUIRE(member_array(paths, "paths").empty());
+
+        json::Value unused = query("unused", R"({"file": "pkg/mod.py"})");
+        REQUIRE_FALSE(member_array(unused, "functions").empty());
+    }
+
+    SECTION("the parameters") {
+        ToolResult none = tool_find_references(workspace, json::parse(R"({"file": "pkg/mod.py"})"));
+        REQUIRE(none.is_error);
+        REQUIRE(none.summary == "parameter 'symbol' is required");
+
+        ToolResult no_file = tool_unused(workspace, json::parse(R"({})"));
+        REQUIRE(no_file.is_error);
+        REQUIRE(no_file.summary == "parameter 'file' is required");
+
+        ToolResult depth = tool_callers(workspace, json::parse(
+                                               R"({"file": "pkg/mod.py", "function": "top", "depth": 9})"));
+        REQUIRE(depth.is_error);
+        REQUIRE(depth.summary.find("parameter 'depth' must be between 1 and 5") != std::string::npos);
+
+        ToolResult many = tool_unused(workspace, json::parse(
+                                             R"({"file": "pkg/mod.py", "max_results": 900})"));
+        REQUIRE(many.is_error);
+        REQUIRE(many.summary.find("parameter 'max_results' must be between 1 and 500") !=
+                std::string::npos);
+
+        ToolResult number = tool_find_definition(workspace,
+                                                 json::parse(R"({"file": "pkg/mod.py", "line": "x"})"));
+        REQUIRE(number.is_error);
+        REQUIRE(number.summary == "parameter 'line' must be an integer");
+
+        // an unknown tool is an isError result, not a protocol error
+        json::Value unknown = tool_call(workspace, json::parse(R"({"name": "nope"})"));
+        REQUIRE(unknown.find("isError")->as_bool());
     }
 }

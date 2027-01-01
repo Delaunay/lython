@@ -45,7 +45,7 @@ the base protocol answers ``null``).
 The tools
 ---------
 
-``tools/list`` writes the table of the four tools, each with the JSON schema of its parameters.
+``tools/list`` writes the table of the tools, each with the JSON schema of its parameters.
 ``tools/call`` takes ``{"name": ..., "arguments": {...}}`` and answers with a result object::
 
    {"content":[{"type":"text","text":<the summary>}],
@@ -173,6 +173,18 @@ keeps one ``SemanticAnalyser`` per imported module for the life of the process, 
 server would leak one analyser per import per file. The modules the root's files *import* do go
 through it, which parses and analyses them once and keeps them: a known, bounded cost.
 
+The usage tracing tools (``find_definition``, ``find_references``, ``callers``, ``callees``,
+``call_paths``, ``unused``) read the code query library instead of the cache
+(:doc:`tooling`): each of them builds one ``SourceIndex`` per request -- one ``unique_ptr``, freed
+with the call, never cached and never a static -- with its **own** ``ImportLib`` (the process wide
+cache is never touched, so a module the index loads is never parsed twice and never freed by it).
+A file that parsed with syntax errors is indexed too: the answer carries ``"error": true`` and the
+records of the parser are still in the diagnostics of the index.
+
+The source lines those tools answer with (the ``line`` of a use, the ``arguments`` of a call site)
+are the source of the file, bounded to 200 **characters** and cut on a character boundary, so a
+pathological line neither blows the reply nor leaves a UTF-8 sequence half read.
+
 The path confinement
 --------------------
 
@@ -180,7 +192,9 @@ A path is resolved against ``--root`` and must stay under it: an absolute path, 
 escaping the root, are refused with ``path is outside the workspace: <path>``. The refusal is kept
 as the entry of that path, so the second call answers it from the cache without resolving the path
 again. The root itself is added to the import paths, so the files of the root import each other
-wherever the server was started.
+wherever the server was started. The imports of the usage tracing tools are looked up in the same
+paths and nowhere else: the working directory of the process is not an import path, so an import of
+a file of the root cannot reach out of it.
 
 What is not implemented
 -----------------------

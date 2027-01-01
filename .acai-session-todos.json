@@ -1,0 +1,42 @@
+[
+  {
+    "content": "Add tests/mcp/proj/long_line.py fixture (300-char, 2-byte-per-char call line)",
+    "status": "in_progress"
+  },
+  {
+    "content": "Add bounded_text/bounded_document + bounded_result/partial in src/mcp/tools.cpp",
+    "status": "pending"
+  },
+  {
+    "content": "Add Workspace::index() (SourceIndex, per request, unique_ptr) in src/mcp/workspace.{h,cpp}",
+    "status": "pending"
+  },
+  {
+    "content": "Add the six usage-tracing tools + tools/list entries + tool_call dispatch",
+    "status": "pending"
+  },
+  {
+    "content": "Index a file that parsed with errors (workspace.cpp, SymbolIndex, type_of)",
+    "status": "pending"
+  },
+  {
+    "content": "resolve_module: drop the in(\".\") fallback, canonicalise before the root check",
+    "status": "pending"
+  },
+  {
+    "content": "Tests: counts, syntax-error section, long-line section, confinement section",
+    "status": "pending"
+  },
+  {
+    "content": "Wire tests/cli/mcp_tools_writer.py + mcp_tools_expected.py + the lython_mcp_tools ctest",
+    "status": "pending"
+  },
+  {
+    "content": "Docs: docs/mcp.rst (tools, bound, index, error:true) + docs/tooling.rst unique_ptr line",
+    "status": "pending"
+  },
+  {
+    "content": "Build, full lython-check.sh, sabotage proofs (a)(b)(c), ASan run",
+    "status": "pending"
+  }
+]

@@ -224,7 +224,12 @@ struct SourceIndex {
 
     // the import paths the modules are looked up in: the ones of the index's own import library
     // (the PYTHONPATH of the process and what `add_to_path` added), not the ones of the cache
-    Array<String> import_paths() const { return imports->paths(); }
+    Array<String> import_paths() const { return imports_->paths(); }
+
+    // the import library of the index: the modules it reads are the modules of the index, the
+    // process wide cache is never touched. An embedding that confines its reads (the MCP server,
+    // the LSP) sets its `runtime_module` hook on it and gives it its own paths
+    ImportLib& imports() const { return *imports_; }
 
     // the diagnostics of the parser and of sema of every module (not reported, see above)
     Array<Diagnostic> const& diagnostics() const { return diagnostics_; }
@@ -279,7 +284,7 @@ private:
 
     // the import library of the index: the modules it parsed are the modules of the index, the
     // cache never frees them (the index owns them) and never parses a second copy
-    std::unique_ptr<ImportLib> imports;
+    std::unique_ptr<ImportLib> imports_;
 };
 
 }  // namespace tooling

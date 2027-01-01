@@ -59,7 +59,15 @@ String resolve_module(SourceIndex const& index, String const& module, String con
         return String();
     };
 
-    String found = in(entry_dir);
+    // the directory of the entry file, canonical: the index loads it under the path it was given,
+    // and a caller that confined that path to a root (the MCP server) must not be led out of it by
+    // a link the root holds. `weakly_canonical` resolves the links of the directory the file sits
+    // in without requiring the file itself to exist
+    std::error_code err;
+    fs::path        directory = fs::weakly_canonical(fs::path(entry_dir.c_str()).parent_path(), err);
+    String          base = err ? String() : String(directory.generic_string().c_str());
+
+    String found = in(base);
     if (!found.empty()) {
         return found;
     }
@@ -71,7 +79,11 @@ String resolve_module(SourceIndex const& index, String const& module, String con
             return found;
         }
     }
-    return in(".");
+    // and that is all: the working directory of the process is not an import path. An embedding
+    // that confines its reads to a root (the MCP server) gives the index its own paths, and a
+    // module looked up in the directory the process happens to run in would answer a file the
+    // caller was never allowed to read
+    return String();
 }
 
 // the name a definition node binds: the name of a FunctionDef / ClassDef, the name of a Name
@@ -860,7 +872,7 @@ Location Location::of(CommonAttributes const* node) {
 
 Location Location::of(Node const* node) { return of(DiagnosticRange::attributes(node)); }
 
-SourceIndex::SourceIndex(): imports(std::make_unique<ImportLib>()) {}
+SourceIndex::SourceIndex(): imports_(std::make_unique<ImportLib>()) {}
 
 SourceIndex::~SourceIndex() {
     // the analysers first: they refer to the nodes of the modules
@@ -870,7 +882,7 @@ SourceIndex::~SourceIndex() {
     }
     // the import library of the index goes first: it holds the modules it parsed, and those are
     // the ModuleSource objects freed below (it does not free them: the index owns them)
-    imports.reset();
+    imports_.reset();
     for (ModuleSource* source: modules_) {
         delete source->mod;
         delete source->lex;
@@ -908,7 +920,7 @@ ModuleSource* SourceIndex::load(String file, String name) {
     read_source_lines(*source, file);
 
     if (source->mod != nullptr) {
-        source->sema = new SemanticAnalyser(imports.get());
+        source->sema = new SemanticAnalyser(imports_.get());
         try {
             source->sema->exec(source->mod, 0);
             // the flags of the analysis of the module: sema clears `dynamic_names` /

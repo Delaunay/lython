@@ -7,6 +7,7 @@
 #include "os/files.h"
 #include "parser/parser.h"
 #include "rvm/library.h"
+#include "tooling/query.h"
 #include "utilities/recursion.h"
 #include "utilities/strings.h"
 
@@ -68,7 +69,27 @@ Workspace::Workspace(std::string root): root_dir(std::move(root)) {
 void Workspace::add_import_path(std::string const& path) {
     if (!path.empty()) {
         ImportLib::instance()->add_to_path(String(path.c_str()));
+        import_dirs.push_back(path);
     }
+}
+
+std::vector<std::string> Workspace::import_search() const {
+    std::vector<std::string> out;
+    std::error_code          error;
+    fs::path                 base(root_dir);
+    fs::path                 canonical = fs::weakly_canonical(base, error);
+    if (error) {
+        canonical = base;
+    }
+    // the root first: the files of the root import each other, and a module the root holds is the
+    // one an import of the root names. The canonical path is the one the index is given, so the
+    // lookup and the confinement of the tools agree (a root reached through a link is looked up
+    // under its target)
+    out.push_back(canonical.generic_string());
+    for (std::string const& path: import_dirs) {
+        out.push_back(path);
+    }
+    return out;
 }
 
 std::vector<std::string> Workspace::python_files() const {
@@ -299,6 +320,59 @@ SymbolIndex const& Workspace::symbol_index(std::string const& path) {
     const_cast<FileAnalysis&>(analysis).indexed = true;
     return *index;
 }
+
+// the index of the usage tracing tools: one per request, never cached.
+//
+// The file goes through the same confinement as `Workspace::file` (an absolute path and a `..`
+// escaping the root are refused with the same message), and the index parses and analyses it with
+// its own `ImportLib`: the modules it reads belong to it and are freed with it, the process wide
+// cache is not touched. Its imports are looked up in the canonical root and in the `--path` values
+// of the server, never in the working directory of the process.
+std::unique_ptr<tooling::SourceIndex> Workspace::index(std::string const& path) {
+    // the path goes through the same confinement as `Workspace::file`: the analysis of a path the
+    // workspace refuses is the entry of that path, and its error is the answer of the call
+    std::string confined;
+    std::string refused;
+    {
+        FileAnalysis const& analysis = file(path);
+        if (!analysis.ok()) {
+            refused = analysis.error;
+        } else if (analysis.mod == nullptr) {
+            // the parser could not build a module at all (a read error, an input nested too deeply):
+            // there is nothing for the index to read, and no analysis to answer for
+            refused = analysis.error.empty() ? "cannot index " + analysis.path : analysis.error;
+        } else {
+            // the confined path: the same one the analysis read, canonical, so the index and the
+            // cache agree on the file and on the names of its modules
+            std::error_code error;
+            fs::path        joined = fs::weakly_canonical(fs::path(root_dir) / path, error);
+            confined = error ? analysis.path : joined.generic_string();
+        }
+    }
+    if (!refused.empty()) {
+        throw std::runtime_error(refused);
+    }
+
+    auto built = std::make_unique<tooling::SourceIndex>();
+    // the modules the register VM provides without a source are bound as modules of unknown
+    // content, as the analysis cache does (src/cli/commands/linter.cpp)
+    built->imports().runtime_module = [](String const& name) {
+        return rvm::provides_module(std::string(name.c_str()));
+    };
+    for (std::string const& dir: import_search()) {
+        built->imports().add_to_path(String(dir.c_str()));
+    }
+
+    tooling::ModuleSource* entry = built->load(String(confined.c_str()));
+    if (entry == nullptr) {
+        throw std::runtime_error("cannot read " + path);
+    }
+    built->load_imports();
+    built->build();
+    built->collect();
+    return built;
+}
+
 
 // the symbol of `name` over the files of the workspace.
 //
