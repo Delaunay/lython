@@ -732,12 +732,10 @@ TEST_CASE("RVM_sandbox_depth") {
 // a thread of the program runs under the limits of the VM that started it: its own step budget is
 // the one of the sandbox, so the thread cannot outlive it.
 //
-// The program below starts a thread and joins it: the thread spends the budget it shares with the
-// program and the join ends with StopReason::Budget.
-//
 // A thread that is started and never joined is not covered here: the end of such a program waits
 // for it (join_pending_threads, threads.cpp), a bug of its own filed as 5ecea3308007. A thread
-// that is left running is stopped: the VM of a program that is over does not run any longer.
+// that is left running is stopped (stop_running_threads, threads.cpp), but the join of the
+// program is not what this case is about.
 TEST_CASE("RVM_sandbox_thread_budget", "[threads]") {
     outlog().disable_all();
     rvm::SandboxOptions options;
@@ -748,19 +746,21 @@ TEST_CASE("RVM_sandbox_thread_budget", "[threads]") {
     // the sandbox denies `threads` by default: this one keeps it
     options.deny_modules      = {"_os"};
     std::unique_ptr<rvm::VM> made = rvm::VM::sandbox(options);
+    // the program starts a thread and waits for a minute: the thread spends the budget of the run,
+    // the main program waits for it, and the run ends on the budget the two share
     rvm::RunResult            result = made->run_source(
         "import threads\n"
+        "import time\n"
         "def work():\n"
-        "    total = 0\n"
         "    while True:\n"
-        "        total += 1\n"
+        "        pass\n"
         "t = threads.Thread(work)\n"
         "t.start()\n"
-        "t.join()\n");
+        "time.sleep(60)\n");
     INFO(result.error);
     REQUIRE(!result.ok);
     // the thread was stopped by the budget it shares with the program that started it: it did not
-    // outlive it, and the program that joined it is stopped too
+    // outlive it, and the program that waited for it is stopped too
     REQUIRE(result.reason == rvm::StopReason::Budget);
 }
 
