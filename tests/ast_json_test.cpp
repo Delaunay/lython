@@ -1313,6 +1313,21 @@ pass
                                              "]}}",
                                          ImportOptions()),
                       Catch::Matchers::ContainsSubstring("`body` holds a statement"));
+    // the same through import_module_into: the document is read into a module of the tree the
+    // caller owns, the import takes no ownership of it and hands that module back
+    {
+        std::unique_ptr<Module> made = import_module(document, ImportOptions());
+        REQUIRE(made != nullptr);
+        auto                    tree = parse(String("x = 1\n"), true);
+        CHECK_THROWS_WITH(import_module_into_json(json::dump(change_element(
+                              ast_json(made.get()), "body", name_node())),
+                              tree.get(), ImportOptions()),
+                          Catch::Matchers::ContainsSubstring("holds"));
+        // the module the caller owns is untouched by the error above, and it is still the module
+        // the function returns
+        CHECK(import_module_into_json(json::dump(ast_json(made.get())), tree.get())
+              == tree.get());
+    }
 
     // the family of the slot the document holds a node in, checked on the C++ type of that slot
     // and not on the name of the member: `body` holds statements in a module and an expression in
@@ -2251,10 +2266,8 @@ s = set()
         INFO(code);
         auto mod = parse(String(code.c_str()), true);
         // the document of the module is read into that module: the import takes no ownership of it
-        // and hands that module back, so the pointer is taken and not kept in a unique_ptr (that
-        // would free the tree twice)
-        Module* const read_into =
-            import_module(ast_json(mod.get()), ImportOptions(), mod.get()).release();
+        // and hands that module back
+        Module* const read_into = import_module_into(ast_json(mod.get()), mod.get());
         REQUIRE(read_into == mod.get());
         ++read;
         for (ExprNode* type: sema_types_of(mod.get())) {
@@ -2417,7 +2430,7 @@ s = set()
         Parsed const  source = program("x = 1\n\ndef f[T](x: T) -> T:\n    return x\n");
         auto          tree = parse(String("class C:\n    pass\n\nx = 2\n"), true);
         json::Value   document = source.document;
-        Module* const into = import_module(document, ImportOptions(), tree.get()).release();
+        Module* const into = import_module_into(document, tree.get());
         REQUIRE(into == tree.get());
         // the body of the module is the body of the document: the document of the tree is the
         // document of the source
