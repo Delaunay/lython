@@ -18,6 +18,7 @@
 #include <algorithm>
 #include <climits>
 #include <cstdio>
+#include <functional>
 #include <stdexcept>
 #include <utility>
 
@@ -100,18 +101,45 @@ std::string summary_of(Array<Diagnostic> const& diagnostics) {
     return std::string(text);
 }
 
-// the nodes of the GC tree of a module (the module itself included): the size of the AST document
-// a tool is given. The tree is a tree (the export never writes a node twice), so the walk does not
-// visit a node twice either
-std::size_t count_nodes(Node const* node) {
-    if (node == nullptr) {
+// the nodes of a document of `ast_json`: the size of the AST a tool is given. The document is
+// read, not the tree it was written from: the GC tree of a module holds the nodes the passes made
+// (the type expressions of sema, the temporaries of the lowering) as well as the ones the export
+// writes, so counting the children of a node counts more than the document does. The document is a
+// tree (the export never writes a node twice), so the walk visits every node once
+std::size_t count_nodes(json::Value const& document) {
+    if (!document.is_object()) {
         return 0;
     }
     std::size_t count = 1;
-    for (GCObject* child: node->get_children()) {
-        if (Node* sub = dynamic_cast<Node*>(child)) {
-            count += count_nodes(sub);
+    json::Value const* fields = document.find("fields");
+    if (fields == nullptr || !fields->is_object()) {
+        return count;
+    }
+    // a field holds one node, an array of them, or a value that is not a node (a name, a number):
+    // only the objects that hold a `kind` are nodes
+    std::function<void(json::Value const&)> walk = [&](json::Value const& value) {
+        if (value.is_object()) {
+            if (value.find("kind") != nullptr) {
+                count += 1;
+                json::Value const* sub = value.find("fields");
+                if (sub != nullptr && sub->is_object()) {
+                    for (auto const& member: sub->as_object()) {
+                        walk(member.second);
+                    }
+                }
+                return;
+            }
+            // not a node: an object of plain values (a range, a position)
+            return;
         }
+        if (value.is_array()) {
+            for (json::Value const& item: value.as_array()) {
+                walk(item);
+            }
+        }
+    };
+    for (auto const& member: fields->as_object()) {
+        walk(member.second);
     }
     return count;
 }
@@ -1255,7 +1283,7 @@ ToolResult tool_ast(Workspace& workspace, json::Value const& params) {
         members.emplace_back("ast", document);
 
         char text[64];
-        std::snprintf(text, sizeof(text), "%zu node(s)", count_nodes(analysis.mod));
+        std::snprintf(text, sizeof(text), "%zu node(s)", count_nodes(document));
         return ToolResult{json::Value(std::move(members)), std::string(text), false};
     } catch (ToolError const& error) {
         return error_result(error.what());

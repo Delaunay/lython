@@ -88,6 +88,16 @@ int LinterCmd::main(argparse::ArgumentParser const& args) {
         outlog().disable_all();
     }
 
+    // --ast-json writes the document and nothing else on stdout, so the diagnostics of --json have
+    // nowhere to go: the two flags together are a mistake, and the run fails rather than answering
+    // with one of them and not the other
+    bool ast_json = args.get<bool>("--ast-json") || args.get<bool>("--ast-json-pretty");
+    if (ast_json && args.get<bool>("--json")) {
+        std::cerr << "lython lint: --ast-json and --json are mutually exclusive: --ast-json writes"
+                  << " the AST and nothing else, --json the diagnostics\n";
+        return 2;
+    }
+
     std::string file = args.get<std::string>("file");
 
     FileBuffer reader(String(file.c_str()));
@@ -96,10 +106,9 @@ int LinterCmd::main(argparse::ArgumentParser const& args) {
 
     Module* mod = parser.parse_module();
 
-    bool quiet    = args.get<bool>("--quiet");
-    bool json     = args.get<bool>("--json");
-    bool strict   = args.get<bool>("--strict");
-    bool ast_json = args.get<bool>("--ast-json") || args.get<bool>("--ast-json-pretty");
+    bool quiet  = args.get<bool>("--quiet");
+    bool json   = args.get<bool>("--json");
+    bool strict = args.get<bool>("--strict");
 
     // the diagnostics of the parser and of sema are one list of records
     Array<Diagnostic> diagnostics = parser.diagnostics();
@@ -109,6 +118,7 @@ int LinterCmd::main(argparse::ArgumentParser const& args) {
     // syntactically correct AST, it never runs on a half built module)
     if (ast_json && parser.has_errors()) {
         parser.show_diagnostics(std::cerr);
+        delete mod;
         return 1;
     }
 

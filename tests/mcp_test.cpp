@@ -521,8 +521,11 @@ TEST_CASE("MCP_tool_ast") {
         REQUIRE_FALSE(result.is_error);
         REQUIRE(member_text(result.structured, "file") == "clean.py");
         REQUIRE(result.structured.find("parsed")->as_bool());
-        // the summary is the number of nodes of the document
-        REQUIRE(result.summary.find("node(s)") != std::string::npos);
+        // the summary counts the nodes of the document, not the nodes of the tree: the GC tree of
+        // the module also holds the nodes the analysis made (the type expressions, the temporaries),
+        // and the document of `VALUE = 1` holds six -- the module, the expression of the comment of
+        // the first line, the comment, the assign, the name it binds and the constant
+        REQUIRE(result.summary == "6 node(s)");
 
         json::Value const& document = *result.structured.find("ast");
         REQUIRE(member_text(document, "kind") == "Module");

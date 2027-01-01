@@ -961,6 +961,22 @@ SET_TESTS_PROPERTIES(lython_lint_ast_json_syntax_error PROPERTIES APPEND PROPERT
 SET_TESTS_PROPERTIES(lython_lint_ast_json_syntax_error PROPERTIES APPEND PROPERTY
   FAIL_REGULAR_EXPRESSION "Module")
 
+# --ast-json and --json together: the document is the whole output, the diagnostics have nowhere to
+# go, so the run says so and fails with 2 without writing anything
+ADD_TEST(
+  NAME lython_lint_ast_json_with_json
+  WORKING_DIRECTORY .
+  COMMAND sh -c "\"$0\" lint --ast-json --json \"$1\"; echo status=$?"
+    ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/lython ${CMAKE_SOURCE_DIR}/tests/cli/lint_ast_json.ly
+)
+SET_TESTS_PROPERTIES(lython_lint_ast_json_with_json PROPERTIES
+  PASS_REGULAR_EXPRESSION "mutually exclusive")
+SET_TESTS_PROPERTIES(lython_lint_ast_json_with_json PROPERTIES APPEND PROPERTY
+  PASS_REGULAR_EXPRESSION "status=2")
+# neither the document nor the diagnostics are written
+SET_TESTS_PROPERTIES(lython_lint_ast_json_with_json PROPERTIES APPEND PROPERTY
+  FAIL_REGULAR_EXPRESSION "Module|E-name-undefined")
+
 # the cyclomatic complexity of the functions of a file (src/ast/complexity.h)
 ADD_TEST(
   NAME lython_complexity

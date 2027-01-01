@@ -20,7 +20,8 @@ namespace lython {
 // node: its stable id, its kind, its range, the type sema gave it, its fields), --ast-json-pretty
 // the same indented; it goes to stdout and nothing else does, so the document is the whole output
 // (`lython lint --ast-json file.py > ast.json`). A file that does not parse has no document: the
-// error of the parser goes to stderr and the run fails with 1.
+// error of the parser goes to stderr and the run fails with 1. --ast-json and --json together are
+// refused (the diagnostics have nowhere to go): the run fails with 2.
 struct LinterCmd: public Command {
     LinterCmd(): Command("lint") {}
 

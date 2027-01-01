@@ -147,16 +147,24 @@ given without a position and without a ``symbol`` is an ``isError`` result askin
 ``{"file": "clean.py"}`` gives the AST of one file as the JSON document of :doc:`ast`
 (``ast_json``, ``src/ast_json.h``): one object per node, with the stable id of the node, its kind,
 its range, the type sema gave it and its fields. The result holds ``file``, ``parsed`` and ``ast``,
-and its summary is the number of nodes of the document::
+and its summary is the number of nodes the document holds (``6 node(s)`` for the fixture below, the
+module, the expression and the comment of its first line, the assign, the name it binds and the
+constant it binds it to)::
 
     {"file":"clean.py","parsed":true,"ast":{"id":1,"kind":"Module",
       "range":{"lineno":null,"col_offset":null,"end_lineno":null,"end_col_offset":null},
-      "fields":{"body":[{"id":2,"kind":"Assign","range":{"lineno":2,"col_offset":0,
-      "end_lineno":2,"end_col_offset":9},"fields":{"targets":[{"id":3,"kind":"Name",
+      "fields":{"body":[{"id":2,"kind":"Expr","range":{"lineno":1,"col_offset":0,
+      "end_lineno":1,"end_col_offset":64},"fields":{"value":{"id":3,"kind":"Comment",
+      "range":{"lineno":1,"col_offset":0,"end_lineno":1,"end_col_offset":64},
+      "fields":{"comment":" the fixture of the MCP tools: a file with no diagnostic at all",
+      "element":-1,"own_line":false}},"comment":null}},
+      {"id":5,"kind":"Assign","range":{"lineno":2,"col_offset":0,
+      "end_lineno":2,"end_col_offset":9},"fields":{"targets":[{"id":4,"kind":"Name",
       "range":{"lineno":2,"col_offset":0,"end_lineno":2,"end_col_offset":5},"type":"i32",
-      "fields":{"id":"VALUE","ctx":"Store"}}],"value":{"id":4,"kind":"Constant",
+      "fields":{"id":"VALUE","ctx":"Store"}}],"value":{"id":6,"kind":"Constant",
       "range":{"lineno":2,"col_offset":8,"end_lineno":2,"end_col_offset":9},
-      "fields":{"value":1,"kind":null,"source":"1"}}}}]}}}
+      "fields":{"value":1,"kind":null,"source":"1"}},"type_comment":null,"comment":null}}],
+      "docstring":null}}}
 
 The document is the one of the module the workspace parsed and analysed, so the ids it holds are the
 ids of that analysis: the ones ``outline`` and ``type_of`` name are the ids of the same nodes, and

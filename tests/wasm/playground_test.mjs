@@ -76,6 +76,8 @@ for (const op of ["tokens", "lowered", "sema", "ast", "disassemble"]) {
 // `ast` answers the document of the AST (the worker reads `output`, the text of the document)
 r = await handle(ly, { op: "ast", code: "a = 1\n" });
 check("ast_document", r.ok && r.output.startsWith('{"id": 1, "kind": "Module"'), r);
+check("ast_document_parses", r.ok && typeof JSON.parse(r.output).fields.body[0].kind === "string",
+      r.output.slice(0, 200));
 r = await handle(ly, { op: "ast", code: "a = = 1\n" });
 check("ast_error", !r.ok && r.status === 1 && r.output.startsWith("SyntaxError"), r);
 

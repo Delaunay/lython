@@ -10,9 +10,12 @@ Three consumers ship it over the AST of a file:
 * ``lython lint --ast-json <file>`` writes the document of the module (``--ast-json-pretty`` the
   same indented) and nothing else on stdout, so ``lython lint --ast-json a.py > a.json`` is the
   whole output. A file that does not parse has no document: the error of the parser goes to stderr
-  and the run fails with 1;
-* ``ly.ast(code)`` in the wasm bundle (``{ok, output, error, ast}``: ``output`` the text of the
-  document, ``ast`` the document itself as a JS value, ``null`` when the code does not parse);
+  and the run fails with 1. ``--ast-json`` and ``--json`` together are refused (the document is the
+  whole output, the diagnostics have nowhere to go): the run fails with 2;
+* ``ly.ast(code)`` in the wasm bundle (``{ok, output, error}``: ``output`` the text of the document,
+  empty and ``error`` the error of the parser when the code does not parse) and ``ly.ast_json(code)``,
+  the text of the same document and nothing else -- a string, or ``false`` when the code does not
+  parse. The playground shows ``ly.ast`` under the *AST JSON* button;
 * the ``ast`` tool of ``lython mcp`` (``{"file": ...}``, see :doc:`mcp`).
 
 The code of ``ly.ast`` and of the ``ast`` tool is parsed *and* analysed: sema writes the types onto

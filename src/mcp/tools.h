@@ -30,9 +30,10 @@
 //  * `ast(file)`: the AST of one file as the JSON document of `ast_json` (src/ast_json.h): one
 //    object per node with its stable id, its kind, its range, the type sema gave it and its fields
 //        {"file", "parsed", "ast"}
-//    `ast` is `null` for a file that did not parse (sema never ran on it, so the document would
-//    hold half built nodes); it is the document of the module the workspace parsed and analysed,
-//    so its ids are the ids of that analysis and `type_of` names the same nodes
+//    the document is the one of the module the workspace parsed and analysed, so its ids are the
+//    ids of that analysis and `type_of` names the same nodes; the summary counts the nodes of the
+//    document. A file that did not parse is an `isError` result (sema never ran on it, so its tree
+//    is the half built one of a parse that failed and there is no document to write)
 //
 // The qualified names of `outline` are the ones `show` answers for (`pkg/mod.py` gives `pkg.mod.C`
 // and `pkg.mod.C.m`); a name is also matched on its trailing segments, so `C.m` and `mod.C.m` name

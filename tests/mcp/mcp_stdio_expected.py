@@ -141,7 +141,9 @@ TYPE_OF_NO_NAME = ('{"message":"no name at that position"}')
 # the AST of tests/mcp/proj/clean.py, the document of src/ast_json.h: the comment of its first
 # line is a node of the tree (id 3), the assign of id 5 holds the name it binds (id 4, the type sema
 # gave it) and the constant it binds it to (id 6) -- the ids the parser gave, the ones `outline`
-# and `type_of` name
+# and `type_of` name. Six nodes in all, the ones the summary counts: the document holds the module,
+# the expression of the comment, the comment, the assign, the name and the constant, and nothing of
+# the nodes the analysis made (the type expressions, the temporaries)
 CLEAN_AST = ('{"file":"clean.py","parsed":true,"ast":'
              '{"id":1,"kind":"Module","range":{"lineno":null,"col_offset":null,'
              '"end_lineno":null,"end_col_offset":null},'
@@ -187,7 +189,7 @@ EXPECTED = [
     '"isError":false,"structuredContent":' + TYPE_OF_ARGUMENT + '}}',
     '{"jsonrpc":"2.0","id":14,"result":{"content":[{"type":"text","text":"no name at that '
     'position"}],"isError":true}}',
-    '{"jsonrpc":"2.0","id":16,"result":{"content":[{"type":"text","text":"9 node(s)"}],'
+    '{"jsonrpc":"2.0","id":16,"result":{"content":[{"type":"text","text":"6 node(s)"}],'
     '"isError":false,"structuredContent":' + CLEAN_AST + '}}',
     '{"jsonrpc":"2.0","id":17,"result":{"content":[{"type":"text","text":"the file has '
     'syntax errors, its AST is not written: SyntaxError: Expected: identifier token but got '
