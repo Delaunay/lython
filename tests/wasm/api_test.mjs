@@ -119,7 +119,12 @@ let kinds = new Set();
           JSON.stringify(value.range));
     walk(Object.values(value.fields ?? {}));
 })(document);
-check("api_ast_ids_unique", ids.size === 8, [...ids].join(","));
+// nine nodes: the module, the annotated assignment, its name and its annotation, the constant,
+// the expression, the call and the two names of the call. The ids are the ones the parser gave in
+// the order it made the nodes, from 1 up: not in the order of the document (the annotation of
+// `x: int = 1` is made after its value), so check the set, not the order
+check("api_ast_ids_unique", ids.size === 9 && [...ids].sort((a, b) => a - b).join(",") === "1,2,3,4,5,6,7,8,9",
+      [...ids].join(","));
 check("api_ast_kinds", kinds.has("AnnAssign") && kinds.has("Name") && kinds.has("Call"),
       [...kinds].join(","));
 // the document is the one of an analysed module: the type sema gave the names is in it
