@@ -205,6 +205,57 @@ the binary (``LY_FUZZ_DIR=<dir>`` moves it) as ``<rule>_<seed>.py`` and its ``.p
 The whole binary takes 0.9 s in a Debug build (``time ./bin/fuzz_test``), so the ctest keeps the
 default 120 s timeout and is not split into sections.
 
+The mutation tests
+------------------
+
+``tests/fuzzer/fuzz_mutate.{h,cpp}`` is a second generator, and the opposite one: instead of
+writing a program that is valid, it takes a program and breaks it in exactly one known way, so
+that the diagnostic lython gives can be checked rather than merely tolerated. ``mutate`` knows
+**seven** mutations -- ``delete_definition`` (drop the line that defines a name, keep a use of
+it), ``annotation_type`` (the value of an annotated assignment, of the other type),
+``call_arity`` (drop one argument of a call to a user function), ``drop_bracket``,
+``bad_indent``, ``return_outside`` and ``break_outside`` -- and applies **one break per
+program**: each mutant is made on the program as it was generated, never on another mutant, so
+a mutant carries one cause and one expected diagnostic. The mutations are line based and the
+line a mutant reports (``Mutant::line``) is a line **of the mutant**, never of the program it
+came from, a mutation that drops a line shifting every line after it.
+
+What is checked is the **code** of the record and nothing else, with two exceptions: the
+wording of the two ``SemaSyntaxError`` messages (``'return' outside function`` of
+``return_outside`` and ``'break' outside loop`` of ``break_outside``), whose message is part of
+the contract because the code alone does not say which of the two it is. The line follows the
+same rule as everywhere else: a **parser** record (``E-syntax``, ``E-indentation``, ``E-tab``,
+``E-eof``) is reported where the parser stopped, so its line is the record's own and is only
+checked to be a line of the mutant; a **sema** record (``E-name-undefined``,
+``E-type-incompatible``, ``E-type-arity``) is on the line of the statement that is wrong, and
+the mutation must name the shape it expects without naming the line -- except
+``delete_definition``, whose ``Mutant::line`` is ``-1`` because the text cannot say which use
+the analysis reports first (the records come in source order and are only sorted by line at the
+end of ``exec``, and the first undefined use of a name is reported once per ``Name`` node).
+There the record's line is checked to be a line of the mutant, and its message to name the name
+the definition left undefined. A mutant whose shape the program does not have is **not applied**
+(``applied == false``): the caller reports it as a skip and counts it, and a run over a set of
+seeds in which every mutant was skipped fails, because a sweep that checked nothing is not a
+green sweep.
+
+The breadth is the sweep (``FUZZ_mutations``: sixteen seeds of ``typed_program``, ``-d 4 -b 120``,
+every mutation of every one) and the pin is the **checked-in corpus** under
+``tests/fuzz/cases/``: ``mutation_base.py`` is one small program and ``mutation_corpus.txt``
+holds, per mutation, the code, the absolute line and the name the mutant must give, so the
+mutation semantics stay pinned even if the generator of ``gr_typed.cpp`` changes -- a wrong
+line there is the fastest way to catch a regression in the mutation engine. ``mutation_strict.txt``
+pins the exact two report lines ``report_strict`` (``src/rvm/vm.cpp``) prints for one corpus
+mutant, so the wording of the ``--strict`` report is part of the contract too.
+
+Four ctests run these, all with the label ``fuzz``: ``fuzz`` runs the whole ``fuzz_test`` binary,
+``fuzz.mutations`` runs ``FUZZ_mutations`` alone (the sweep), and ``fuzz.mutations.strict_cli``
+and ``fuzz.mutations.corpus`` run the other two. Reproducing a failure is the same as for a
+generated program: the case names the rule, the seed and the limits, and writes the mutant to
+``fuzz_failures/`` next to the binary (``LY_FUZZ_DIR=<dir>`` moves it). ``fuzzer <rule> -s <seed>
+-d <depth> -b <budget>`` gives the program the mutant came from back, and ``fuzzer <rule> -r
+<name>.path`` replays the saved mutant itself, path and limits included; ``lython lint`` on it
+shows the diagnostic that was expected or not.
+
 The CPython oracle
 ------------------
 
