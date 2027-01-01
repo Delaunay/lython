@@ -27,6 +27,14 @@
 //    name that defines no symbol of the file (a use of a name, a local of a function, a parameter,
 //    a builtin) is answered with an empty `qualified_name`
 //
+//  * `ast(file)`: the AST of one file as the JSON document of `ast_json` (src/ast_json.h): one
+//    object per node with its stable id, its kind, its range, the type sema gave it and its fields
+//        {"file", "parsed", "ast"}
+//    the document is the one of the module the workspace parsed and analysed, so its ids are the
+//    ids of that analysis and `type_of` names the same nodes; the summary counts the nodes of the
+//    document. A file that did not parse is an `isError` result (sema never ran on it, so its tree
+//    is the half built one of a parse that failed and there is no document to write)
+//
 // The qualified names of `outline` are the ones `show` answers for (`pkg/mod.py` gives `pkg.mod.C`
 // and `pkg.mod.C.m`); a name is also matched on its trailing segments, so `C.m` and `mod.C.m` name
 // the same symbol as `pkg.mod.C.m`.
@@ -209,6 +217,9 @@ ToolResult tool_call_paths(Workspace& workspace, json::Value const& params);
 
 // `unused`: the definitions of one file nothing refers to
 ToolResult tool_unused(Workspace& workspace, json::Value const& params);
+
+// `ast`: the AST of one file as the JSON document of `ast_json` (src/ast_json.h)
+ToolResult tool_ast(Workspace& workspace, json::Value const& params);
 
 // the innermost name of `names` whose range holds (line, col): python's 1-based line, 0-based
 // column, the end of a range exclusive. A name whose `end_col_offset` is not known holds every

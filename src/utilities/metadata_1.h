@@ -5,6 +5,8 @@
 #include <mutex>
 #include <cstdint>
 #include <string>
+#include <deque>
+#include <tuple>
 #include <vector>
 #include <functional>
 #include <unordered_map>
@@ -133,7 +135,12 @@ struct AttrAccessor {
 
 struct ClassMetadata {
     std::string         name;
-    std::vector<Property> members;
+    // the members of the type. It is a deque on purpose: a late registration (a native module
+    // builder binding a method of a class, meta::register_member_once) push_backs into it while
+    // another thread may walk it - a vector that reallocates would move the Property objects and
+    // leave a `Property const&` (meta::member, the readers below) dangling. push_back on a deque
+    // never moves the elements it already holds.
+    std::deque<Property> members;
     // int                 offset  = +0;
     int                 type_id = -1;
     AllocationStat      stat;
@@ -151,8 +158,13 @@ struct ClassMetadata {
 
 // Process wide registry of the C++ types, shared by the threads: the map is only accessed
 // under `mu` (get, find, new_type); the ClassMetadata nodes never move (unordered_map nodes are
-// stable) and a type is registered once (its name and members are written under `mu` or by
-// register_members), so a reference can be used without the lock
+// stable) and a type is registered once (its name and members are written under `mu`, by
+// register_members, or by register_member / register_member_once). The members of a type may be
+// added after it is published (a native module builder registers the methods of a class with
+// .def<&T::m>): ClassMetadata::members is a deque, so a push_back does not move the members a
+// reader holds a reference to. A reader that walks the members of a type concurrently with such a
+// registration sees the new members at some point (no synchronisation: the registration is a
+// startup time event, the members of a class are read afterwards)
 struct TypeRegistry {
     std::atomic<bool>                      print_stats{false};
     std::unordered_map<int, ClassMetadata> id_to_meta;
@@ -367,6 +379,24 @@ struct ReflectionTrait {
 
 template<auto Member>
 Property register_member(const char* name) {
+    return MemberRegister<decltype(Member)>::template add<Member>(name);
+}
+
+// Register a member of a type that is already registered (register_members<T> has run): the
+// lookup and the push_back are under TypeRegistry::mu, so a late registration (a native module
+// builder binding a method of a class) cannot register the same member twice. The members of the
+// type are a deque, so the registration does not move the members another thread may hold a
+// reference to. Registers nothing when the name is already a member.
+template<auto Member>
+Property register_member_once(int typeid_, const char* name) {
+    TypeRegistry& registry = TypeRegistry::instance();
+    std::lock_guard<std::recursive_mutex> lock(registry.mu);
+    ClassMetadata& meta = registry.id_to_meta[typeid_];
+    for (Property const& prop: meta.members) {
+        if (prop.name == name) {
+            return prop;
+        }
+    }
     return MemberRegister<decltype(Member)>::template add<Member>(name);
 }
 

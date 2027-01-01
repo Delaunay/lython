@@ -131,7 +131,16 @@ USAGE_TOOLS += (',{"name":"unused","description":"the definitions of one file no
                 '"scope":{"type":"string","description":"the module whose unused definitions are '
                 'asked for (the entry module when it is absent)"},'
                 '"max_results":{"type":"integer","description":"the most entries the answer holds '
-                '(1..500)"}},"required":["file"]}}]}}')
+                '(1..500)"}},"required":["file"]}}')
+
+# the tool table of `tools/list`: the name and the schema of the `ast` tool
+AST_TOOL = (',{"name":"ast",'
+            '"description":"the AST of one file of the workspace as a JSON document: every node '
+            'with its stable id, its kind, its range, the type sema gave it and its fields",'
+            '"inputSchema":{"type":"object","properties":{'
+            '"file":{"type":"string","description":"the file whose AST is written, relative to '
+            'the workspace"}},'
+            '"required":["file"]}}]')
 
 # the records of the fixture, in the order the tool sorts them (by file, then by line)
 SYNTAX = ('{"code":"E-syntax","severity":"error","message":"SyntaxError: Expected: identifier '
@@ -197,11 +206,38 @@ TYPE_OF_ARGUMENT = ('{"type":"int","qualified_name":"","file":"pkg/mod.py",'
                     '"lineno":26,"col":8,"symbol":"v"}')
 TYPE_OF_NO_NAME = ('{"message":"no name at that position"}')
 
+# the AST of tests/mcp/proj/clean.py, the document of src/ast_json.h: the comment of its first
+# line is a node of the tree (id 3), the assign of id 5 holds the name it binds (id 4, the type sema
+# gave it) and the constant it binds it to (id 6) -- the ids the parser gave, the ones `outline`
+# and `type_of` name. Six nodes in all, the ones the summary counts: the document holds the module,
+# the expression of the comment, the comment, the assign, the name and the constant, and nothing of
+# the nodes the analysis made (the type expressions, the temporaries)
+CLEAN_AST = ('{"file":"clean.py","parsed":true,"ast":'
+             '{"id":1,"kind":"Module","range":{"lineno":null,"col_offset":null,'
+             '"end_lineno":null,"end_col_offset":null},'
+             '"fields":{"body":['
+             '{"id":2,"kind":"Expr","range":{"lineno":1,"col_offset":0,'
+             '"end_lineno":1,"end_col_offset":64},'
+             '"fields":{"value":{"id":3,"kind":"Comment","range":{"lineno":1,'
+             '"col_offset":0,"end_lineno":1,"end_col_offset":64},'
+             '"fields":{"comment":" the fixture of the MCP tools: a file with no diagnostic '
+             'at all","element":-1,"own_line":false}},"comment":null}},'
+             '{"id":5,"kind":"Assign","range":{"lineno":2,"col_offset":0,'
+             '"end_lineno":2,"end_col_offset":9},'
+             '"fields":{"targets":[{"id":4,"kind":"Name","range":{"lineno":2,'
+             '"col_offset":0,"end_lineno":2,"end_col_offset":5},'
+             '"type":"i32","fields":{"id":"VALUE","ctx":"Store"}}],'
+             '"value":{"id":6,"kind":"Constant","range":{"lineno":2,'
+             '"col_offset":8,"end_lineno":2,"end_col_offset":9},'
+             '"fields":{"value":1,"kind":null,"source":"1"}},'
+             '"type_comment":null,"comment":null}}],'
+             '"docstring":null}}}')
+
 EXPECTED = [
     '{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2025-06-18","serverInfo":'
     '{"name":"lython","version":"<hash>"},"capabilities":{"tools":{}}}}',
     '{"jsonrpc":"2.0","id":2,"result":' + OUTLINE_TOOL + SHOW_TOOL + DIAGNOSTICS_TOOL +
-    TYPE_OF_TOOL + USAGE_TOOLS,
+    TYPE_OF_TOOL + USAGE_TOOLS + AST_TOOL,
     '{"jsonrpc":"2.0","id":3,"result":{}}',
     '{"jsonrpc":"2.0","id":6,"result":{"content":[{"type":"text","text":"2 error(s), 0 '
     'warning(s)"}],"isError":false,"structuredContent":' + ALL + '}}',
@@ -221,6 +257,11 @@ EXPECTED = [
     '"isError":false,"structuredContent":' + TYPE_OF_ARGUMENT + '}}',
     '{"jsonrpc":"2.0","id":14,"result":{"content":[{"type":"text","text":"no name at that '
     'position"}],"isError":true}}',
+    '{"jsonrpc":"2.0","id":16,"result":{"content":[{"type":"text","text":"6 node(s)"}],'
+    '"isError":false,"structuredContent":' + CLEAN_AST + '}}',
+    '{"jsonrpc":"2.0","id":17,"result":{"content":[{"type":"text","text":"the file has '
+    'syntax errors, its AST is not written: SyntaxError: Expected: identifier token but got '
+    '\':\'"}],"isError":true}}',
     '{"jsonrpc":"2.0","id":7,"result":{"content":[{"type":"text","text":"path is outside the '
     'workspace: /etc/passwd"}],"isError":true}}',
     '{"jsonrpc":"2.0","id":9,"error":{"code":-32602,"message":"parameter \'name\' must be a '
