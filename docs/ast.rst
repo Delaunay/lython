@@ -148,8 +148,16 @@ member              what the import reads back
                     not filled in, and only the type of a ``Name`` can hold one
 ``BuiltinType``     the name of the type; its ``native_macro`` is the lookup of that name and not
                     the one sema built
-``ClassType``       the class the document holds (``def``); the name of the type is the name of it
-``TypeVarType``     the name of the parameter and the definition it belongs to (``def``)
+``ClassType``       the class the type belongs to, by the reference the export writes for it (the
+                    ``name`` and the ``id`` of the definition: the document holds the definition
+                    itself nowhere, a self referential class would otherwise repeat it in every
+                    type that names it). The import looks it up in the tree it is making
+                    (``import_node``/``import_module`` with ``into``), so the type holds the class
+                    of that tree and not a copy of it; a reference the tree holds no node of is an
+                    ``AstJsonError``
+``TypeVarType``     the name of the parameter and the definition it belongs to (``def``), read the
+                    same way: two type variables of the same name of the same ``def f[T]`` are the
+                    same pointer in the imported tree, as they are in the parsed one
 ``Arrow``           the types of its arguments and ``variadic``; the arguments sema built are not
                     in the document
 =================== ========================================================================
