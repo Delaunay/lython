@@ -352,6 +352,88 @@ TEST_CASE("COMPTIME_vm_limits") {
     rvm::RunResult r = vm.run_source("x = 'a' * 1000\nfor i in range(1000): pass\n");
     vm.step_limited  = false;
     REQUIRE(r.ok);
+
+    // the natives are interrupted too: a native whose work is not bounded by the size of its
+    // input (a find per occurrence of str.count, a shift per byte of int.from_bytes, the
+    // conversions of a big int) would run to the end of its loop otherwise, the size limit does
+    // not stop it. The charge comes off the same budget, so the run stops where the work is
+    // (a few iterations of a quadratic native), not only at the next safe point
+    vm.max_object_size = 1 << 20;
+    raises("x = ('a' * (1 << 20)).count('a')", "step budget");
+    raises("x = ('a' * (1 << 20)).replace('a', 'bb')", "step budget");
+    raises("x = ('a' * (1 << 20)).split('a')", "step budget");
+    raises("x = ','.join(['a'] * (1 << 20))", "step budget");
+    raises("x = ('a' * (1 << 20)).translate({97: 98})", "step budget");
+    raises("x = int('9' * (1 << 20))", "step budget");
+    raises("x = int.from_bytes(b'a' * (1 << 20))", "step budget");
+    // the decimal digits of a big int: str() and repr() convert it with BigInt::to_string
+    raises("x = 1 << (8 * 200000)\nlen(str(x))", "step budget");
+    raises("x = 1 << (8 * 200000)\nrepr(x)", "step budget");
+    raises("x = 1 << (8 * 200000)\nformat(x, ',d')", "step budget");
+    // the loop of to_bytes is quadratic in the length: the value must fit in it, and it is made
+    // by a shift (not by from_bytes, whose own charge would spend the budget first)
+    raises("x = 1 << (8 * (1 << 16) - 8)\nx.to_bytes(1 << 16, 'little')", "step budget");
+    vm.max_object_size = 1 << 16;
+
+    // the charge of a native is in proportion to the bytes it moves: one step per 256 bytes, so
+    // a budget of `steps` buys about `steps` steps of native work, not `steps` of them per byte.
+    // Measured: a 1 MiB from_bytes / to_bytes stops in a fraction of a second with 100000 steps
+    // (with a charge scaled down by 64 it ran for 5 s / 13 s whatever the input size)
+    auto budget_run = [&](std::string const& code) {
+        vm.max_object_size = 1 << 21;
+        vm.step_limited    = true;
+        vm.step_budget     = 100000;
+        rvm::RunResult r   = vm.run_source(code);
+        vm.step_limited   = false;
+        vm.max_object_size = 1 << 16;
+        INFO(code);
+        REQUIRE(!r.ok);
+        REQUIRE(r.error.find("step budget") != std::string::npos);
+    };
+    budget_run("x = int.from_bytes(b'a' * (1 << 20))\n");
+    budget_run("x = 1 << (8 * (1 << 20) - 8)\ny = x.to_bytes(1 << 20, 'little')\n");
+
+    // a small input of the same natives still runs: the charge is one step per 256 bytes
+    vm.step_limited = true;
+    vm.step_budget  = 10000;
+    rvm::RunResult small = vm.run_source("x = ('a' * 10000).count('a')\n"
+                                         "y = int('9' * 1000)\n"
+                                         "z = int.from_bytes(b'a' * 1000)\n"
+                                         "w = str(10 ** 1000)\n"
+                                         "print(x, y, z, w)\n");
+    vm.step_limited = false;
+    INFO(small.error);
+    REQUIRE(small.ok);
+
+    // the natives charge the same budget the interpreter counts, not an allowance of their own
+    // that every safe point restores: a native called again and again spends it once
+    vm.max_object_size = 1 << 20;
+    vm.step_limited = true;
+    vm.step_budget  = 100000;
+    rvm::RunResult loop = vm.run_source("s = 'a' * 90000\n"
+                                        "n = 0\n"
+                                        "for i in range(30000):\n"
+                                        "    n += s.count('a')\n"
+                                        "print(n)\n");
+    vm.step_limited = false;
+    vm.max_object_size = 1 << 16;
+    REQUIRE(!loop.ok);
+    // the message of the exception of the budget: the run stopped inside the native, its
+    // traceback is the one run_module prints
+    std::string text = vm.format_exception(loop.exception);
+    INFO(text);
+    REQUIRE(text.find("step budget") != std::string::npos);
+    REQUIRE(vm.limits_hit > 0);
+
+    // every call of a native uses a step of the budget too, even the ones that charge nothing of
+    // their own (a builtin whose work is bounded by the size of its inputs): 1000 calls of `abs`
+    // spend 1000 steps, so a budget of 500 stops the loop
+    rvm::VM cheap(rvm::Capabilities::comptime());
+    cheap.step_limited = true;
+    cheap.step_budget  = 500;
+    rvm::RunResult many_calls = cheap.run_source("n = 0\nfor i in range(1000):\n    n += abs(-1)\n");
+    REQUIRE(!many_calls.ok);
+    REQUIRE(many_calls.error.find("step budget") != std::string::npos);
 }
 
 TEST_CASE("COMPTIME_fold") {

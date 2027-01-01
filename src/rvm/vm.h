@@ -32,6 +32,7 @@
 
 #include <algorithm>
 #include <cassert>
+#include <cmath>
 #include <initializer_list>
 #include <iosfwd>
 #include <memory>
@@ -435,6 +436,11 @@ struct VM {
     //  step_limited     every safe point (call, backward jump) uses one step of step_budget, a
     //                   RuntimeError once it is exhausted (raised again at every safe point
     //                   after that): the evaluation is bounded and deterministic
+    //                   the natives too: a call of a native uses a step and the ones whose work
+    //                   is not bounded by the size of their inputs (a quadratic search, the
+    //                   decimal digits of a big int) charge VM::tick_native in their loop. The
+    //                   charge comes off the same budget, so a run does at most step_budget of
+    //                   work, natives included
     // fold the constants of the code it compiles (comptime/fold.h), `lython rvm --no-fold`
     bool                     fold_constants  = true;
     // the optimize level of the code it compiles (python's -O): 0 the default, 1 strips the
@@ -463,6 +469,50 @@ struct VM {
     }
     [[noreturn]] void size_exceeded();
     [[noreturn]] void budget_exhausted();
+    // A native is opaque: once it is entered the dispatch loop is not running, so the interpreter
+    // stops a loop that runs over step_budget only at its safe points. A quadratic native
+    // (`s.count(t)`, the decimal digits of a big int, `int.from_bytes`) would run to the end
+    // whatever the budget, as long as its inputs stay under max_object_size. The natives that can
+    // run long charge VM::tick_native() where their work is done; the charge comes off the same
+    // step_budget the interpreter counts, so the budget bounds a whole run (natives included, not
+    // only the work between two safe points). The charge is nothing for a VM without a step
+    // budget (one predictable branch), so a program runs as before.
+    // charge `n` units of native work against step_budget. The natives call it once per loop
+    // iteration (n == 1) or once per `n` bytes scanned: one step per 256 bytes, and never less
+    // than one step (a shift alone would round a per iteration tick to zero, letting the loop run
+    // to the end)
+    void tick_native(std::size_t n = 1) {
+        if (step_limited) {
+            int64_t units = int64_t(n) >> native_work_shift;
+            if (units == 0) {
+                units = 1;
+            }
+            step_budget -= units;
+            if (step_budget < 0) {
+                budget_exhausted();
+            }
+        }
+    }
+    // one step per 256 bytes of input: the charge of a native whose cost is proportional to its
+    // input, so that the budget bounds the bytes scanned without making the small inputs of a
+    // folded program cost anything
+    std::size_t native_work_shift = 8;
+    // The natives that build the digits of a big int (repr, str, format) convert the value with
+    // BigInt::to_string, which divides the magnitude again and again: its cost is quadratic in
+    // the number of limbs, and the digits it returns are only known once it ran. Charge the
+    // conversion from the size of the value it is given, before it runs.
+    void tick_big_int(lython::BigInt const& value, int base = 10) {
+        std::size_t limbs = value.limb_count();
+        if (limbs < 2) {
+            return;
+        }
+        // digits of the result: the bits of the value over the bits of one digit of `base`
+        double digits = double(value.bit_length()) / (log2(double(base)) + 0.5);
+        // the divisions of to_string: the limbs of the work value, divided by the limbs of one
+        // chunk of `base` digits, each one costing the whole work value
+        double chunks = double(limbs) / (log2(double(base)) / 32.0 + 0.5);
+        tick_native(std::size_t(1.0 + limbs * chunks + digits));
+    }
     // a limit of the host stopped the run (limits.h): a LimitError, a C++ exception carrying no
     // TValue, that no python `except` clause can catch. The unwinder passes it through every
     // frame; run_module records its `reason` and returns ok = false with one line of error
