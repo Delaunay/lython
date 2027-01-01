@@ -636,6 +636,11 @@ struct Folder: public Walk {
                 } catch (rvm::ScriptError const&) {
                     last_error = "an exception";
                 }
+            } catch (rvm::LimitError const&) {
+                // a limit of the VM stopped the evaluation (the step budget): the code caught
+                // nothing, `last_error` stays empty and the `limits_hit` check below reports it
+                ok               = false;
+                vm->step_limited = false;
             }
             vm->step_limited = false;
         }

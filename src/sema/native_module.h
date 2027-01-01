@@ -253,6 +253,8 @@ struct NativeModuleBuilder {
     function_maker<NativeModuleBuilder, FunctionType> function(String const& name) {
         return (function_maker<NativeModuleBuilder, FunctionType>{*this, StringRef(name)});
     }
+    // .klass() -> the class of a C++ type. The builder only declares what the C++ class has:
+    // its members come from its meta::ReflectionTrait, its methods from `.def<&T::m>`.
     template<typename O>
     struct NativeClassBinder {
         NativeModuleBuilder& self;
@@ -324,6 +326,11 @@ struct NativeModuleBuilder {
                 Wrapper::template wrapper<Fun>,
                 function_type_builder<FreeMethodType>(module)
             );
+
+            // the method is a member of the class too: a native object answers it through
+            // getattr / meta::member like the data members of its ReflectionTrait
+            register_method<Fun>(funname);
+
             return *this;
         }
 
@@ -337,18 +344,55 @@ struct NativeModuleBuilder {
         auto method(String const& name) {
             return MethodMaker<FunctionType>{*this, StringRef(name)};
         }
-    
+
+    private:
+        // .def<&T::m>("m", "self", ...): the method becomes a member of the class metadata too
+        // (register_method), so a native object answers it through getattr like the data members
+        // of its ReflectionTrait. The registration must be finished before another thread reads
+        // the members of the class (a builder runs where the module is made, before the programs
+        // that import it are analysed); the members of a type are a deque, so the push_back does
+        // not move the members a reader holds a reference to.
+        // The duplicate check is the one of meta::register_member_once: it looks the name up in
+        // the members of the class the method is registered on (Base for `&Base::m`, O otherwise),
+        // which is where a second builder of the same class finds it.
+        template<auto Fun>
+        void register_method(String const& funname) {
+            meta::register_members<O>();
+            meta::register_member_once<Fun>(meta::type_id<O>(), funname.c_str());
+        }
+
+    public:
+        // The members of the class are the ones its ReflectionTrait registered (register_member);
+        // the builder cannot add a field to a C++ class, it only declares a member it knows. The
+        // declaration is ignored: the C++ layout wins and sema types the attribute with the type of
+        // the member it reads from the metadata (SemanticAnalyser::native_attribute). A name the
+        // class does not declare is reported (a warning of the log, not a diagnostic) and stays
+        // unknown: sema answers an attribute of the class it does not have with an AttributeError.
+        // The class is in the module the builder owns.
         template<typename T>
         NativeClassBinder& attribute(String const& name) {
+            meta::register_members<O>();
+            meta::Property const& prop = meta::member<O>(std::string(name));
+            if (prop.name.empty()) {
+                // the class does not declare it: sema does not know the attribute
+                kwwarn(outlog(), "native attribute {} of {} is not a member of the C++ class",
+                       name, str(class_t->name));
+                return *this;
+            }
+            if (prop.type != meta::type_id<T>()) {
+                // the C++ layout wins: sema types the attribute with the type of the member
+                kwwarn(outlog(), "native attribute {} of {} is declared {} and is {}",
+                       name, str(class_t->name), meta::type_name<T>(), meta::type_name(prop.type));
+            }
             return *this;
         }
 
-        // method + attribute
+        // not modelled: the members of a native class come from its ReflectionTrait
         NativeClassBinder& member() {
             return *this;
         }
 
-        // !?
+        // not modelled
         template<typename ...Args>
         NativeClassBinder& virtual_method() {
             return *this;

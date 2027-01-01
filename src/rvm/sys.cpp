@@ -283,12 +283,18 @@ TValue textio_writelines(VM& vm, TValue bound, CallArgs const& args) {
     }
     std::vector<TValue> lines = vm.to_vector(args.pos[first]);
     PinVector           pinned(vm, lines);
+    // what the stream wrote (VM::count_output, the output limit of the sandbox)
+    std::size_t written = 0;
     for (TValue const& line: lines) {
         if (!line.is<String>()) {
             vm.raise(vm.b.TypeError, "write() argument must be str, not " + vm.type_name(line));
         }
+        // the output limit is checked before the write: a sandbox writes at most max_output bytes
+        vm.may_write(line.as<String>()->data.size());
+        written += line.as<String>()->data.size();
         stream_of(vm, self) << line.as<String>()->data;
     }
+    vm.count_output(written);
     return TValue::none();
 }
 
@@ -311,7 +317,10 @@ TValue buffer_write(VM& vm, TValue bound, CallArgs const& args) {
     TValue      name   = vm.getattr(self, vm.intern("name"));
     bool        is_err = vm.to_str(name) == "<stderr>";
     std::string const& bytes = data.as<Bytes>()->data;
+    // the output limit is checked before the write (VM::may_write)
+    vm.may_write(bytes.size());
     (is_err ? *vm.err : *vm.out) << bytes;
+    vm.count_output(bytes.size());
     return TValue::integer(int64_t(bytes.size()));
 }
 
@@ -357,7 +366,10 @@ TValue textio_write(VM& vm, TValue bound, CallArgs const& args) {
         vm.raise(vm.b.OSError, "not writable");
     }
     String* s = text.as<String>();
+    // the output limit is checked before the write (VM::may_write)
+    vm.may_write(s->data.size());
     stream_of(vm, self) << s->data;
+    vm.count_output(s->data.size());
     return TValue::integer(int64_t(s->length));
 }
 
@@ -1296,11 +1308,16 @@ TValue VM::sys_attr(const char* name) {
 
 void VM::write_to(TValue file, std::string const& text) {
     if (file.same(sys_stdout)) {
+        // the output limit is checked before the write (VM::may_write)
+        may_write(text.size());
         *out << text;
+        count_output(text.size());
         return;
     }
     if (file.same(sys_stderr)) {
+        may_write(text.size());
         *err << text;
+        count_output(text.size());
         return;
     }
     TValue write = getattr(file, intern("write"));

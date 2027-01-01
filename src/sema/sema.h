@@ -724,6 +724,11 @@ struct SemanticAnalyser: public BaseVisitor<SemanticAnalyser, false, SemaVisitor
     // a class sema cannot know all the attributes of: a base that is not a class sema knows,
     // a decorator, a metaclass, __getattr__
     bool open_class(ClassDef* cls, int depth = 0);
+    // the attribute of a native class: the member of its C++ metadata (nullptr: not a member, or
+    // a member of a type sema does not know)
+    TypeExpr* native_attribute(Attribute* n, ClassDef* class_t);
+    // true when the attribute is a data member of the C++ metadata of a native class
+    bool native_member(Attribute* n, ClassDef* class_t);
     // the class or one of its bases has a metaclass (`class E(Enum)`)
     bool has_metaclass(ClassDef* cls, int depth = 0);
 
