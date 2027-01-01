@@ -375,6 +375,24 @@ TEST_CASE("COMPTIME_vm_limits") {
     raises("x = 1 << (8 * (1 << 16) - 8)\nx.to_bytes(1 << 16, 'little')", "step budget");
     vm.max_object_size = 1 << 16;
 
+    // the charge of a native is in proportion to the bytes it moves: one step per 256 bytes, so
+    // a budget of `steps` buys about `steps` steps of native work, not `steps` of them per byte.
+    // Measured: a 1 MiB from_bytes / to_bytes stops in a fraction of a second with 100000 steps
+    // (with a charge scaled down by 64 it ran for 5 s / 13 s whatever the input size)
+    auto budget_run = [&](std::string const& code) {
+        vm.max_object_size = 1 << 21;
+        vm.step_limited    = true;
+        vm.step_budget     = 100000;
+        rvm::RunResult r   = vm.run_source(code);
+        vm.step_limited   = false;
+        vm.max_object_size = 1 << 16;
+        INFO(code);
+        REQUIRE(!r.ok);
+        REQUIRE(r.error.find("step budget") != std::string::npos);
+    };
+    budget_run("x = int.from_bytes(b'a' * (1 << 20))\n");
+    budget_run("x = 1 << (8 * (1 << 20) - 8)\ny = x.to_bytes(1 << 20, 'little')\n");
+
     // a small input of the same natives still runs: the charge is one step per 256 bytes
     vm.step_limited = true;
     vm.step_budget  = 10000;
@@ -406,6 +424,16 @@ TEST_CASE("COMPTIME_vm_limits") {
     INFO(text);
     REQUIRE(text.find("step budget") != std::string::npos);
     REQUIRE(vm.limits_hit > 0);
+
+    // every call of a native uses a step of the budget too, even the ones that charge nothing of
+    // their own (a builtin whose work is bounded by the size of its inputs): 1000 calls of `abs`
+    // spend 1000 steps, so a budget of 500 stops the loop
+    rvm::VM cheap(rvm::Capabilities::comptime());
+    cheap.step_limited = true;
+    cheap.step_budget  = 500;
+    rvm::RunResult many_calls = cheap.run_source("n = 0\nfor i in range(1000):\n    n += abs(-1)\n");
+    REQUIRE(!many_calls.ok);
+    REQUIRE(many_calls.error.find("step budget") != std::string::npos);
 }
 
 TEST_CASE("COMPTIME_fold") {

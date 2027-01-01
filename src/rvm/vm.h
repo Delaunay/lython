@@ -32,9 +32,9 @@
 
 #include <algorithm>
 #include <cassert>
+#include <cmath>
 #include <initializer_list>
 #include <iosfwd>
-#include <cmath>
 #include <memory>
 #include <string>
 #include <vector>

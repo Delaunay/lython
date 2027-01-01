@@ -5544,8 +5544,9 @@ METHOD(int_to_bytes) {
     BigInt      mask(0xff);
     for (std::size_t i = 0; i < n; i++) {
         // one shift of a value that shrinks: the i-th iteration moves a value of n - i bytes, so
-        // the work of the loop is quadratic in n and the charge grows with it
-        vm.tick_native(1 + (n - i) / 64);
+        // the work of the loop is quadratic in n and the charge grows with it (tick_native rounds
+        // the charge down to whole steps, one step per 256 bytes moved)
+        vm.tick_native(1 + (n - i));
         char byte = char((value & mask).to_int64());
         out[little ? i : n - 1 - i] = byte;
         value                       = value.shr(8);
@@ -5583,8 +5584,9 @@ METHOD(int_from_bytes) {
     BigInt             value(0);
     for (std::size_t i = 0; i < n; i++) {
         // one shift of a value that grows: the i-th iteration moves a value of i bytes, so the
-        // work of the loop is quadratic in n and the charge grows with it
-        vm.tick_native(1 + i / 64);
+        // work of the loop is quadratic in n and the charge grows with it (tick_native rounds the
+        // charge down to whole steps, one step per 256 bytes moved)
+        vm.tick_native(1 + i);
         unsigned char byte = (unsigned char)(bytes[little ? n - 1 - i : i]);
         value              = value.shl(8) + BigInt(int64_t(byte));
     }
