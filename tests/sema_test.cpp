@@ -1767,6 +1767,7 @@ TEST_CASE("SEMA_rvm_programs") {
     for (auto const& program: programs) {
         std::string name = program.stem().string();
         SECTION(name) {
+            require_section(name);
             std::ifstream     file(program);
             std::stringstream code;
             code << file.rdbuf();
@@ -1880,6 +1881,7 @@ TEST_CASE("SEMA_rvm_programs") {
             delete mod;
         }
     }
+    require_a_section_ran();
 }
 
 // Sema is sound for what it reports: valid python gets no diagnostic (python would not raise
