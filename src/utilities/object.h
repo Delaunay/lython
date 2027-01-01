@@ -14,7 +14,7 @@ namespace lython {
 // The ids of the AST nodes of the module being parsed: they are handed out in the order the
 // nodes are created, a node keeps its id for as long as it lives (moving it to another parent,
 // copying its location, merging a display into another one do not change it) and the ids of one
-// module are 1, 2, ... in creation order: the same source always gives the same ids.
+// module are 1, 2, ... in creation order.
 //
 // The parser opens the sequence for the module it parses (Parser::parse_module) and closes it
 // when it is done with it. A node built outside of a parse gets no id (0), and so does a node
@@ -23,7 +23,10 @@ namespace lython {
 //
 // The sequence is per thread: two threads parsing at the same time (the VM of several modules,
 // an import during the analysis of another module) each number their own module from 1, so the
-// ids of one source never depend on what another thread does.
+// ids of one source never depend on what another thread does. A thread_local counter is enough
+// for that (one thread at a time touches one counter, no lock, no TLS lookup beyond the one the
+// counter itself needs) and it is what keeps the ids of a module reproducible: the same source
+// parsed twice gives the same ids, whatever the other threads of the process did.
 class NodeIds {
     public:
     // the next id of the module being parsed, 0 when there is none
