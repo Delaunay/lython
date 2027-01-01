@@ -7,6 +7,7 @@
 
 #include "ast/nodes.h"
 #include "ast/ops.h"
+#include "ast_json.h"
 #include "diagnostics_json.h"
 #include "jsonrpc/jsonrpc.h"
 #include "lexer/buffer.h"
@@ -15,7 +16,9 @@
 #include "utilities/recursion.h"
 
 #include <algorithm>
+#include <climits>
 #include <cstdio>
+#include <functional>
 #include <stdexcept>
 #include <utility>
 
@@ -96,6 +99,49 @@ std::string summary_of(Array<Diagnostic> const& diagnostics) {
     char text[128];
     std::snprintf(text, sizeof(text), "%zu error(s), %zu warning(s)", errors, warnings);
     return std::string(text);
+}
+
+// the nodes of a document of `ast_json`: the size of the AST a tool is given. The document is
+// read, not the tree it was written from: the GC tree of a module holds the nodes the passes made
+// (the type expressions of sema, the temporaries of the lowering) as well as the ones the export
+// writes, so counting the children of a node counts more than the document does. The document is a
+// tree (the export never writes a node twice), so the walk visits every node once
+std::size_t count_nodes(json::Value const& document) {
+    if (!document.is_object()) {
+        return 0;
+    }
+    std::size_t count = 1;
+    json::Value const* fields = document.find("fields");
+    if (fields == nullptr || !fields->is_object()) {
+        return count;
+    }
+    // a field holds one node, an array of them, or a value that is not a node (a name, a number):
+    // only the objects that hold a `kind` are nodes
+    std::function<void(json::Value const&)> walk = [&](json::Value const& value) {
+        if (value.is_object()) {
+            if (value.find("kind") != nullptr) {
+                count += 1;
+                json::Value const* sub = value.find("fields");
+                if (sub != nullptr && sub->is_object()) {
+                    for (auto const& member: sub->as_object()) {
+                        walk(member.second);
+                    }
+                }
+                return;
+            }
+            // not a node: an object of plain values (a range, a position)
+            return;
+        }
+        if (value.is_array()) {
+            for (json::Value const& item: value.as_array()) {
+                walk(item);
+            }
+        }
+    };
+    for (auto const& member: fields->as_object()) {
+        walk(member.second);
+    }
+    return count;
 }
 
 // the records of one file of the workspace, with the summary of them
@@ -397,6 +443,126 @@ std::string signature_of(SymbolEntry const& entry) {
     return std::string();
 }
 
+// ---------------------------------------------------------------------------------------------
+// The names of one file, for `type_of`
+
+// the names of one module, in the order the parser wrote them
+//
+// The walk descends into every child the parser linked into a node (`Node::get_children`,
+// src/utilities/object.h), so no statement shape is left out, and it guards the depth
+// (`check_recursion`, src/utilities/recursion.h -- the guard the AST visitors take at every node)
+// so an input nested too deeply throws a RecursionDepthError instead of overflowing the stack. The
+// caller catches it and answers an isError result.
+//
+// Read-only on purpose. `TreeWalk` (src/ast/ops/treewalk.h) is a *copying* walker: every node it
+// descends into is rebuilt with `new_from` into an arena of the copy it returns, so collecting the
+// names through it allocated a whole copy of the module per `type_of` and threw it away -- one
+// leak per request in the long lived server. `BaseVisitor` (src/ast/visitor.h) does not descend by
+// itself either: its `module`/`assign`/... visit the node and stop, the descent being the job of a
+// walker built on it. Here the descent is the children of the node, which the parser linked with
+// `add_child` while it built the tree; a leaf (`Name`, `Constant`) has none.
+//
+// Only the nodes of the module are walked: a `Name` of an annotation is linked to the statement
+// that carries it and is reached through it, while the types sema builds over the AST are not
+// children of any node of the module.
+struct NameCollector {
+    explicit NameCollector(std::vector<lython::Name*>& out): collected(out) {}
+
+    void collect(Node const* node, int depth = 0);
+
+    std::vector<lython::Name*>& collected;
+};
+
+void NameCollector::collect(Node const* node, int depth) {
+    if (node == nullptr) {
+        return;
+    }
+    // the same guard the AST visitors take at every node (src/ast/visitor.h)
+    check_recursion(depth);
+
+    if (node->kind == NodeKind::Name) {
+        collected.push_back(const_cast<lython::Name*>(static_cast<Name const*>(node)));
+        // a name is a leaf: its type is not a child of it
+        return;
+    }
+
+    for (GCObject* child: node->get_children()) {
+        if (Node* next = dynamic_cast<Node*>(child)) {
+            collect(next, depth + 1);
+        }
+    }
+}
+
+// whether a name is written where the index writes a definition: the target of the binding sema
+// kept is not always the very node of the AST (the target of an annotated assign is a copy of the
+// name), so the two are compared by where they are written. The location of a node is its
+// `CommonAttributes` (nodes.h:38); a definition that is its own statement (a function, a class)
+// is written where the statement is
+bool written_at(Node* node, Name* name) {
+    if (node == nullptr || name == nullptr) {
+        return false;
+    }
+    // a name of the AST is read where it is written. It is not an `ExprNode` in the hierarchy the
+    // casts below work on (`Name` is a leaf, src/ast/nodekind.h), so it is its own case
+    if (NodeKind kind = node->kind; kind == NodeKind::Name) {
+        Name* target = static_cast<Name*>(node);
+        return target->lineno == name->lineno && target->col_offset == name->col_offset;
+    }
+    int line = -2;
+    int col  = -2;
+    if (ExprNode* expr = cast<ExprNode>(node)) {
+        line = expr->lineno;
+        col  = expr->col_offset;
+    } else if (StmtNode* stmt = cast<StmtNode>(node)) {
+        line = stmt->lineno;
+        col  = stmt->col_offset;
+    } else {
+        return false;
+    }
+    return line == name->lineno && col == name->col_offset;
+}
+
+// the document of one name, as `type_of` writes it. `Name::type` is the type sema recorded on the
+// name itself, so the name is answered under the name it is written as and the qualified name says
+// which symbol of the file it is
+json::Value type_of_name(std::string const& path, SymbolIndex const& index, Name* name,
+                         std::string const& symbol) {
+    std::string const type = text_of(name->type);
+
+    // the qualified name of the symbol the name *defines*, empty when it defines none
+    //
+    // The name is matched against the index of the file, never against the bindings of the module:
+    // the `value` of a BindingEntry is the value a statement binds (the right hand side of an
+    // assign, the expression of an import), so a *use* of a name would be answered with the
+    // qualified name of the variable it is assigned to (`x` of `z = x` would be `m.z`). The index
+    // holds the definitions of the module and of its classes, each with the node it is written on:
+    // the entry of a variable is the target of the statement that binds it (its `Name`), the entry
+    // of a function or of a class is the definition itself, and the name of the position is that
+    // node (or the copy sema made of it, so the two are compared by where they are written).
+    //
+    // A name that defines no symbol of the file is answered with "": a use of a name, a local of a
+    // function, a parameter, a builtin (`int` of an annotation), and a name bound by a statement
+    // the index holds no target for (a `with ... as`). The symbol of a file is asked for by its
+    // name (`{"symbol": "pkg.mod.C.x"}`)
+    std::string qualified;
+    for (SymbolEntry const& entry: index.symbols()) {
+        Node* written = entry.target != nullptr ? entry.target : entry.node;
+        if (entry.name == symbol && written_at(written, name)) {
+            qualified = entry.qualified_name;
+            break;
+        }
+    }
+
+    json::Object members;
+    members.emplace_back("type", json::Value(type.empty() ? std::string("unknown") : type));
+    members.emplace_back("qualified_name", json::Value(qualified));
+    members.emplace_back("file", json::Value(path));
+    members.emplace_back("lineno", name->lineno < 0 ? json::Value() : json::Value(int64_t(name->lineno)));
+    members.emplace_back("col", name->col_offset < 0 ? json::Value() : json::Value(int64_t(name->col_offset)));
+    members.emplace_back("symbol", json::Value(symbol));
+    return json::Value(std::move(members));
+}
+
 // the source lines of a symbol: `lineno..end_lineno` of its file, read from the buffer the lexer
 // of the analysis reads (never `print()`: it prints the AST sema modified, not the source)
 std::string source_of(FileAnalysis const& analysis, SymbolEntry const& entry) {
@@ -423,6 +589,37 @@ std::string source_of(FileAnalysis const& analysis, SymbolEntry const& entry) {
 }  // namespace
 
 // ---------------------------------------------------------------------------------------------
+// The names of one file, for `type_of`
+
+// the innermost name of `names` whose range holds (line, col): the one whose range is the smallest,
+// a name of a position holds several (the `Name` of a call and the `Name` of its function) and the
+// innermost is the one the position is on
+//
+// It is defined here, out of the anonymous namespace above, because its declaration is in
+// mcp/tools.h: tests/mcp_test.cpp reads two synthetic names through it
+Name* name_at(std::vector<Name*> const& names, int line, int col) {
+    Name* best = nullptr;
+    int   best_width = 0;
+    for (Name* name: names) {
+        if (name->lineno != line) {
+            continue;
+        }
+        int begin = name->col_offset;
+        // the end of the name is unknown: it holds every column of its line past its start
+        int end = name->end_col_offset.has_value() ? name->end_col_offset.value() : INT_MAX;
+        if (col < begin || col >= end) {
+            continue;
+        }
+        int width = end == INT_MAX ? INT_MAX : end - begin;
+        if (best == nullptr || width < best_width) {
+            best       = name;
+            best_width = width;
+        }
+    }
+    return best;
+}
+
+// ---------------------------------------------------------------------------------------------
 // SymbolIndex
 
 SymbolIndex::SymbolIndex(FileAnalysis const& analysis): analysis(&analysis) {
@@ -435,6 +632,35 @@ SymbolIndex::SymbolIndex(FileAnalysis const& analysis): analysis(&analysis) {
 
     walk_body(analysis.mod->body, module + ".", false);
     index_bindings();
+}
+
+// the target of a statement that binds a name of the module: the node the definition is written on
+// (the Name of an assign, of an annotated assign, of an augmented assign, of a `for`, the
+// `optional_vars` of a `with ... as`), nullptr for the statements that bind no name of their own
+// (an import binds the module it reads, a `del`, a `global`)
+Node* target_of(StmtNode* stmt) {
+    if (stmt == nullptr) {
+        return nullptr;
+    }
+    switch (stmt->kind) {
+    case NodeKind::Assign: {
+        Assign const& assign = *cast<Assign>(stmt);
+        return assign.targets.empty() ? nullptr : assign.targets[0];
+    }
+    case NodeKind::AnnAssign: return cast<AnnAssign>(stmt)->target;
+    case NodeKind::AugAssign: return cast<AugAssign>(stmt)->target;
+    case NodeKind::For:       return cast<For>(stmt)->target;
+    case NodeKind::With: {
+        With const& block = *cast<With>(stmt);
+        for (WithItem const& item: block.items) {
+            if (item.optional_vars.has_value()) {
+                return item.optional_vars.value();
+            }
+        }
+        return nullptr;
+    }
+    default: return nullptr;
+    }
 }
 
 // the definitions of one body: the functions and the classes it holds, their bodies never entered
@@ -651,14 +877,22 @@ void SymbolIndex::index_bindings() {
         }
 
         SymbolEntry item;
-        item.name         = name_text(entry.name);
+        item.name           = name_text(entry.name);
         item.qualified_name = qualified;
-        item.kind         = SymbolKind::Variable;
-        item.node         = stmt;
-        item.file         = analysis->path;
-        item.lineno       = stmt->lineno;
-        item.end_lineno   = stmt->end_lineno.has_value() ? stmt->end_lineno.value() : stmt->lineno;
-        item.col_offset   = stmt->col_offset;
+        item.kind           = SymbolKind::Variable;
+        item.node           = stmt;
+        // the node the definition is written on, when the statement binds a name: the target of it
+        // (the Name of an assign, of an annotated assign, of a `for`). A statement that binds no
+        // name of its own (an import, a `with ... as` whose target is not a name) keeps no target:
+        // `type_of` answers a name by the node it is written on, and such a symbol is then asked
+        // for by its name, the way `outline` and `show` answer it
+        if (Node* target = target_of(stmt); target != nullptr && target->kind == NodeKind::Name) {
+            item.target = target;
+        }
+        item.file           = analysis->path;
+        item.lineno         = stmt->lineno;
+        item.end_lineno     = stmt->end_lineno.has_value() ? stmt->end_lineno.value() : stmt->lineno;
+        item.col_offset     = stmt->col_offset;
         if (entry.type != nullptr) {
             item.type = text_of(entry.type);
         }
@@ -824,6 +1058,28 @@ json::Array tool_descriptions() {
                                    std::move(properties),
                                    json::Array()));
 
+    properties.clear();
+    properties.emplace_back("file", property("string", "the file the name is read from, relative to the workspace"));
+    properties.emplace_back("line", property("integer", "the 1-based line of the name"));
+    properties.emplace_back("col", property("integer", "the 0-based column of the name"));
+    properties.emplace_back("symbol",
+                            property("string", "the qualified name of the symbol whose type is asked for"));
+    out.push_back(tool_description("type_of",
+                                   "the type of one name: the name at a position of a file, or the "
+                                   "type of one of its symbols",
+                                   std::move(properties),
+                                   json::Array()));
+
+    properties.clear();
+    properties.emplace_back("file",
+                            property("string", "the file whose AST is written, relative to the workspace"));
+    out.push_back(tool_description("ast",
+                                   "the AST of one file of the workspace as a JSON document: every "
+                                   "node with its stable id, its kind, its range, the type sema "
+                                   "gave it and its fields",
+                                   std::move(properties),
+                                   json::Array{"file"}));
+
     return out;
 }
 
@@ -865,6 +1121,177 @@ ToolResult tool_diagnostics(Workspace& workspace, json::Value const& params) {
     }
 }
 
+// `type_of(file, line, col | symbol)`: the type of one name of one file.
+//
+// Given a position, the innermost `Name` whose range holds (line, col) and the type sema recorded
+// on it; given a symbol, the type of its binding. A file that did not parse is an isError result:
+// sema never ran on it, so its names have no type (the workspace does not analyse a broken AST).
+ToolResult tool_type_of(Workspace& workspace, json::Value const& params) {
+    try {
+        json::Value const& arguments = tool_params(params);
+
+        std::string file;
+        std::string symbol;
+        bool        has_file   = get_string(arguments, "file", file);
+        bool        has_symbol = get_string(arguments, "symbol", symbol);
+        if (!has_file && !has_symbol) {
+            throw ToolError("parameter 'file' is required");
+        }
+
+        // the position: python's 1-based line and 0-based column, both required together
+        int  line = -2;
+        int  col  = -2;
+        bool has_position = false;
+        if (json::Value const* asked = arguments.find("line")) {
+            if (!asked->is_int()) {
+                throw ToolError("parameter 'line' must be an integer");
+            }
+            line = int(asked->as_int());
+            json::Value const* column = arguments.find("col");
+            if (column == nullptr) {
+                throw ToolError("parameter 'col' is required with 'line'");
+            }
+            if (!column->is_int()) {
+                throw ToolError("parameter 'col' must be an integer");
+            }
+            col  = int(column->as_int());
+            has_position = true;
+        }
+        if (has_position && line < 1) {
+            throw ToolError("parameter 'line' must be an integer");
+        }
+        if (has_position && col < 0) {
+            throw ToolError("parameter 'col' must be an integer");
+        }
+
+        // the symbol is asked for over the files of the workspace, the way `show` resolves it
+        if (has_symbol && !has_file) {
+            FileAnalysis const* found = nullptr;
+            SymbolEntry const*  entry = workspace.resolve_symbol(symbol, found);
+            if (entry == nullptr) {
+                throw ToolError("unknown symbol: " + symbol);
+            }
+            std::string const type = entry->type.empty() ? std::string("unknown") : entry->type;
+
+            json::Object members;
+            members.emplace_back("type", json::Value(type));
+            members.emplace_back("qualified_name", json::Value(entry->qualified_name));
+            members.emplace_back("file", json::Value(found->path));
+            members.emplace_back("lineno",
+                                 entry->lineno < 0 ? json::Value() : json::Value(int64_t(entry->lineno)));
+            members.emplace_back("col",
+                                 entry->col_offset < 0 ? json::Value()
+                                                       : json::Value(int64_t(entry->col_offset)));
+            members.emplace_back("symbol", json::Value(symbol));
+            return ToolResult{json::Value(std::move(members)), type, false};
+        }
+
+        FileAnalysis const& analysis = workspace.file(file);
+        if (!analysis.ok()) {
+            throw ToolError(analysis.error);
+        }
+        if (!analysis.parsed) {
+            // sema assumes a syntactically correct AST: it never ran on this module, so its names
+            // have no type. The first record of the parser says why
+            std::string message = "the file has syntax errors, its names have no type";
+            if (!analysis.diagnostics.empty()) {
+                message += ": " + std::string(analysis.diagnostics[0].message.data(),
+                                              analysis.diagnostics[0].message.size());
+            }
+            throw ToolError(message);
+        }
+        if (has_position) {
+            std::vector<Name*> names;
+            NameCollector collector(names);
+            collector.collect(analysis.mod, 0);
+            Name* name = name_at(names, line, col);
+            if (name == nullptr) {
+                throw ToolError("no name at that position");
+            }
+            std::string const text = name_text(name->id);
+            json::Value const document =
+                    type_of_name(analysis.path, workspace.symbol_index(file), name, text);
+            std::string const type = document.find("type")->as_string();
+            return ToolResult{document, type, false};
+        }
+        if (!has_symbol) {
+            // a file without a position and without a symbol: there is no name to answer for
+            throw ToolError("give 'line'/'col' or 'symbol'");
+        }
+
+        // a symbol of one file: the index of it holds the type of every name it defines
+        SymbolIndex index(analysis);
+        SymbolEntry const* entry = index.find(symbol);
+        if (entry == nullptr) {
+            throw ToolError("unknown symbol: " + symbol);
+        }
+        std::string const type = entry->type.empty() ? std::string("unknown") : entry->type;
+
+        json::Object members;
+        members.emplace_back("type", json::Value(type));
+        members.emplace_back("qualified_name", json::Value(entry->qualified_name));
+        members.emplace_back("file", json::Value(analysis.path));
+        members.emplace_back("lineno",
+                             entry->lineno < 0 ? json::Value() : json::Value(int64_t(entry->lineno)));
+        members.emplace_back("col",
+                             entry->col_offset < 0 ? json::Value()
+                                                   : json::Value(int64_t(entry->col_offset)));
+        members.emplace_back("symbol", json::Value(symbol));
+        return ToolResult{json::Value(std::move(members)), type, false};
+    } catch (ToolError const& error) {
+        return error_result(error.what());
+    } catch (std::exception const& error) {
+        return error_result(error.what());
+    }
+}
+
+// `ast(file)`: the AST of one file of the workspace as the JSON document of `ast_json`
+// (src/ast_json.h), what the tools of TIDE and the playground read.
+//
+// The document is the one of the module the workspace parsed and analysed: its ids are the ids of
+// that analysis, so the ids the document holds are the ones `type_of` and `outline` name. A file
+// that did not parse is an isError result (sema never ran on it, the document would hold half built
+// nodes); a file it cannot read is the error of the workspace.
+ToolResult tool_ast(Workspace& workspace, json::Value const& params) {
+    try {
+        json::Value const& arguments = tool_params(params);
+
+        std::string file;
+        if (!get_string(arguments, "file", file)) {
+            throw ToolError("parameter 'file' is required");
+        }
+
+        FileAnalysis const& analysis = workspace.file(file);
+        if (!analysis.ok()) {
+            throw ToolError(analysis.error);
+        }
+        if (!analysis.parsed) {
+            // sema assumes a syntactically correct AST: it never ran on this module, so its tree is
+            // the half built one of a parse that failed. The first record of the parser says why
+            std::string message = "the file has syntax errors, its AST is not written";
+            if (!analysis.diagnostics.empty()) {
+                message += ": " + std::string(analysis.diagnostics[0].message.data(),
+                                              analysis.diagnostics[0].message.size());
+            }
+            throw ToolError(message);
+        }
+
+        json::Value const document = ast_json(analysis.mod);
+        json::Object  members;
+        members.emplace_back("file", json::Value(analysis.path));
+        members.emplace_back("parsed", json::Value(true));
+        members.emplace_back("ast", document);
+
+        char text[64];
+        std::snprintf(text, sizeof(text), "%zu node(s)", count_nodes(document));
+        return ToolResult{json::Value(std::move(members)), std::string(text), false};
+    } catch (ToolError const& error) {
+        return error_result(error.what());
+    } catch (std::exception const& error) {
+        return error_result(error.what());
+    }
+}
+
 json::Value tool_call(Workspace& workspace, json::Value const& params) {
     json::Value const& call = tool_params(params);
 
@@ -888,6 +1315,10 @@ json::Value tool_call(Workspace& workspace, json::Value const& params) {
         result = tool_outline(workspace, given);
     } else if (name == "show") {
         result = tool_show(workspace, given);
+    } else if (name == "type_of") {
+        result = tool_type_of(workspace, given);
+    } else if (name == "ast") {
+        result = tool_ast(workspace, given);
     } else {
         result = error_result("unknown tool: " + name);
     }

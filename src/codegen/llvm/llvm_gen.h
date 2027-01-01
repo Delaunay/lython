@@ -138,6 +138,11 @@ struct LLVMGen: BaseVisitor<LLVMGen, false, LLVMGenVisitorTrait> {
     using ModRet  = Super::ModRet;
     using PatRet  = Super::PatRet;
 
+    // the optimize level of the code (python's -O): 1 and above leave the `assert` statements
+    // out (assertstmt emits nothing), `__debug__` is false. The backend does not go through the
+    // lowering (lowering/anf.h), which strips them for the register VM
+    int optimize = 0;
+
     Unique<llvm::LLVMContext> context;
     Unique<llvm::Module>      llmodule;
     Unique<llvm::IRBuilder<>> builder;

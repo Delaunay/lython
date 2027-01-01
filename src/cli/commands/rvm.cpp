@@ -80,6 +80,20 @@ std::int64_t parse_number(std::string const& text, char const* flag) {
     return static_cast<std::int64_t>(value);
 }
 
+// the same for a limit that is a number of seconds: the fraction of the second is kept
+// (--time=0.2 is 0.2 seconds, not 0)
+double parse_seconds(std::string const& text, char const* flag) {
+    if (text.empty()) {
+        return 0;
+    }
+    char*  end   = nullptr;
+    double value = std::strtod(text.c_str(), &end);
+    if (end == text.c_str() || *end != '\0') {
+        throw std::invalid_argument(std::string(flag) + " expects a number: " + text);
+    }
+    return value;
+}
+
 }  // namespace
 
 RegisterVMCmd::RegisterVMCmd(): Command("rvm") {}
@@ -97,6 +111,17 @@ argparse::ArgumentParser* RegisterVMCmd::parser() {
         .implicit_value(true);
     p->add_argument("--no-fold")
         .help("do not fold the constant expressions at compile time")
+        .default_value(false)
+        .implicit_value(true);
+    // python's -O / -OO. `-OO` is registered on its own: argparse would otherwise read it as two
+    // `-O` and throw a duplicate argument
+    p->add_argument("-O")
+        .help("optimize the code: the assert statements are left out and __debug__ is false "
+              "(python's -O)")
+        .default_value(false)
+        .implicit_value(true);
+    p->add_argument("-OO")
+        .help("optimize the code like -O (python's -OO; the docstrings are kept for now)")
         .default_value(false)
         .implicit_value(true);
     p->add_argument("--strict")
@@ -245,7 +270,7 @@ int RegisterVMCmd::main(argparse::ArgumentParser const& args) {
             options.root = args.get<std::string>("--root");
             options.limits.steps      = parse_number(args.get<std::string>("--steps"), "--steps");
             options.limits.memory     = parse_number(args.get<std::string>("--memory"), "--memory");
-            options.limits.seconds    = parse_number(args.get<std::string>("--time"), "--time");
+            options.limits.seconds    = parse_seconds(args.get<std::string>("--time"), "--time");
             options.limits.output     = parse_number(args.get<std::string>("--max-output"), "--max-output");
             options.limits.max_depth  = parse_number(args.get<std::string>("--max-depth"), "--max-depth");
         }
@@ -266,6 +291,10 @@ int RegisterVMCmd::main(argparse::ArgumentParser const& args) {
     std::unique_ptr<rvm::VM> made = sandbox ? rvm::VM::sandbox(options) : std::make_unique<rvm::VM>();
     rvm::VM&                 vm   = *made;
     vm.fold_constants = !args.get<bool>("--no-fold");
+    // -O / -OO: the asserts are stripped and __debug__ is false (VM::set_optimize)
+    if (args.get<bool>("-O") || args.get<bool>("-OO")) {
+        vm.set_optimize(args.get<bool>("-OO") ? 2 : 1);
+    }
     vm.strict_sema  = args.get<bool>("--strict");
     vm.trace        = args.get<bool>("--trace");
     vm.loop_backend = args.get<std::string>("--loop");
@@ -301,6 +330,8 @@ int RegisterVMCmd::main(argparse::ArgumentParser const& args) {
         }
         if (args.get<bool>("--lowered")) {
             ANormalForm anf;
+            // the same level the run compiles at: the lowered code shows the asserts gone
+            anf.optimize = vm.optimize;
             try {
                 Module* lowered = cast<Module>(anf.module(mod.get(), 0));
                 std::cout << str(lowered) << "\n";

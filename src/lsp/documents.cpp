@@ -8,9 +8,18 @@
 #include "lexer/lexer.h"
 #include "parser/parser.h"
 #include "rvm/library.h"
+#include "os/files.h"
 #include "sema/importlib.h"
 #include "sema/sema.h"
 #include "utilities/strings.h"
+
+#include <algorithm>
+#include <cstring>
+#include <filesystem>
+#include <iterator>
+#include <ranges>
+#include <string>
+#include <vector>
 
 namespace lython {
 
@@ -21,6 +30,35 @@ std::string std_string(String const& text) {
 }
 
 }  // namespace
+
+std::string std_file_path(String const& uri) {
+    std::string const text  = std_string(uri);
+    std::string const scheme = "file://";
+    if (text.size() <= scheme.size() || text.compare(0, scheme.size(), scheme) != 0) {
+        return std::string();
+    }
+    std::string const path = text.substr(scheme.size());
+    // a uri escapes the characters that would end it: `#` and `?` (see file_uri of navigation.cpp)
+    static char const hex[] = "0123456789ABCDEF";
+    auto const digit = [](char c) -> int {
+        char const* found = std::strchr(hex, static_cast<unsigned char>(c));
+        return found != nullptr ? int(found - hex) : -1;
+    };
+    std::string unescaped;
+    for (std::size_t i = 0; i < path.size(); i++) {
+        if (path[i] == '%' && i + 2 < path.size()) {
+            int const high = digit(path[i + 1]);
+            int const low  = digit(path[i + 2]);
+            if (high >= 0 && low >= 0) {
+                unescaped += static_cast<char>((high << 4) | low);
+                i += 2;
+                continue;
+            }
+        }
+        unescaped += path[i];
+    }
+    return unescaped;
+}
 
 // --------------------------------------------------------------------------------------------
 // The analysis of a document
@@ -35,6 +73,16 @@ DocumentStore::DocumentStore(): imports(new ImportLib()) {
 
 void DocumentStore::analyse(Entry& entry) {
     entry.document.reset();
+
+    // the directory of the document is an import path: a client opens `main.py` of a workspace
+    // and `from greeter import greet` of that workspace reads `greeter.py` next to it, the way
+    // python reads it from the directory of the script it runs. The uri of a document is the name
+    // of its source, so the directory of that name is where its imports are looked for
+    std::string const directory = std_file_path(entry.uri);
+    if (!directory.empty()) {
+        std::string const parent = std::filesystem::path(directory).parent_path().string();
+        add_import_path(String(parent.c_str()));
+    }
 
     // a document is read from its text, not from the disk: the client may have unsaved changes
     StringBuffer reader(entry.text, entry.uri);
@@ -122,6 +170,14 @@ Document const* DocumentStore::document(String const& uri) const {
     return nullptr;
 }
 
+Array<String> DocumentStore::opened_uris() const {
+    Array<String> uris;
+    for (auto const& entry: documents) {
+        uris.push_back(entry.first);
+    }
+    return uris;
+}
+
 Array<Diagnostic> const& DocumentStore::diagnostics(String const& uri) const {
     static Array<Diagnostic> none;
     for (auto const& entry: documents) {
@@ -138,6 +194,14 @@ void DocumentStore::add_import_path(String const& path) {
 
 Array<String> DocumentStore::import_paths() const {
     return imports->paths();
+}
+
+std::string DocumentStore::module_file(String const& name) const {
+    // the file the importer read the module from: the same file its diagnostics are reported at,
+    // and the file the ranges of its AST are about. The recorded path first: the import paths are
+    // searched again only when the module was not read from a file (a module that was added)
+    std::string const recorded = imports->recorded_file(name);
+    return recorded.empty() ? imports->module_file(name) : recorded;
 }
 
 void DocumentStore::set_runtime_module(std::function<bool(std::string const&)> provides) {

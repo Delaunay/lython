@@ -45,7 +45,9 @@ TEST_CASE("SEMA_FunctionDef_Typing") {
     run_testcase("sema", "FunctionDef", get_test_cases("cases", "FunctionDef_2"));
 }
 
-TEST_CASE("SEMA_Match_Details") {}
+TEST_CASE("SEMA_Match_Details") {
+    run_testcase("sema", "Match", get_test_cases("cases", "Match"));
+}
 
 // builtins.pyi parses and its declarations are types sema knows
 TEST_CASE("SEMA_Builtin_Stub") {
@@ -1765,6 +1767,7 @@ TEST_CASE("SEMA_rvm_programs") {
     for (auto const& program: programs) {
         std::string name = program.stem().string();
         SECTION(name) {
+            require_section(name);
             std::ifstream     file(program);
             std::stringstream code;
             code << file.rdbuf();
@@ -1878,6 +1881,7 @@ TEST_CASE("SEMA_rvm_programs") {
             delete mod;
         }
     }
+    require_a_section_ran();
 }
 
 // Sema is sound for what it reports: valid python gets no diagnostic (python would not raise
@@ -2379,6 +2383,147 @@ TEST_CASE("SEMA_Soundness") {
          "q = Box()\n"
          "q.__class__ = Box\n",
          {}},
+        // the names a `with` or an unpacking binds in a class body are attributes of the type
+        // their binding carries: the uses of them in the body are typed, and the "one name, one
+        // type" rule holds for them (see class_body_retype)
+        {"class_body_bindings",
+         "import math\n"
+         "from math import sqrt\n"
+         "class Ctx:\n"
+         "    def __enter__(self):\n"
+         "        return 5\n"
+         "    def __exit__(self, *args):\n"
+         "        return False\n"
+         "class D:\n"
+         "    with Ctx() as cm:\n"
+         "        got = cm\n"
+         "    import math\n"
+         "    from math import sqrt\n"
+         "    a, b = 1, 's'\n"
+         "    use = cm + 1\n"
+         "    pi = math.pi\n"
+         "    root = sqrt(16)\n"
+         "    both = a, b\n"
+         "print(D.got, D.use, D.pi, D.root, D.both)\n",
+         {}},
+        // the target of a `for` does not fix the type of its attribute, at any depth of the
+        // class body: the name is bound again with another type without an error. `del` unbinds
+        // the attribute of the name, the next binding of it is its first one sema knows, and the
+        // name of an `except E as e` is not an attribute of the class (python deletes it)
+        {"class_body_open_bindings",
+         "class D:\n"
+         "    for i in range(2):\n"
+         "        i = 's'\n"
+         "    if True:\n"
+         "        for j in range(2):\n"
+         "            pass\n"
+         "    j = 's'\n"
+         "    while False:\n"
+         "        for k in range(2):\n"
+         "            pass\n"
+         "    k = 's'\n"
+         "    try:\n"
+         "        for m in range(2):\n"
+         "            pass\n"
+         "    except ValueError:\n"
+         "        pass\n"
+         "    m = 's'\n"
+         "    try:\n"
+         "        raise ValueError('v')\n"
+         "    except ValueError as e:\n"
+         "        pass\n"
+         "    e = 1\n"
+         "    import math\n"
+         "    import os as math\n"
+         "    a, b = 1, 2\n"
+         "    del a\n"
+         "    a = 's'\n"
+         "print(D.i, D.j, D.k, D.m, D.e, D.a)\n",
+         {}},
+        // the "one name, one type" rule of the class body: the names a `with` or an unpacking
+        // binds fix the type of their attribute like the assignments do, the target of a `for`
+        // does not (the loop binds it again at every step), at any depth of the body
+        {"class_body_retype",
+         "class Ctx:\n"
+         "    def __enter__(self):\n"
+         "        return 5\n"
+         "    def __exit__(self, *args):\n"
+         "        return False\n"
+         "class D:\n"
+         "    with Ctx() as cm:\n"
+         "        pass\n"
+         "    cm = 's'\n"
+         "    a, b = 1, 2\n"
+         "    b = 's'\n"
+         "    import math\n"
+         "    math = 1\n"
+         "    for i in range(2):\n"
+         "        i = 's'\n"
+         "    if True:\n"
+         "        for j in range(2):\n"
+         "            pass\n"
+         "    j = 's'\n"
+         "print(D.cm, D.a, D.b, D.math, D.i, D.j)\n",
+         {"TypeError: 'cm' is i32, it cannot be a str; annotate it Any to allow both",
+          "TypeError: 'b' is i32, it cannot be a str; annotate it Any to allow both",
+          "TypeError: 'math' is Module, it cannot be a i32; annotate it Any to allow both"}},
+        // the rule holds for the names an assignment binds first and a `with` or an `import`
+        // binds after it: the type of the attribute is the one of its first binding, the binding
+        // of another type is the error (the reversed order of class_body_retype above)
+        {"class_body_retype_reversed",
+         "class Ctx:\n"
+         "    def __enter__(self):\n"
+         "        return 5\n"
+         "    def __exit__(self, *args):\n"
+         "        return False\n"
+         "class Ctx2:\n"
+         "    def __enter__(self):\n"
+         "        return 's'\n"
+         "    def __exit__(self, *args):\n"
+         "        return False\n"
+         "class D:\n"
+         "    cm = 1\n"
+         "    with Ctx() as cm:\n"
+         "        pass\n"
+         "    with Ctx2() as cm:\n"
+         "        pass\n"
+         "print(D.cm)\n",
+         {"TypeError: 'cm' is i32, it cannot be a str; annotate it Any to allow both"}},
+        // a `def` or a `class` of a block of the class body is a member of the class (the
+        // conditional method definition), and a `del` of a block unbinds the attribute of the
+        // name at any depth: the next binding of it is its first one sema knows
+        {"class_body_nested_defs",
+         "class D:\n"
+         "    if True:\n"
+         "        def f(self) -> int:\n"
+         "            return 1\n"
+         "        class C:\n"
+         "            v = 2\n"
+         "    else:\n"
+         "        def f(self) -> int:\n"
+         "            return 2\n"
+         "    try:\n"
+         "        def g(self) -> int:\n"
+         "            return 5\n"
+         "    except Exception:\n"
+         "        pass\n"
+         "    with open(__file__) as fh:\n"
+         "        def h(self) -> int:\n"
+         "            return 6\n"
+         "    c, d = 1, 2\n"
+         "    if True:\n"
+         "        del c\n"
+         "    c = 's'\n"
+         "    try:\n"
+         "        del d\n"
+         "    except Exception:\n"
+         "        pass\n"
+         "    d = 's'\n"
+         "    e, k = 1, 2\n"
+         "    del e, k\n"
+         "    e = 's'\n"
+         "print(D().f(), D.C.v, D().g(), D().h(), D.c, D.d, D.e)\n",
+         {}},
         // namespace packages, importers changed at runtime
         {"dynamic_imports",
          "import sys\n"
@@ -2407,6 +2552,239 @@ TEST_CASE("SEMA_Soundness") {
          {}},
         // f.__defaults__ = (...): a missing argument might have a default at runtime
         {"reassigned_defaults", "def f(x):\n    return x\nf.__defaults__ = (5,)\nprint(f())\n", {}},
+        // ... and only for that function: the module does not relax the calls of its other
+        // functions
+        {"defaults_of_one_function",
+         "def g(a, b):\n    return a + b\n"
+         "def f(x):\n    return x\n"
+         "f.__defaults__ = (5,)\n"
+         "print(g(1, 2))\n"
+         "print(g(1))\n",
+         {"TypeError: g() missing 1 required positional argument: 'b'"}},
+        // the defaults stored through a value sema cannot name (an alias, a parameter of another
+        // function, an attribute of a class) keep the module wide relaxation: python runs them
+        {"defaults_of_an_alias",
+         "def f(x):\n    return x\n"
+         "g = f\n"
+         "g.__defaults__ = (5,)\n"
+         "print(f())\n",
+         {}},
+        {"defaults_of_a_parameter",
+         "def setd(fn):\n    fn.__defaults__ = (5,)\n    return fn\n"
+         "def f(x):\n    return x\n"
+         "setd(f)\n"
+         "print(f())\n",
+         {}},
+        {"defaults_of_a_method",
+         "class C:\n"
+         "    def m(self, a):\n"
+         "        return a\n"
+         "C.m.__defaults__ = (5,)\n"
+         "print(C().m())\n",
+         {}},
+        // the store belongs to the class it is written on: an attribute stored on C exists on C
+        // and on its subclasses, not on the other classes of the module
+        {"stored_on_one_class",
+         "class A:\n"
+         "    pass\n"
+         "class B:\n"
+         "    pass\n"
+         "A.x = 1\n"
+         "print(B().x)\n",
+         {"AttributeError: 'B' has no attribute 'x'"}},
+        // ... a `self.x = 1` keeps the module wide rule: `self` is a parameter, its class is not
+        // known before the analysis
+        {"stored_on_one_class_self",
+         "class A:\n"
+         "    def get(self):\n"
+         "        self.x = 1\n"
+         "        return self.x\n"
+         "class B:\n"
+         "    pass\n"
+         "print(A().get(), B().x)\n",
+         {}},
+        // ... on its bases too, however deep the inheritance is
+        {"stored_on_a_base",
+         "class A:\n"
+         "    pass\n"
+         "class B(A):\n"
+         "    pass\n"
+         "class C(B):\n"
+         "    pass\n"
+         "A.x = 1\n"
+         "print(B().x, C().x)\n",
+         {}},
+        // a store on one base of a class is read on the class that has both of them
+        {"stored_on_one_base",
+         "class A:\n"
+         "    pass\n"
+         "class B:\n"
+         "    pass\n"
+         "class C(A, B):\n"
+         "    pass\n"
+         "B.y = 1\n"
+         "print(C().y)\n",
+         {}},
+        // ... and on a subclass of the class it is read through: a value typed Base may be a Sub
+        {"stored_on_a_subclass_self",
+         "class Base:\n"
+         "    def get(self):\n"
+         "        return self.x\n"
+         "class Sub(Base):\n"
+         "    pass\n"
+         "Sub.x = 1\n"
+         "print(Sub().get())\n",
+         {}},
+        {"stored_on_a_subclass_mixin",
+         "class Mixin:\n"
+         "    def show(self):\n"
+         "        return self.label\n"
+         "class A(Mixin):\n"
+         "    pass\n"
+         "A.label = 'a'\n"
+         "print(A().show())\n",
+         {}},
+        {"stored_on_a_subclass_param",
+         "class Base:\n"
+         "    pass\n"
+         "class Sub(Base):\n"
+         "    pass\n"
+         "def f(o: Base):\n"
+         "    return o.x\n"
+         "Sub.x = 1\n"
+         "print(f(Sub()))\n",
+         {}},
+        // ... on the other base of a common subclass
+        {"stored_on_a_sibling_base",
+         "class A:\n"
+         "    def get(self):\n"
+         "        return self.y\n"
+         "class B:\n"
+         "    pass\n"
+         "class C(A, B):\n"
+         "    pass\n"
+         "B.y = 1\n"
+         "print(C().get())\n",
+         {}},
+        // a decorated definition binds what the decorator returns: the module wide rule
+        {"stored_on_a_decorated_class",
+         "class D:\n"
+         "    pass\n"
+         "def deco(cls):\n"
+         "    return D\n"
+         "@deco\n"
+         "class C:\n"
+         "    pass\n"
+         "C.x = 1\n"
+         "print(D().x)\n",
+         {}},
+        {"defaults_of_a_decorated_function",
+         "def g(a):\n"
+         "    return a\n"
+         "def deco(fn):\n"
+         "    return g\n"
+         "@deco\n"
+         "def f():\n"
+         "    return 0\n"
+         "f.__defaults__ = (5,)\n"
+         "print(g())\n",
+         {}},
+        // `C` of `C.x = 1` inside a function is not the class of the module: the store keeps the
+        // module wide rule (python prints 1: inside f the parameter C is D)
+        {"class_name_of_a_parameter",
+         "class C:\n"
+         "    pass\n"
+         "class D:\n"
+         "    pass\n"
+         "def f(C):\n"
+         "    C.x = 1\n"
+         "f(D)\n"
+         "print(D().x)\n",
+         {}},
+        // ... a local of a function, a `global` rebound inside one, a lambda parameter
+        {"class_name_of_a_local",
+         "class C:\n"
+         "    pass\n"
+         "class D:\n"
+         "    pass\n"
+         "def f():\n"
+         "    C = D\n"
+         "    C.x = 1\n"
+         "f()\n"
+         "print(D().x)\n",
+         {}},
+        {"class_name_global_in_a_function",
+         "class C:\n"
+         "    pass\n"
+         "class D:\n"
+         "    pass\n"
+         "def f(k):\n"
+         "    global C\n"
+         "    C = k\n"
+         "f(D)\n"
+         "C.x = 1\n"
+         "print(D().x)\n",
+         {}},
+        {"class_name_of_a_lambda_parameter",
+         "class C:\n"
+         "    pass\n"
+         "class D:\n"
+         "    pass\n"
+         "f = lambda C: setattr(C, 'x', 1)\n"
+         "f(D)\n"
+         "print(D().x)\n",
+         {}},
+        {"class_name_of_a_walrus",
+         "class C:\n"
+         "    pass\n"
+         "class D:\n"
+         "    pass\n"
+         "def f():\n"
+         "    if (C := D):\n"
+         "        C.x = 1\n"
+         "f()\n"
+         "print(D().x)\n",
+         {}},
+        {"class_name_of_a_comprehension",
+         "class C:\n"
+         "    pass\n"
+         "class D:\n"
+         "    pass\n"
+         "def f():\n"
+         "    [setattr(C, 'x', 1) for C in [D]]\n"
+         "f()\n"
+         "print(D().x)\n",
+         {}},
+        {"class_name_bound_twice",
+         "class C:\n"
+         "    pass\n"
+         "class C:\n"
+         "    pass\n"
+         "class D:\n"
+         "    pass\n"
+         "C.x = 1\n"
+         "print(D().x)\n",
+         {}},
+        {"class_name_rebound",
+         "class C:\n"
+         "    pass\n"
+         "class D:\n"
+         "    pass\n"
+         "cond = True\n"
+         "if cond:\n"
+         "    C = D\n"
+         "C.x = 1\n"
+         "print(D().x)\n",
+         {}},
+        // the same through setattr, and through self in a method of the class
+        {"stored_on_one_class_setattr",
+         "class A:\n"
+         "    pass\n"
+         "class B:\n"
+         "    pass\n"
+         "setattr(A, 'x', 1)\n"
+         "print(B().x)\n",
+         {"AttributeError: 'B' has no attribute 'x'"}},
         // builtins.__import__ = hook: an import binds whatever the hook returns
         {"import_hook", "import builtins\nbuiltins.__import__ = lambda *a: 42\nimport anything\n", {}},
         {"lowered_builtins_store", "import builtins\nbuiltins.injected = 1\nprint(injected)\n", {}},

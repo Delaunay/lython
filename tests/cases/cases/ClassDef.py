@@ -129,6 +129,100 @@ class Box[T]:
         return u
 # <<
 
+# > sema: a subscript of a generic class keeps its arguments, an instance of the class is one of them
+# >> code
+class Box[T]:
+    def __init__(self, item: T):
+        self.item = item
+
+    def get(self) -> T:
+        return self.item
+
+class N[T]:
+    pass
+
+xs: list[Box[int]] = [Box(1)]
+t: tuple[Box[int], int] = (Box(1), 2)
+d: dict[str, Box[int]] = {}
+d['a'] = xs[0]
+c: Box = d['a']
+
+def first(xs: list[Box[int]]) -> int:
+    return xs[0].get()
+
+first([Box(1)])
+a = Box['int'](1)
+n = N['T']()
+r = Box[int].get(Box(1))
+b: Box[int] = c
+# <<
+
+# >> type:: Box[int]
+
+# > sema: a return annotation keeps the arguments
+# >> code
+class Box[T]:
+    def __init__(self, item: T):
+        self.item = item
+
+    def get(self) -> T:
+        return self.item
+
+def make(x: int) -> Box[int]:
+    return Box(x)
+# <<
+
+# >> type:: (int) -> Box[int]
+
+# > sema: calling a subscript of a generic class builds an instance that keeps the arguments
+# >> code
+class Box[T]:
+    def __init__(self, item: T):
+        self.item = item
+
+    def get(self) -> T:
+        return self.item
+
+class Pair[T, U]:
+    def __init__(self, a: T, b: U):
+        self.a = a
+        self.b = b
+
+b = Box[int](2)
+p = Pair[int, str](1, 'a')
+# <<
+
+# >> type:: Pair[int, str]
+
+# > sema: an instance of a subscript of a generic class is an instance of the class
+# >> code
+class Box[T]:
+    def __init__(self, item: T):
+        self.item = item
+
+    def get(self) -> T:
+        return self.item
+
+x = Box[undefined_q](1)
+a = Box(1, 2)
+b = Box()
+d: dict[str, Box[int]] = {}
+s: str = d['a']
+
+def use(b: Box[float]):
+    b(1)
+    s: str = b
+    b.missing
+# <<
+
+# >> error:: NameError: name 'undefined_q' is not defined
+# >> error:: TypeError: Box.__init__() takes 2 positional arguments but 3 were given
+# >> error:: TypeError: Box.__init__() missing 1 required positional argument: 'item'
+# >> error:: TypeError: expression `s` of type `str` is not compatible with expression `d['a']` of type `Box[int]`
+# >> error:: TypeError: 'Box' object is not callable
+# >> error:: TypeError: expression `s` of type `str` is not compatible with expression `b` of type `Box[f64]`
+# >> error:: AttributeError: 'Box' has no attribute 'missing'
+
 
 # > 
 # >> code
@@ -193,6 +287,101 @@ z = 1 + 2j
 w = 2j * 3
 # <<
 
+
+# > the names a `with` or an unpacking binds in a class body are attributes of the type their binding carries
+# >> code
+class Ctx:
+    def __enter__(self):
+        return 5
+
+    def __exit__(self, *args):
+        return False
+
+
+class D:
+    with Ctx() as cm:
+        got = cm
+    a, b = 1, "s"
+    use = cm + 1
+    both = a, b
+    for i in range(3):
+        pass
+    if True:
+        for j in range(3):
+            pass
+    j = "s"
+    while False:
+        for k in range(3):
+            pass
+    k = "s"
+    try:
+        for m in range(3):
+            pass
+    except ValueError:
+        pass
+    m = "s"
+# <<
+
+# > the "one name, one type" rule holds for the names a `with` or an unpacking binds
+# >> code
+class Ctx:
+    def __enter__(self):
+        return 5
+
+    def __exit__(self, *args):
+        return False
+
+
+class D:
+    with Ctx() as cm:
+        pass
+    cm = "s"
+    a, b = 1, 2
+    b = "s"
+    if True:
+        for i in range(3):
+            pass
+    i = "s"
+# <<
+
+# >> error:: TypeError: 'cm' is i32, it cannot be a str; annotate it Any to allow both
+# >> error:: TypeError: 'b' is i32, it cannot be a str; annotate it Any to allow both
+
+# > a `def` or a `class` of a block of the class body is a member of the class, a `del` of a block unbinds the attribute of the name
+# >> code
+class D:
+    if True:
+        def f(self) -> int:
+            return 1
+
+        class C:
+            v = 2
+    else:
+        def f(self) -> int:
+            return 2
+
+    try:
+        def g(self) -> int:
+            return 5
+    except Exception:
+        pass
+    with open(__file__) as fh:
+        def h(self) -> int:
+            return 6
+    c, d = 1, 2
+    if True:
+        del c
+    c = "s"
+    try:
+        del d
+    except Exception:
+        pass
+    d = "s"
+    e, f = 1, 2
+    del e, f
+    e = "s"
+print(D().f(), D.C.v, D().g(), D().h(), D.c, D.d, D.e)
+# <<
 
 # > the type of an attribute set from `*args` in __init__ (it outlives the analysis of __init__)
 # >> code

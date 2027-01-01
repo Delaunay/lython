@@ -28,8 +28,10 @@ const example = `def fib(n):
 print([fib(i) for i in range(15)])
 `;
 
-// the requests answered with Python code
+// the requests answered with Python code (shown in the read only editor)
 const pythonOutputs = ["format", "lowered"];
+// the requests answered with a JSON document (shown as text: the editor highlights Python)
+const textOutputs = ["tokens", "ast"];
 
 let worker = null;
 let pending = null;
@@ -118,7 +120,7 @@ function start() {
         }
         if (pending && msg.id === pending.id) {
             const ms = (performance.now() - pending.start).toFixed(1);
-            if (msg.ok && pythonOutputs.includes(pending.op)) {
+            if (msg.ok && pythonOutputs.includes(pending.op) && !textOutputs.includes(pending.op)) {
                 output.showCode(msg.output);
             } else {
                 output.showText(msg.output, !msg.ok);

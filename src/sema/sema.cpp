@@ -121,18 +121,22 @@ bool SemanticAnalyser::add_name(ExprNode* expr, ExprNode* value, ExprNode* type)
 
     // global x; x = value: the module variable is assigned, its type must match
     if (name != nullptr) {
-        if (BindingEntry* entry = declared_binding(name->id)) {
-            name->ctx = ExprContext::Store;
-            // the declaration of the name (`global x`): the related location of the report of
-            // the rule when the name is bound again with another type
-            mark_first_declaration(name->id, name);
-            if (entry->type == nullptr) {
-                entry->type = type;
-            } else if (type != nullptr) {
-                typecheck(name, entry->type, value, type, LOC);
+        // a comprehension variable has its own scope (python 3): the `global x` of the enclosing
+        // function does not reach it, `[x for x in ...]` binds a name of the comprehension
+        if (comprehension_targets == 0) {
+            if (BindingEntry* entry = declared_binding(name->id)) {
+                name->ctx = ExprContext::Store;
+                // the declaration of the name (`global x`): the related location of the report of
+                // the rule when the name is bound again with another type
+                mark_first_declaration(name->id, name);
+                if (entry->type == nullptr) {
+                    entry->type = type;
+                } else if (type != nullptr) {
+                    typecheck(name, entry->type, value, type, LOC);
+                }
+                name->type = entry->type;
+                return true;
             }
-            name->type = entry->type;
-            return true;
         }
     }
 
@@ -634,6 +638,7 @@ static TypeExpr* copy_type(TypeExpr* type, Node* parent,
         case NodeKind::TupleType:
         case NodeKind::BinOp:
         case NodeKind::BuiltinType:
+        case NodeKind::TypeVarType:
             return copy_type(value, parent, made, depth + 1);
         default:
             return value;
@@ -738,6 +743,14 @@ static TypeExpr* copy_type(TypeExpr* type, Node* parent,
         clone->name          = builtin->name;
         clone->native_macro  = builtin->native_macro;
         result              = clone;
+        break;
+    }
+    case NodeKind::TypeVarType: {
+        // a type variable of the module read: the copy keeps the name, not the definition (a
+        // node of that module, it dangles once the module is freed)
+        TypeVarType* clone = LY_COPY_TYPE(TypeVarType);
+        clone->name        = static_cast<TypeVarType const*>(type)->name;
+        result             = clone;
         break;
     }
     default:
@@ -991,9 +1004,10 @@ TypeExpr* SemanticAnalyser::resolve_type(ExprNode* annotation, int depth) {
         }
         // float is f64: the type is named after the native type
         if (BindingEntry* entry = bindings.find(name->id)) {
-            // the generics are erased: a type parameter is any type
+            // a type parameter is a type variable (PEP 695): the annotation `x: T` resolves to
+            // the variable of the parameter, not to an unknown type
             if (entry->type_param) {
-                return nullptr;
+                return entry->type;
             }
             BuiltinType* builtin = cast<BuiltinType>(entry->value);
             if (builtin != nullptr && builtin->name != name->id) {
@@ -1016,6 +1030,23 @@ TypeExpr* SemanticAnalyser::resolve_type(ExprNode* annotation, int depth) {
                 return nullptr;
             }
             if (cls != nullptr && protocol_name(annotation).empty()) {
+                // Box[i32]: a generic class of the program keeps its arguments, a class without
+                // type parameters is typed by its name
+                if (!cls->type_params.empty()) {
+                    // the arguments only: resolving the subscript again would resolve `Box[i32]`
+                    TypeExpr* param = resolve_type(sub->slice, depth + 1);
+                    // the arguments are the types the class was written with: `Box[T]` keeps the
+                    // type variable of the parameter of the class, `Box[int]` keeps `int`. A
+                    // subscript whose arguments do not resolve (a malformed annotation) is the
+                    // class itself, as before
+                    if (param != nullptr) {
+                        Subscript* result = annotation->new_object<Subscript>();
+                        result->value     = sub->value;
+                        result->slice     = param;
+                        result->ctx       = ExprContext::Load;
+                        return result;
+                    }
+                }
                 return make_ref(annotation, str(name->id), Type_t());
             }
             // Iterable[T] (builtins.pyi): the parameter is a type
@@ -1660,6 +1691,12 @@ TypeExpr* SemanticAnalyser::binop_type(BinOp* n, TypeExpr* lhs_t, TypeExpr* rhs_
         return lhs_t != nullptr ? lhs_t : rhs_t;
     }
 
+    // a type variable (PEP 695) on one side: its content is bound at the call, sema does not
+    // know which operators it has (`n * fact(n - 1)` of a generic function is not checked)
+    if (lhs_t->kind == NodeKind::TypeVarType || rhs_t->kind == NodeKind::TypeVarType) {
+        return lhs_t->kind == NodeKind::TypeVarType ? rhs_t : lhs_t;
+    }
+
     // User defined types: lhs.__add__(rhs), then rhs.__radd__(lhs)
     if (find_class(lhs_t) != nullptr || find_class(rhs_t) != nullptr) {
         bool found    = false;
@@ -2300,6 +2337,11 @@ Node* SemanticAnalyser::load_name(Name_t* n) {
 
 // The class a name refers to, without reporting an error when it is not one
 ClassDef* SemanticAnalyser::find_class(ExprNode* ref) {
+    // Box[int]: the type of the instances of a generic class of the program is its subscript,
+    // the class is the one of its value
+    if (ref != nullptr && ref->kind == NodeKind::Subscript) {
+        ref = cast<Subscript>(ref)->value;
+    }
     Name* name = cast<Name>(ref);
     if (name == nullptr) {
         return nullptr;
@@ -2361,6 +2403,20 @@ bool SemanticAnalyser::compatible(TypeExpr* expected, TypeExpr* actual, int dept
                 return true;
             }
         }
+    }
+
+    // a type variable (PEP 695): its content is bound at the call, any value can be one
+    if (expected->kind == NodeKind::TypeVarType || actual->kind == NodeKind::TypeVarType) {
+        return true;
+    }
+    // Box[int]: the arguments of a generic class of the program are not checked (`Box(1)` is a
+    // `Box`), its class is (a protocol of builtins.pyi keeps its arguments)
+    auto erase = [&](TypeExpr* type) -> TypeExpr* {
+        Subscript* sub = cast<Subscript>(type);
+        return sub != nullptr && protocol_name(type).empty() ? sub->value : type;
+    };
+    if (erase(expected) != expected || erase(actual) != actual) {
+        return compatible(erase(expected), erase(actual), depth + 1);
     }
 
     Name* expected_name = cast<Name>(expected);
@@ -3036,11 +3092,15 @@ static String literal_string(ExprNode* expr) {
     return String();
 }
 
-// __debug__ is a constant: no statement nor expression can bind it (python's forbidden_name)
-void SemanticAnalyser::check_debug_binding(Node* node, StringRef debug) {
-    int  bound  = 0;
-    auto bind   = [&](StringRef name) { bound += name == debug; };
-    auto maybe  = [&](Optional<Identifier> const& name) { bound += name.has_value() && name.value() == debug; };
+// the names a node binds (python's binding sites), an attribute store `o.x = v` included: they
+// are the names `__debug__` cannot be, and the names `C.x = 1` must bind once to name the class
+template <typename F>
+static void bound_names(Node* node, F bind) {
+    auto maybe  = [&](Optional<Identifier> const& name) {
+        if (name.has_value()) {
+            bind(name.value());
+        }
+    };
     auto params = [&](Array<TypeParam> const& type_params) {
         for (TypeParam const& param: type_params) {
             bind(param.name);
@@ -3101,10 +3161,7 @@ void SemanticAnalyser::check_debug_binding(Node* node, StringRef debug) {
         for (ExprNode* t: cast<Delete>(node)->targets) {
             target(t, false);
         }
-        if (bound > 0) {
-            SEMA_ERROR(node, SemaSyntaxError, "cannot delete __debug__");
-        }
-        return;
+        break;
     case NodeKind::ListComp: generators(cast<ListComp>(node)->generators); break;
     case NodeKind::SetComp: generators(cast<SetComp>(node)->generators); break;
     case NodeKind::DictComp: generators(cast<DictComp>(node)->generators); break;
@@ -3151,15 +3208,46 @@ void SemanticAnalyser::check_debug_binding(Node* node, StringRef debug) {
         break;
     default: break;
     }
-    if (bound > 0) {
+}
+
+// __debug__ is a constant: no statement nor expression can bind it (python's forbidden_name)
+void SemanticAnalyser::check_debug_binding(Node* node, StringRef debug) {
+    int bound = 0;
+    bound_names(node, [&](StringRef name) { bound += name == debug; });
+    if (bound > 0 && node->kind == NodeKind::Delete) {
+        SEMA_ERROR(node, SemaSyntaxError, "cannot delete __debug__");
+    } else if (bound > 0) {
         SEMA_ERROR(node, SemaSyntaxError, "cannot assign to __debug__");
     }
 }
+
 
 void SemanticAnalyser::collect_stored_attributes(Node* root, int) {
     StringRef const debug("__debug__");
     // an explicit stack: the nesting of a program is not bounded by the C++ stack
     Array<Node*> stack{root};
+    // how many times the module binds each name, and the class or function binding it: `C` of
+    // `C.x = 1` names the class only when the `class C:` statement is the one binding of `C` in
+    // the module (a parameter, a local, a lambda, a walrus or a comprehension variable named `C`
+    // may hold anything)
+    Dict<StringRef, int>   bindings;
+    Dict<StringRef, Node*> definitions;
+    // the stores whose owner is a name (`C.x = 1`, `setattr(C, "x", 1)`), resolved after the walk
+    Array<std::pair<StringRef, StringRef>> named_stores;
+    // a store on a value sema cannot name keeps the module wide rule
+    auto store = [&](ExprNode* owner, StringRef attr) {
+        if (Name* name = cast<Name>(owner)) {
+            named_stores.push_back({name->id, attr});
+            return;
+        }
+        if (!contains(stored_attributes, attr)) {
+            stored_attributes.push_back(attr);
+        }
+        String stored = str(attr);
+        if (stored == "__defaults__" || stored == "__kwdefaults__" || stored == "__code__") {
+            any_defaults_reassigned = true;
+        }
+    };
     while (!stack.empty()) {
         Node* node = stack.back();
         stack.pop_back();
@@ -3169,6 +3257,18 @@ void SemanticAnalyser::collect_stored_attributes(Node* root, int) {
         // builtins.pyi declares it
         if (!stub_mode) {
             check_debug_binding(node, debug);
+        }
+        bound_names(node, [&](StringRef name) { bindings[name] += 1; });
+        // a decorated definition binds what the decorator returns: it is not the class (function)
+        if (ClassDef* cls = cast<ClassDef>(node)) {
+            stored_on_class[cls];  // every class of the module is a key: its subclasses are found
+            if (cls->decorator_list.empty()) {
+                definitions[cls->name] = node;
+            }
+        } else if (FunctionDef* fun = cast<FunctionDef>(node)) {
+            if (fun->decorator_list.empty()) {
+                definitions[fun->name] = node;
+            }
         }
         // the targets of the assignments, deletions, loops and with statements
         Array<ExprNode*> targets;
@@ -3204,9 +3304,7 @@ void SemanticAnalyser::collect_stored_attributes(Node* root, int) {
             } else if (Starred* star = cast<Starred>(target)) {
                 targets.push_back(star->value);
             } else if (Attribute* attr = cast<Attribute>(target)) {
-                if (!contains(stored_attributes, attr->attr)) {
-                    stored_attributes.push_back(attr->attr);
-                }
+                store(attr->value, attr->attr);
                 // builtins.x = v: every module sees x
                 if (Name* owner = cast<Name>(attr->value)) {
                     if (str(owner->id) == "builtins" || str(owner->id) == "__builtins__") {
@@ -3277,13 +3375,12 @@ void SemanticAnalyser::collect_stored_attributes(Node* root, int) {
             if (func == "setattr" || func == "delattr" || func == "__setattr__" || func == "__delattr__" ||
                 func == "__builtin_setattr" || func == "__builtin_delattr") {
                 bool named = false;
-                for (ExprNode* arg: call->args) {
-                    String lit = literal_string(arg);
+                for (std::size_t i = 0; i < call->args.size(); i++) {
+                    String lit = literal_string(call->args[i]);
                     if (!lit.empty()) {
-                        StringRef ref(lit);
-                        if (!contains(stored_attributes, ref)) {
-                            stored_attributes.push_back(ref);
-                        }
+                        // setattr(C, "x", v) stores on C; `o.__setattr__("x", v)` on an unknown o
+                        bool owned = i == 1 && cast<Name>(call->func) != nullptr;
+                        store(owned ? call->args[0] : nullptr, StringRef(lit));
                         named = true;
                     }
                 }
@@ -3315,6 +3412,31 @@ void SemanticAnalyser::collect_stored_attributes(Node* root, int) {
         for (GCObject* child: node->get_children()) {
             if (Node* sub = dynamic_cast<Node*>(child)) {
                 stack.push_back(sub);
+            }
+        }
+    }
+    // `from m import *` and exec / globals() can rebind any name
+    bool rebound = dynamic_names || bindings.find(StringRef("*")) != bindings.end();
+    for (auto const& [owner, attr]: named_stores) {
+        Node* def = rebound || bindings[owner] != 1 ? nullptr : definitions[owner];
+        if (ClassDef* cls = cast<ClassDef>(def)) {
+            // the attribute exists on that class and on its subclasses
+            Array<StringRef>& names = stored_on_class[cls];
+            if (!contains(names, attr)) {
+                names.push_back(attr);
+            }
+            continue;
+        }
+        if (!contains(stored_attributes, attr)) {
+            stored_attributes.push_back(attr);
+        }
+        // f.__defaults__ = (), f.__kwdefaults__ = {...}, f.__code__ = ...: only f is relaxed
+        String stored = str(attr);
+        if (stored == "__defaults__" || stored == "__kwdefaults__" || stored == "__code__") {
+            if (FunctionDef* fun = cast<FunctionDef>(def)) {
+                reassigned_defaults[fun] = true;
+            } else {
+                any_defaults_reassigned = true;
             }
         }
     }
@@ -3365,13 +3487,132 @@ bool SemanticAnalyser::builtin_exception(ClassDef* cls, int depth) {
     return false;
 }
 
-bool SemanticAnalyser::attribute_may_exist(StringRef name) const {
+// The attributes of a native class: the members of its C++ metadata (meta::ReflectionTrait::
+// register_members, the members the native module builder registered for its methods). sema reads
+// them instead of the attribute tables of the class (the builder owns that module, sema does not
+// write into a class of an imported one): the type is the sema name of the C++ type of the member.
+// Returns the type of the member, nullptr when sema does not know it (a user struct, ...): the
+// attribute is then of unknown type, not an error.
+TypeExpr* SemanticAnalyser::native_attribute(Attribute* n, ClassDef* class_t) {
+    meta::Property const& prop = meta::member(class_t->type_id, std::string(str(n->attr)));
+    if (prop.name.empty()) {
+        return nullptr;
+    }
+
+    // a method of the class (`.def<&T::m>` of the builder registers it): the type of the attribute
+    // is the arrow of the FunctionDef the builder put in the class, not the type of the member.
+    // The attribute stays resolved on that FunctionDef: the tree evaluator calls a native method
+    // through it (TreeEvaluator::attribute)
+    int attrid = class_t->get_attribute(n->attr);
+    if (attrid != -1 && prop.callable) {
+        return nullptr;
+    }
+
+    n->attrid   = attrid;
+    n->resolved = nullptr;
+
+    switch (meta::ValueTypes(prop.type)) {
+    case meta::ValueTypes::i8: return make_ref(n, "i8", Type_t());
+    case meta::ValueTypes::i16: return make_ref(n, "i16", Type_t());
+    case meta::ValueTypes::i32: return make_ref(n, "i32", Type_t());
+    case meta::ValueTypes::i64: return make_ref(n, "i64", Type_t());
+    case meta::ValueTypes::u8: return make_ref(n, "u8", Type_t());
+    case meta::ValueTypes::u16: return make_ref(n, "u16", Type_t());
+    case meta::ValueTypes::u32: return make_ref(n, "u32", Type_t());
+    case meta::ValueTypes::u64: return make_ref(n, "u64", Type_t());
+    case meta::ValueTypes::f32: return make_ref(n, "f32", Type_t());
+    case meta::ValueTypes::f64: return make_ref(n, "f64", Type_t());
+    case meta::ValueTypes::i1: return make_ref(n, "bool", Type_t());
+    default: break;
+    }
+
+    // the members are read by name at runtime (the tree evaluator, meta::getattr): the type of a
+    // member of another type is unknown rather than a name sema would have to resolve
+    kwdebug(semalog, "native attribute {} of {} has an unknown type", str(n->attr), str(class_t->name));
+    return nullptr;
+}
+
+// True when `n` is an attribute of a native class that is a member of its metadata (a data member:
+// a method keeps the arrow of the FunctionDef the builder put in the class)
+bool SemanticAnalyser::native_member(Attribute* n, ClassDef* class_t) {
+    meta::Property const& prop = meta::member(class_t->type_id, std::string(str(n->attr)));
+    return !prop.name.empty() && !prop.callable;
+}
+
+bool SemanticAnalyser::attribute_may_exist(ClassDef* cls, StringRef name) {
     // __annotations__: an instance reads the one of the first class of its mro that has
     // annotations (python creates it for the annotated classes)
     if (str(name) == "__annotations__") {
         return true;
     }
-    return dynamic_attributes || contains(stored_attributes, name);
+    if (dynamic_attributes) {
+        return true;
+    }
+    // the module stores the attribute on a value whose class sema cannot name (`it.x = 1`,
+    // `setattr(it, "x", 1)`): the attribute may exist on any object of the module
+    if (contains(stored_attributes, name)) {
+        return true;
+    }
+    // the class is known: the attribute exists when it is stored on a class related to `cls` by
+    // inheritance. A value typed `cls` may be an instance of any subclass of it, so the classes
+    // looked at are the ones that have `cls` among their ancestors, and the stores on their
+    // ancestors (`cls` and its bases included) count
+    if (cls == nullptr) {
+        return false;
+    }
+    bool stored = false;
+    for (auto const& [stored_cls, names]: stored_on_class) {
+        stored = stored || contains(names, name);
+    }
+    if (!stored) {
+        return false;
+    }
+    // the ancestors of a class, itself included; `unknown`: a base sema cannot name, the class
+    // may then derive from anything
+    auto ancestors = [&](ClassDef* sub, bool& unknown) {
+        Array<ClassDef*> todo{sub};
+        for (std::size_t i = 0; i < todo.size() && i < 64; i++) {
+            for (ExprNode* base: todo[i]->bases) {
+                ClassDef* base_cls = find_class(base);
+                unknown            = unknown || base_cls == nullptr;
+                if (base_cls != nullptr && !contains(todo, base_cls)) {
+                    todo.push_back(base_cls);
+                }
+            }
+        }
+        return todo;
+    };
+    Array<ClassDef*> candidates{cls};
+    for (auto const& [sub, names]: stored_on_class) {
+        candidates.push_back(sub);
+    }
+    for (ClassDef* sub: candidates) {
+        bool             unknown = false;
+        Array<ClassDef*> line    = ancestors(sub, unknown);
+        if (!unknown && !contains(line, cls)) {
+            continue;
+        }
+        for (ClassDef* ancestor: line) {
+            auto found = stored_on_class.find(ancestor);
+            if (found != stored_on_class.end() && contains(found->second, name)) {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
+bool SemanticAnalyser::defaults_reassigned(FunctionDef* def) const {
+    // the module changes the defaults of a function it does not name: every user function of the
+    // module might have new defaults
+    if (any_defaults_reassigned) {
+        return true;
+    }
+    if (def == nullptr) {
+        return false;
+    }
+    auto found = reassigned_defaults.find(def);
+    return found != reassigned_defaults.end();
 }
 
 TypeExpr* SemanticAnalyser::attribute(Attribute* n, int depth) {
@@ -3430,30 +3671,12 @@ TypeExpr* SemanticAnalyser::attribute(Attribute* n, int depth) {
         }
     }
 
+    // a native class: its attributes are the members of its C++ metadata (the builder records the
+    // methods of the class as members too), not the attribute tables of the class
     if (class_t->type_id > -1) {
-        // in the case of a method this does not work
-        // because the type was not created
-        // can we remove that piece of custom code
-        // out and into the native module builder instead
-        int tid;
-        std::tie(n->attrid, tid) = meta::member_id(class_t->type_id, str(n->attr).c_str());
-
-        if (tid > -1) {
-            int i = 0;
-            for (BindingEntry& bind: bindings.bindings) {
-                if (bind.type_id == tid) {
-                    Name* name = n->new_object<Name>();
-                    name->id   = bind.name;
-                    // name->varid = i;
-                    name->type = bind.type;
-                    return name;
-                }
-                i += 1;
-            }
+        if (TypeExpr* native_t = native_attribute(n, class_t)) {
+            return native_t;
         }
-
-        kwdebug(semalog, "native attribute not found");
-        // return nullptr;
     }
 
     n->attrid = class_t->get_attribute(n->attr);
@@ -3465,8 +3688,11 @@ TypeExpr* SemanticAnalyser::attribute(Attribute* n, int depth) {
             return fun != nullptr && fun->type != nullptr ? read_result(fun->type->returns) : nullptr;
         }
         // `except BaseException as e: e.code`: the exception caught is often an instance of a
-        // subclass (SystemExit), the attributes of the exceptions of builtins.pyi are not checked
-        if (!open_class(class_t) && !attribute_may_exist(n->attr) && !builtin_exception(class_t)) {
+        // subclass (SystemExit), the attributes of the exceptions of builtins.pyi are not checked.
+        // A native class answers the members of its metadata: the ones it does not have are the
+        // ones it does not have (python does the same with a C extension type)
+        if (!open_class(class_t) && !attribute_may_exist(class_t, n->attr) && !builtin_exception(class_t) &&
+            (class_t->type_id == -1 || !native_member(n, class_t))) {
             SEMA_ERROR(n, AttributeError, class_t, n->attr);
         }
         return nullptr;
@@ -3685,7 +3911,7 @@ TypeExpr* SemanticAnalyser::subscript(Subscript* n, int depth) {
         if (cls != nullptr && setter == nullptr) {
             // class Registry(dict): the __setitem__ of the builtin base
             if (builtin_base(cls) != nullptr || open_class(cls) ||
-                attribute_may_exist(StringRef("__setitem__"))) {
+                attribute_may_exist(cls, StringRef("__setitem__"))) {
                 return nullptr;
             }
             return immutable(str(cls->name));
@@ -3739,6 +3965,207 @@ static void collect_target_names(ExprNode* target, Array<StringRef>& out) {
         }
         break;
     default: break;
+    }
+}
+
+// The target expressions a single statement binds: the targets of an assignment, an annotated
+// assignment, an augmented assignment, the target of a `for`, the `as` names of a `with`, the
+// nested blocks of a `if` / `while` / `try` / `match`. The class body records the target of the
+// binding of an attribute as the related location of the report of the "one name, one type" rule
+static void collect_binding_target_nodes(StmtNode* stmt, Array<ExprNode*>& out);
+static void collect_binding_target_nodes_list(Array<StmtNode*> const& body,
+                                              Array<ExprNode*>&        out);
+
+static void collect_binding_target_nodes(StmtNode* stmt, Array<ExprNode*>& out) {
+    if (stmt == nullptr) {
+        return;
+    }
+    switch (stmt->kind) {
+    case NodeKind::Assign:
+        for (ExprNode* target: cast<Assign>(stmt)->targets) {
+            out.push_back(target);
+        }
+        break;
+    case NodeKind::AnnAssign:
+        out.push_back(cast<AnnAssign>(stmt)->target);
+        break;
+    case NodeKind::AugAssign:
+        out.push_back(cast<AugAssign>(stmt)->target);
+        break;
+    case NodeKind::For: {
+        For* loop = cast<For>(stmt);
+        out.push_back(loop->target);
+        collect_binding_target_nodes_list(loop->body, out);
+        collect_binding_target_nodes_list(loop->orelse, out);
+        break;
+    }
+    case NodeKind::While:
+        collect_binding_target_nodes_list(cast<While>(stmt)->body, out);
+        collect_binding_target_nodes_list(cast<While>(stmt)->orelse, out);
+        break;
+    case NodeKind::If: {
+        If* cond = cast<If>(stmt);
+        collect_binding_target_nodes_list(cond->body, out);
+        for (Array<StmtNode*> const& branch: cond->bodies) {
+            collect_binding_target_nodes_list(branch, out);
+        }
+        collect_binding_target_nodes_list(cond->orelse, out);
+        break;
+    }
+    case NodeKind::With: {
+        With* with = cast<With>(stmt);
+        for (WithItem const& item: with->items) {
+            if (item.optional_vars.has_value()) {
+                out.push_back(item.optional_vars.value());
+            }
+        }
+        collect_binding_target_nodes_list(with->body, out);
+        break;
+    }
+    case NodeKind::Try: {
+        Try* block = cast<Try>(stmt);
+        collect_binding_target_nodes_list(block->body, out);
+        for (ExceptHandler const& handler: block->handlers) {
+            collect_binding_target_nodes_list(handler.body, out);
+        }
+        collect_binding_target_nodes_list(block->orelse, out);
+        collect_binding_target_nodes_list(block->finalbody, out);
+        break;
+    }
+    case NodeKind::Match:
+        for (MatchCase const& branch: cast<Match>(stmt)->cases) {
+            collect_binding_target_nodes_list(branch.body, out);
+        }
+        break;
+    default: break;
+    }
+}
+
+static void collect_binding_target_nodes_list(Array<StmtNode*> const& body,
+                                              Array<ExprNode*>&        out) {
+    for (StmtNode* stmt: body) {
+        collect_binding_target_nodes(stmt, out);
+    }
+}
+
+// The names the statements of a body bind, and the targets they bind them with. A `def` or a
+// `class` of the body is the name it binds (a method of the class, a nested class), its body is
+// not walked: the names it binds are its own. `for_targets` holds the names bound by the target
+// of a `for`, at any depth of the body: that binding does not fix the type of the name (the
+// loop binds it again at every step), the class body records the attribute of such a name as
+// unknown until a binding of it carries a type sema knows. The name of an `except E as e` is not
+// a target: trystmt unbinds it at the end of the handler, it is not a binding of the scope the
+// class body records. A `del` of a name is collected at any depth of the body: python has no
+// block scope, a `del` of an `if` or of a `try` unbinds the name of the class body too
+static void collect_bound_targets(Array<StmtNode*> const& body, Array<StringRef>& out,
+                                  Array<StringRef>& globals, Array<StringRef>& for_targets,
+                                  Array<StringRef>& unbound) {
+    for (StmtNode* stmt: body) {
+        if (stmt == nullptr) {
+            continue;
+        }
+        switch (stmt->kind) {
+        case NodeKind::FunctionDef:
+            out.push_back(cast<FunctionDef>(stmt)->store_as != StringRef()
+                              ? cast<FunctionDef>(stmt)->store_as
+                              : cast<FunctionDef>(stmt)->name);
+            break;
+        case NodeKind::ClassDef:
+            out.push_back(cast<ClassDef>(stmt)->store_as != StringRef()
+                              ? cast<ClassDef>(stmt)->store_as
+                              : cast<ClassDef>(stmt)->name);
+            break;
+        case NodeKind::Global:
+            for (Identifier const& name: cast<Global>(stmt)->names) {
+                globals.push_back(name);
+            }
+            break;
+        // `del x`: the name the statement unbinds (the class body records it as the attribute
+        // that is gone, the next binding of it is its first one sema knows)
+        case NodeKind::Delete:
+            for (ExprNode* target: cast<Delete>(stmt)->targets) {
+                collect_target_names(target, unbound);
+            }
+            break;
+        case NodeKind::Assign:
+            for (ExprNode* target: cast<Assign>(stmt)->targets) {
+                collect_target_names(target, out);
+            }
+            break;
+        case NodeKind::AnnAssign:
+            collect_target_names(cast<AnnAssign>(stmt)->target, out);
+            break;
+        case NodeKind::AugAssign:
+            collect_target_names(cast<AugAssign>(stmt)->target, out);
+            break;
+        case NodeKind::TypeAlias:
+            out.push_back(cast<TypeAlias>(stmt)->name);
+            break;
+        case NodeKind::Import:
+            for (Alias const& alias: cast<Import>(stmt)->names) {
+                if (alias.asname.has_value()) {
+                    out.push_back(alias.asname.value());
+                } else {
+                    String      name(str(alias.name));
+                    std::size_t dot = name.find('.');
+                    out.push_back(StringRef(dot == String::npos ? name : name.substr(0, dot)));
+                }
+            }
+            break;
+        case NodeKind::ImportFrom:
+            for (Alias const& alias: cast<ImportFrom>(stmt)->names) {
+                out.push_back(alias.asname.has_value() ? alias.asname.value() : alias.name);
+            }
+            break;
+        case NodeKind::For: {
+            For* loop = cast<For>(stmt);
+            collect_target_names(loop->target, out);
+            // the target of the loop: a binding that does not fix the type of the names
+            collect_target_names(loop->target, for_targets);
+            collect_bound_targets(loop->body, out, globals, for_targets, unbound);
+            collect_bound_targets(loop->orelse, out, globals, for_targets, unbound);
+            break;
+        }
+        case NodeKind::While:
+            collect_bound_targets(cast<While>(stmt)->body, out, globals, for_targets, unbound);
+            collect_bound_targets(cast<While>(stmt)->orelse, out, globals, for_targets, unbound);
+            break;
+        case NodeKind::If: {
+            If* cond = cast<If>(stmt);
+            collect_bound_targets(cond->body, out, globals, for_targets, unbound);
+            for (Array<StmtNode*> const& branch: cond->bodies) {
+                collect_bound_targets(branch, out, globals, for_targets, unbound);
+            }
+            collect_bound_targets(cond->orelse, out, globals, for_targets, unbound);
+            break;
+        }
+        case NodeKind::With: {
+            With* with = cast<With>(stmt);
+            for (WithItem const& item: with->items) {
+                if (item.optional_vars.has_value()) {
+                    collect_target_names(item.optional_vars.value(), out);
+                }
+            }
+            collect_bound_targets(with->body, out, globals, for_targets, unbound);
+            break;
+        }
+        case NodeKind::Try: {
+            Try* block = cast<Try>(stmt);
+            collect_bound_targets(block->body, out, globals, for_targets, unbound);
+            for (ExceptHandler const& handler: block->handlers) {
+                collect_bound_targets(handler.body, out, globals, for_targets, unbound);
+            }
+            collect_bound_targets(block->orelse, out, globals, for_targets, unbound);
+            collect_bound_targets(block->finalbody, out, globals, for_targets, unbound);
+            break;
+        }
+        case NodeKind::Match:
+            for (MatchCase const& branch: cast<Match>(stmt)->cases) {
+                collect_bound_targets(branch.body, out, globals, for_targets, unbound);
+            }
+            break;
+        default: break;
+        }
     }
 }
 
@@ -3865,6 +4292,65 @@ static void collect_bound_names(Array<StmtNode*> const& body, Array<StringRef>& 
         case NodeKind::Match:
             for (MatchCase const& branch: cast<Match>(stmt)->cases) {
                 collect_bound_names(branch.body, out, scope, globals);
+            }
+            break;
+        default: break;
+        }
+    }
+}
+
+// The `global` statements a module holds: the ones of the bodies of its functions and classes and
+// of the blocks of its body (an `if`, a `while`, a `try`, ...). They are the module variables the
+// functions of the module bind without any statement at module level binding them: python makes
+// them names of the module, the bodies of the functions see them (see SemanticAnalyser::module)
+static void collect_global_declarations(Array<StmtNode*> const& body, Array<StmtNode*>& out) {
+    for (StmtNode* stmt: body) {
+        if (stmt == nullptr) {
+            continue;
+        }
+        switch (stmt->kind) {
+        case NodeKind::Global:
+            out.push_back(stmt);
+            break;
+        case NodeKind::FunctionDef:
+            collect_global_declarations(cast<FunctionDef>(stmt)->body, out);
+            break;
+        case NodeKind::ClassDef:
+            collect_global_declarations(cast<ClassDef>(stmt)->body, out);
+            break;
+        case NodeKind::If: {
+            If* cond = cast<If>(stmt);
+            collect_global_declarations(cond->body, out);
+            for (Array<StmtNode*> const& branch: cond->bodies) {
+                collect_global_declarations(branch, out);
+            }
+            collect_global_declarations(cond->orelse, out);
+            break;
+        }
+        case NodeKind::While:
+            collect_global_declarations(cast<While>(stmt)->body, out);
+            collect_global_declarations(cast<While>(stmt)->orelse, out);
+            break;
+        case NodeKind::For:
+            collect_global_declarations(cast<For>(stmt)->body, out);
+            collect_global_declarations(cast<For>(stmt)->orelse, out);
+            break;
+        case NodeKind::With:
+            collect_global_declarations(cast<With>(stmt)->body, out);
+            break;
+        case NodeKind::Try: {
+            Try* block = cast<Try>(stmt);
+            collect_global_declarations(block->body, out);
+            for (ExceptHandler const& handler: block->handlers) {
+                collect_global_declarations(handler.body, out);
+            }
+            collect_global_declarations(block->orelse, out);
+            collect_global_declarations(block->finalbody, out);
+            break;
+        }
+        case NodeKind::Match:
+            for (MatchCase const& branch: cast<Match>(stmt)->cases) {
+                collect_global_declarations(branch.body, out);
             }
             break;
         default: break;
@@ -4860,9 +5346,9 @@ TypeExpr* SemanticAnalyser::functiondef(FunctionDef* n, int depth) {
         auto open_guard = open_bindings_scope();
         (void)open_guard;
 
-        // def f[T](x: T): the type parameters are names of the function scope
-        // TODO: they are bound as types without being a TypeVar (no generic arrow types)
-        bind_type_params(n->type_params, depth);
+        // def f[T](x: T): the type parameters are names of the function scope, and each of them
+        // is a type variable (the annotations of the parameters are resolved below)
+        bind_type_params(n->type_params, n->param_types, n, depth);
 
         // lowered code: an annotation scope of a class body sees the names of the class body
         if (n->annotation_scope && class_names != nullptr) {
@@ -4993,12 +5479,17 @@ void SemanticAnalyser::record_attributes(ClassDef*               n,
             auto* fun = cast<FunctionDef>(stmt);
             n->insert_method(fun->name, fun, fun->type);
 
+            // a `def` or a `class` of a block of the class body is a member of the class (the
+            // conditional method definition), not a name of the body: it is pushed to `methods`
+            // and executed by the methods loop (its arrow is computed there, `self` bound for it).
+            // The `def` is not an attribute of the body, so the names of the body are not shadowed
+            // by it and the instance call binds `self` for it
+            methods.push_back(stmt);
+
             if (str(fun->name) == "__init__") {
                 kwinfo(semalog, "Found ctor");
                 ctor[0] = fun;
             }
-
-            methods.push_back(stmt);
 
             // the default values are evaluated by the class body (`def f(self, a=X)` with X a
             // name of the body), the method is analysed after it
@@ -5038,20 +5529,129 @@ void SemanticAnalyser::record_attributes(ClassDef*               n,
             ClassDef* inner = cast<ClassDef>(stmt);
             exec(stmt, depth);
             n->insert_attribute(inner->name, stmt, Type_t());
+            // a nested `class` of a block of the body is a member of the class (the conditional
+            // class definition), not a name of the body: it is also a method of the class (its
+            // stmt is the ClassDef, so the instance call does not bind `self` for it)
+            methods.push_back(stmt);
             continue;
         }
 
         // the other statements run in the class body (docstrings, loops, conditions, imports,
-        // type aliases, ...): the names they bind are attributes of the class (unknown types)
+        // type aliases, ...): the names they bind are attributes of the class. The type of an
+        // attribute is the type the binding of the name carries (what `__enter__` returns, the
+        // type of an imported name, the capture of a `match`); a binding that carries no type
+        // sema knows (the target of a `for`, a module sema does not read) leaves the attribute
+        // unknown
         default: {
             exec(stmt, depth);
+            // the names the statement binds, the ones it unbinds (`del x`, at any depth of the
+            // blocks of the statement: python has no block scope) and the `global` names
             Array<StringRef> names;
             Array<StringRef> globals;
-            collect_bound_names(Array<StmtNode*>{stmt}, names, true, globals);
-            for (StringRef bound: names) {
-                if (!contains(globals, bound) && n->get_attribute(bound) == -1) {
-                    n->insert_attribute(bound, stmt, nullptr);
+            Array<StringRef> for_targets;
+            Array<StringRef> unbound;
+            collect_bound_targets(Array<StmtNode*>{stmt}, names, globals, for_targets, unbound);
+
+            // `del x`: the attribute of the name is gone from the class, the next binding of it
+            // is its first one sema knows (the class keeps `x`, python has no block scope)
+            for (StringRef gone: unbound) {
+                if (contains(globals, gone)) {
+                    continue;
                 }
+                if (int id = n->get_attribute(gone); id >= 0 && !n->attributes[id].inherited) {
+                    n->attributes[id].type      = nullptr;
+                    n->attributes[id].annotated = false;
+                }
+            }
+            // the names bound by the target of a `for` of the statement: their binding does not
+            // fix the type of the name (see below)
+            Set<StringRef> open_names;
+            for (StringRef open: for_targets) {
+                open_names.insert(open);
+            }
+            // the type sema knows for the names the statement binds: the binding entry of the
+            // name holds the type the statement gave it (what `__enter__` returns, the type of
+            // an imported name, the element type of an unpacking, the capture of a `match`)
+            Dict<StringRef, TypeExpr*> types;
+            for (StringRef bound: names) {
+                if (BindingEntry const* entry = bindings.find(bound); entry != nullptr &&
+                    !entry->type_param) {
+                    types[bound] = entry->type;
+                }
+            }
+            // the target of the binding of each name of the statement, looked up by name (the
+            // related location of the report of the rule; nullptr for a name an import binds)
+            Array<ExprNode*> candidates;
+            collect_binding_target_nodes(stmt, candidates);
+            Dict<StringRef, ExprNode*> by_name;
+            for (ExprNode* candidate: candidates) {
+                if (Name* name = cast<Name>(candidate); name != nullptr) {
+                    by_name[name->id] = name;
+                }
+            }
+
+            for (StringRef bound: names) {
+                // `global x`: the name is the module variable, not an attribute of the class
+                if (contains(globals, bound)) {
+                    continue;
+                }
+
+                // the target of the binding of the name in the statement (nullptr: the name is
+                // bound by an import, whose value is a node of the module read)
+                ExprNode* target = nullptr;
+                if (auto found = by_name.find(bound); found != by_name.end()) {
+                    target = found->second;
+                }
+                // the body of a class with a metaclass: the values the body binds are the
+                // members the metaclass makes, their type is unknown
+                TypeExpr* type = nullptr;
+                if (auto found = types.find(bound); found != types.end()) {
+                    type = found->second;
+                }
+                if (has_metaclass(n)) {
+                    type = nullptr;
+                }
+                // the target of a `for` is a binding of the name that does not fix its type (the
+                // loop binds it again at every step, see add_name): like the parameter of a
+                // function without annotation, the attribute of the name stays unknown until a
+                // binding of it carries a type sema knows
+                if (open_names.count(bound) != 0) {
+                    type = nullptr;
+                }
+                // a function value (a lambda or a free function) bound in a block of the class
+                // body is not a method: the instance call does not bind `self` for a
+                // function-typed attribute whose stmt is not a FunctionDef (sema_call.cpp).
+                // Leaving the attribute unknown avoids the false "missing 1 required positional
+                // argument: 'self'" error that a typed Arrow attribute would cause.
+                if (type != nullptr && type->kind == NodeKind::Arrow) {
+                    type = nullptr;
+                }
+
+                // one name, one type: the attribute keeps the type of its first binding in the
+                // class body, a later binding of another type is an error (see above)
+                if (type != nullptr) {
+                    check_one_attribute_type(n, bound, target, type, false, target);
+                }
+
+                if (n->get_attribute(bound) == -1) {
+                    n->insert_attribute(bound, stmt, type);
+                    // the target of the statement that gave the attribute its type: the related
+                    // location of the report of the rule when the attribute is bound again
+                    if (type != nullptr) {
+                        mark_first_declaration(
+                            bound, target != nullptr ? static_cast<Node*>(target) : static_cast<Node*>(stmt));
+                    }
+                } else {
+                    // the attribute is already there: it keeps its type, the type of the binding
+                    // of this statement is what the rest of the body sees
+                    int id = n->get_attribute(bound);
+                    if (type != nullptr && n->attributes[id].type != nullptr) {
+                        type = n->attributes[id].type;
+                    }
+                }
+
+                // the next statements of the class body see it (not the methods)
+                bindings.add(bound, target, type);
             }
             continue;
         }
@@ -5059,17 +5659,43 @@ void SemanticAnalyser::record_attributes(ClassDef*               n,
 
         auto* name = cast<Name>(target);
 
-        // Not a variable (a, b = ...; x.y = ...): it still runs, the names are attributes
+        // Not a variable (a, b = ...; x.y = ...): it still runs, the names are attributes. The
+        // type of an attribute is the type the unpacking gives it (a, b = 1, "s": a is an i32)
         if (name == nullptr) {
+            TypeExpr* value_t = nullptr;
             if (value != nullptr) {
-                bind_target(target, value, exec(value, depth), depth);
+                value_t = exec(value, depth);
+                bind_target(target, value, value_t, depth);
             }
             Array<StringRef> names;
             collect_target_names(target, names);
             for (StringRef bound: names) {
-                if (n->get_attribute(bound) == -1) {
-                    n->insert_attribute(bound, stmt, nullptr);
+                TypeExpr* bound_t = nullptr;
+                // the binding entry of the name: the type bind_target deduced for it (the
+                // element type of the unpacking, a, b = 1, "s": a is an i32). The body of a
+                // class with a metaclass binds the values the metaclass makes: unknown
+                if (BindingEntry const* entry = bindings.find(bound); entry != nullptr &&
+                    !entry->type_param && !has_metaclass(n)) {
+                    bound_t = entry->type;
                 }
+                // a function value (a lambda or a free function) bound by unpacking is not a
+                // method: the instance call does not bind `self` for a function-typed attribute
+                // whose stmt is not a FunctionDef (sema_call.cpp). Leaving the attribute unknown
+                // avoids the false "missing 1 required positional argument: 'self'" error.
+                if (bound_t != nullptr && bound_t->kind == NodeKind::Arrow) {
+                    bound_t = nullptr;
+                }
+                if (bound_t != nullptr) {
+                    check_one_attribute_type(n, bound, target, bound_t, false, nullptr);
+                }
+                if (n->get_attribute(bound) == -1) {
+                    n->insert_attribute(bound, stmt, bound_t);
+                    if (bound_t != nullptr) {
+                        mark_first_declaration(bound, stmt);
+                    }
+                }
+                // the next statements of the class body see it
+                bindings.add(bound, nullptr, bound_t);
             }
             continue;
         }
@@ -5248,9 +5874,9 @@ TypeExpr* SemanticAnalyser::classdef(ClassDef* n, int depth) {
     Name* class_t = make_ref(n, str(n->name), Type_t());
 
     // class C[T]: the type parameters are visible from the bases and the body, not after the
-    // class (TODO: they are bound as types without being a TypeVar)
+    // class; each of them is a type variable
     check_unique_type_params(n->type_params, n);
-    int first_param = bind_type_params(n->type_params, depth);
+    int first_param = bind_type_params(n->type_params, n->param_types, n, depth);
     struct HideParams {
         Bindings& bindings;
         int       first;
@@ -5344,9 +5970,18 @@ TypeExpr* SemanticAnalyser::classdef(ClassDef* n, int depth) {
     bool has_init = false;
     bool has_new  = false;
 
-    // Process the remaining methods;
+    // Process the remaining methods; a `def` or a `class` of a block of the class body is a
+    // member of the class (the conditional method definition), it is executed here too
     ClassDef* outer_class = decorator_class;
     for (auto& stmt: methods) {
+
+        // a nested `class` of a block of the body: a member of the class, not a method (its
+        // arrow is not a function type, `self` is not bound for it)
+        if (stmt->kind == NodeKind::ClassDef) {
+            ClassDef* inner = cast<ClassDef>(stmt);
+            n->insert_method(inner->name, inner, nullptr);
+            continue;
+        }
 
         // fun_t is the arrow that is saved in the context populate self type
         auto* fun       = cast<FunctionDef>(stmt);
@@ -5426,16 +6061,21 @@ TypeExpr* SemanticAnalyser::deletestmt(Delete* n, int depth) {
     }
     return nullptr;
 }
-static bool is_operand(ExprNode* e);
+// the operand rules of python's parser for an invalid target (defined below, next to
+// invalid_target): the target side and the value side of the `=`
+static bool is_target_operand(ExprNode* e);
+static bool is_value_operand(ExprNode* e);
 
 TypeExpr* SemanticAnalyser::assign(Assign* n, int depth) {
-    // `f() = x`: python suggests `==` when an operand follows the `=`
-    ExprNode* first = n->value;
-    if (TupleExpr* tuple = cast<TupleExpr>(first)) {
-        first = tuple->elts.empty() ? nullptr : tuple->elts[0];
+    // `f() = x`: python suggests `==` when an operand follows the `=` (`f() = 1 if c else 2`,
+    // `f() = (lambda: 1)`). The value is tested as a whole: a parenthesized value is the same
+    // expression (`(1 if c else 2)`), so it stays an operand. The value of a tuple is tested by
+    // its first element (`f() = a if b else c, d` gets the suggestion, `f() = not a, b` does not)
+    bool operand_value = n->value != nullptr && is_value_operand(n->value);
+    if (TupleExpr* tuple = cast<TupleExpr>(n->value)) {
+        operand_value = !tuple->elts.empty() && is_value_operand(tuple->elts[0]);
     }
     // only a single target: `x = f() = 1` is "cannot assign to function call"
-    bool operand_value = first != nullptr && is_operand(first);
     bool single        = n->targets.size() == 1;
     for (int i = 0; i < int(n->targets.size()); i++) {
         check_target(n->targets[i], TargetUse::Assign, operand_value && single);
@@ -5802,7 +6442,8 @@ TypeExpr* SemanticAnalyser::with(With* n, int depth) {
             ClassDef*    owner = nullptr;
             std::tie(owner, enter) = find_method(type, enter_name, depth);
             std::tie(owner, exit)  = find_method(type, exit_name, depth);
-            bool stored = attribute_may_exist(StringRef(enter_name)) || attribute_may_exist(StringRef(exit_name));
+            bool stored = attribute_may_exist(ctx_cls, StringRef(enter_name)) ||
+                          attribute_may_exist(ctx_cls, StringRef(exit_name));
 
             if ((enter == nullptr || exit == nullptr) && !stored) {
                 SEMA_ERROR(n,
@@ -6006,27 +6647,62 @@ static const char* expr_name(ExprNode* e) {
 }
 
 // python's parser names the invalid target with "here. Maybe you meant '==' instead of '='?"
-// when the target is an operand (a bitwise_or) followed by `=` and another operand
-static bool is_operand(ExprNode* e) {
+// when the target is an operand (a `bitwise_or`) followed by `=` and another operand. The two
+// sides of the `=` follow two different rules, because the target is parsed as a `star_target`
+// and the value as a `bitwise_or`:
+//   - as a target the expression is an operand only when it is an atom: a parenthesized one
+//     (`(a < b) = 1`), a name, a call, a display, a literal; an unparenthesized Compare /
+//     BoolOp / IfExp / Lambda / NamedExpr / Yield / YieldFrom / Starred is not one
+//     (`a if b else c = 1` has no suggestion)
+//   - as a value the expression only has to *start* with one: `f() = a and b`, `f() = a < b`,
+//     `f() = 1 if c else 2` get the suggestion, `f() = not a`, `f() = *a`, `f() = yield`,
+//     `f() = lambda: 1` and `f() = x := 1` do not
+// `cast` is a checked cast (nodes.h): it returns nullptr when the node is not a `T`, so every
+// case tests its own `kind` before casting.
+
+// is the expression an operand as a target (`star_target`)?
+static bool is_target_operand(ExprNode* e) {
     switch (e->kind) {
-    case NodeKind::ListExpr:
-    case NodeKind::TupleExpr:
-    case NodeKind::GeneratorExp:
     case NodeKind::Compare:
     case NodeKind::BoolOp:
     case NodeKind::IfExp:
+    case NodeKind::Starred:
+    case NodeKind::Yield:
+    case NodeKind::YieldFrom:
     case NodeKind::Lambda:
     case NodeKind::NamedExpr:
-    case NodeKind::Starred: return false;
-    // `(yield)` is an atom (the AST knows only the parentheses of a yield)
-    case NodeKind::Yield: return cast<Yield>(e)->parenthesized;
-    case NodeKind::YieldFrom: return cast<YieldFrom>(e)->parenthesized;
-    case NodeKind::UnaryOp: return cast<UnaryOp>(e)->op != UnaryOperator::Not;
-    case NodeKind::Constant: {
+    case NodeKind::GeneratorExp: return e->parenthesized;
+    case NodeKind::UnaryOp: return e->parenthesized || cast<UnaryOp>(e)->op != UnaryOperator::Not;
+    case NodeKind::Constant: {  // `None`, `True` and `False`: `(None) = 1` gets the suggestion,
+                                // `None = 1` does not (the parser marks the group, not the
+                                // keyword)
         Constant* cst = cast<Constant>(e);
-        return !cst->value.is_type<_None>() && !cst->value.is_type<bool>();
+        return cst->value.is_type<_None>() || cst->value.is_type<bool>() ? e->parenthesized : true;
     }
-    default: return true;
+    default: return true;  // the atoms: a name, an attribute, a subscript, a call, an await,
+                           // a display, a literal, an f-string, `...`
+    }
+}
+
+// is the expression an operand as a value (`bitwise_or`)?
+static bool is_value_operand(ExprNode* e) {
+    if (e->parenthesized) {
+        return true;  // `(a if b else c)`, `(lambda: 1)`, `(yield)`, `(x := 1)`, `(not x)`
+    }
+    switch (e->kind) {
+    case NodeKind::Lambda:
+    case NodeKind::Starred:
+    case NodeKind::Yield:
+    case NodeKind::YieldFrom:
+    case NodeKind::NamedExpr: return false;
+    case NodeKind::UnaryOp: return cast<UnaryOp>(e)->op != UnaryOperator::Not;
+    case NodeKind::Compare: return is_value_operand(cast<Compare>(e)->left);
+    case NodeKind::BoolOp: {
+        Array<ExprNode*> const& values = cast<BoolOp>(e)->values;
+        return values.empty() || is_value_operand(values[0]);
+    }
+    case NodeKind::IfExp: return is_value_operand(cast<IfExp>(e)->body);
+    default: return true;  // the atoms, and `None` / `True` / `False` are atoms here too
     }
 }
 
@@ -6113,23 +6789,21 @@ bool SemanticAnalyser::check_target(ExprNode* target, TargetUse use, bool last) 
     }
 
     if (ExprNode* invalid = invalid_target(target, false)) {
-        // `f() = 1`, `a, f() = x`: python's parser suggests `==`
+        // python's parser suggests `==` for an `operand` followed by `=` and another operand
+        // (`f() = 1`, `f() = 1 if c else 2`, `(a if b else c) = 1`). The AST does not keep the
+        // parentheses of a target list, so the suggestion needs the invalid target to be the
+        // whole target or the last element of a tuple target: `f(), g() = x` gets one (python
+        // does), `(f(), g()) = x` and `(a, f()) = x` get none (python does too)
         bool operand_last = invalid == target;
         if (TupleExpr* tuple = cast<TupleExpr>(target)) {
             operand_last = !tuple->elts.empty() && tuple->elts[tuple->elts.size() - 1] == invalid;
         }
-        // `x = yield = 1` (python's parser has a rule for it), `x = (yield) = 1` is the
-        // usual "cannot assign to yield expression"
-        bool parenthesized = false;
-        if (Yield* yield = cast<Yield>(invalid)) {
-            parenthesized = yield->parenthesized;
-        } else if (YieldFrom* yield = cast<YieldFrom>(invalid)) {
-            parenthesized = yield->parenthesized;
-        }
+        // `x = yield = 1` (python's parser has a rule for it), `x = (yield) = 1` and
+        // `f() = *a = 1` are the usual "cannot assign to ..."
         if ((invalid->kind == NodeKind::Yield || invalid->kind == NodeKind::YieldFrom) &&
-            !parenthesized) {
+            !invalid->parenthesized) {
             SEMA_ERROR(invalid, SemaSyntaxError, "assignment to yield expression not possible");
-        } else if (use == TargetUse::Assign && last && operand_last && is_operand(invalid)) {
+        } else if (use == TargetUse::Assign && last && operand_last && is_target_operand(invalid)) {
             SEMA_ERROR(invalid,
                        SemaSyntaxError,
                        fmt::format("cannot assign to {} here. Maybe you meant '==' instead of '='?",
@@ -6265,7 +6939,7 @@ TypeExpr* SemanticAnalyser::typealias(TypeAlias* n, int depth) {
     bindings.add(n->name, nullptr, nullptr);
     {
         Scope scope(bindings);
-        bind_type_params(n->type_params, depth);
+        bind_type_params(n->type_params, n->param_types, n, depth);
         lazy_values += 1;
         exec(n->value, depth);
         lazy_values -= 1;
@@ -6273,10 +6947,25 @@ TypeExpr* SemanticAnalyser::typealias(TypeAlias* n, int depth) {
     return nullptr;
 }
 
-int SemanticAnalyser::bind_type_params(Array<TypeParam> const& params, int depth) {
+int SemanticAnalyser::bind_type_params(Array<TypeParam> const& params,
+                                       Array<TypeVarType*>& cache,
+                                       StmtNode*            def,
+                                       int                  depth) {
     int first = int(bindings.bindings.size());
-    for (TypeParam const& param: params) {
-        int param_id = bindings.add(param.name, nullptr, Type_t());
+    cache.resize(params.size(), nullptr);
+    for (std::size_t i = 0; i < params.size(); i++) {
+        TypeParam const& param = params[i];
+        // one type variable per parameter, made once and kept on the definition (`T` of
+        // `def f[T]` is this node, wherever the annotation names it). The parameter is bound to
+        // it: an annotation that names `T` resolves to the variable (resolve_type), and `T` used
+        // as a value (`def inner(): return T`) is still a name, not a NameError.
+        // `*Ts` and `**P` are not modelled: their name is bound to an unknown type
+        if (param.kind == TypeParam::TypeVar && cache[i] == nullptr) {
+            cache[i]       = def->new_object<TypeVarType>();
+            cache[i]->name = param.name;
+            cache[i]->def  = def;
+        }
+        int param_id = bindings.add(param.name, nullptr, cache[i]);
         bindings.bindings[param_id].type_param = true;
     }
     // the bounds are evaluated lazily, they see the type parameters
@@ -6498,14 +7187,269 @@ TypeExpr* SemanticAnalyser::continuestmt(Continue* n, int depth) {
     }
     return nullptr;
 }
+// The narrowing of the subject of a match by its patterns
+// -------------------------------------------------------
+//
+// python narrows the type of the subject inside the body of a case: `case int(x):` runs on a
+// value that is an int, `case Point(a, b):` on an instance of Point, `case [a, b]:` on a
+// sequence. sema analyses the pattern of a case against the type of the subject and narrows the
+// subject to the type the pattern can match: the body of the case sees the narrowed type, the
+// sub-patterns of a pattern are typed by it.
+//
+// The narrowing of a union is the intersection of what the pattern can match: `case int(x):` on
+// a `i32 | str` narrows the subject to `i32`, `case str() as s:` to `str`. A pattern that can
+// match every member narrows nothing (`case _:`), and a pattern that can match none of them is
+// not an error: python raises nothing for a case that never runs (only a class pattern raises,
+// and matchclass reports it).
+
+// the members of a union (empty when the type is not one)
+Array<TypeExpr*> SemanticAnalyser::members_of(TypeExpr* type) const {
+    Array<TypeExpr*> members;
+    if (is_union(type)) {
+        union_members(type, members);
+    }
+    return members;
+}
+
+// the types a value pattern can match: the type of its value, `None` for `case None:`. The name
+// of a class of the program (`case Point:`) is a type, not a value: its own type is unknown
+static Array<TypeExpr*> value_pattern_types(SemanticAnalyser& sema, MatchValue* pattern, int depth) {
+    Array<TypeExpr*> types;
+    Name*            name  = cast<Name>(pattern->value);
+    if (name != nullptr && sema.find_class(name) != nullptr) {
+        return types;
+    }
+    TypeExpr* value_t = sema.exec(pattern->value, depth);
+    if (value_t == nullptr) {
+        return types;
+    }
+    // a singleton (`case None:`, `case True:`) matches the value itself
+    if (Constant* cst = cast<Constant>(pattern->value)) {
+        if (cst->value.is_type<_None>()) {
+            types.push_back(None_t());
+        }
+        return types;
+    }
+    // any other value: the pattern matches the values of its type
+    types.push_back(value_t);
+    return types;
+}
+
+// the class a class pattern matches the instances of (nullptr: not a class of the program).
+// The builtin types of builtins.pyi (`int`, `str`, ...) are not bound as names of a program:
+// `case int(x)` is a class pattern that narrows the subject to an int, see stub_class_of
+ClassDef* SemanticAnalyser::class_pattern_class(MatchClass* pattern) {
+    return find_class(pattern->cls);
+}
+
+// a class of builtins.pyi: a builtin type (int, str, list, ...) or a protocol. The programs do
+// not bind them as names, they are the types of the annotations and of the class patterns
+bool SemanticAnalyser::builtin_stub_class(ClassDef* cls) const {
+    return cls != nullptr && builtin_stub().regular_class(cls) == nullptr;
+}
+
+// the builtin type of the stub a class pattern names (`case int(x)`, `case str(x)`): the
+// programs do not bind those names, the pattern is a class pattern all the same. The name is
+// resolved like an annotation: `float` is bound as an alias of f64 (bindings.cpp), so
+// `case float(x)` captures an f64 and not a type named `float`
+TypeExpr* SemanticAnalyser::stub_class_of(MatchClass* pattern) {
+    Name* name = cast<Name>(pattern->cls);
+    if (name == nullptr) {
+        return nullptr;
+    }
+    // the name is bound to a class of the program: it is that class, not a builtin type
+    if (BindingEntry const* entry = bindings.find(name->id); entry != nullptr &&
+        cast<ClassDef>(entry->value) != nullptr) {
+        return nullptr;
+    }
+    if (StubClass const* cls = builtin_stub().find_class(str(name->id))) {
+        TypeExpr* type = make_ref(pattern, cls->name, Type_t());
+        // `float` is an alias of f64: the type is named after the native type, like an annotation
+        if (BindingEntry const* alias = bindings.find(name->id); alias != nullptr) {
+            if (BuiltinType* builtin = cast<BuiltinType>(alias->value); builtin != nullptr &&
+                builtin->name != name->id) {
+                return make_ref(pattern, str(builtin->name), Type_t());
+            }
+        }
+        return type;
+    }
+    return nullptr;
+}
+
+// the type the class pattern `case int(x)`, `case Point(x)` matches the instances of: the class
+// of the program, or the builtin type of the stub (`case int(x)` narrows the subject to an int)
+TypeExpr* SemanticAnalyser::class_pattern_type(MatchClass* pattern, int depth) {
+    // a class of the program
+    if (TypeExpr* cls_t = exec(pattern->cls, depth); cls_t == nullptr || equal(cls_t, Type_t())) {
+        if (ClassDef* cls = class_pattern_class(pattern)) {
+            return make_ref(pattern, str(cls->name), Type_t());
+        }
+    }
+    return stub_class_of(pattern);
+}
+
+// the type a class pattern narrows the subject to: the members of the subject it can match
+// (`case int(x)` on an `i32 | str` narrows the subject to `i32`, `case float(q)` on an `f64 | str`
+// to `f64`), the class of the pattern otherwise. nullptr: the pattern does not narrow the subject
+// (a subject sema could not type, a pattern that matches any value)
+TypeExpr* SemanticAnalyser::narrowed_pattern_type(MatchClass* pattern, int depth) {
+    if (TypeExpr* cls_t = class_pattern_type(pattern, depth)) {
+        TypeExpr* subject = match_subject();
+        if (subject != nullptr && !type_is_any(subject) && !members_of(subject).empty() &&
+            !narrowing(pattern)) {
+            // a class pattern nested in an `as` or in an `|` is analysed against the type the
+            // body of the case sees, which its own pattern narrows it to already: the members of
+            // that type are its own, narrowing them again would ask the same question again
+            narrowing_patterns.push_back(pattern);
+            Array<TypeExpr*> members = narrowed_members(pattern, subject, depth + 1);
+            narrowing_patterns.pop_back();
+            // one member is the type the pattern narrows the subject to (`case int(x)` on an
+            // `i32 | str` narrows it to `i32`). Several members are the union of them, but a
+            // union made of every member of the subject is the subject itself: the pattern does
+            // not narrow it then (`case int(x)` on an `object | str` matches every member) and
+            // the class of the pattern is the type it narrows the subject to
+            if (members.size() == 1) {
+                return members[0];
+            }
+            if (members.size() > 1 && members.size() < int(members_of(subject).size())) {
+                TypeExpr* union_t = make_union(members, pattern);
+                if (union_t != nullptr) {
+                    return union_t;
+                }
+            }
+        }
+        return cls_t;
+    }
+    return nullptr;
+}
+
+// the types a pattern narrows the subject to: the types of the values it matches (`case 1:`,
+// `case int:`, `case None:`), the class of a class pattern, the union of the ones of its
+// members. An empty list is a pattern that narrows nothing (`case _:`) or that sema cannot type
+Array<TypeExpr*> SemanticAnalyser::pattern_types(Pattern* pattern, int depth) {
+    Array<TypeExpr*> types;
+    if (pattern == nullptr) {
+        return types;
+    }
+    switch (pattern->kind) {
+    case NodeKind::MatchAs: {
+        // `case x:` binds the subject as it is, `case P(a) as p:` narrows it to P
+        MatchAs* as = cast<MatchAs>(pattern);
+        return as->pattern.has_value() ? pattern_types(as->pattern.value(), depth) : types;
+    }
+    case NodeKind::MatchOr: {
+        for (Pattern* member: cast<MatchOr>(pattern)->patterns) {
+            for (TypeExpr* type: pattern_types(member, depth)) {
+                bool seen = false;
+                for (TypeExpr* other: types) {
+                    seen = seen || equal(other, type);
+                }
+                if (!seen) {
+                    types.push_back(type);
+                }
+            }
+        }
+        return types;
+    }
+    case NodeKind::MatchValue:
+        return value_pattern_types(*this, cast<MatchValue>(pattern), depth);
+    case NodeKind::MatchSingleton: {
+        MatchSingleton* singleton = cast<MatchSingleton>(pattern);
+        if (singleton->value.is_type<_None>()) {
+            types.push_back(None_t());
+        } else {
+            // `case True:` / `case False:` match the booleans
+            types.push_back(bool_t());
+        }
+        return types;
+    }
+    case NodeKind::MatchClass: {
+        if (TypeExpr* cls_t = narrowed_pattern_type(cast<MatchClass>(pattern), depth)) {
+            types.push_back(cls_t);
+        }
+        return types;
+    }
+    default:
+        return types;
+    }
+}
+
+// the members of a subject a pattern can match: the members of a union subject (`case int(x):` on
+// an `i32 | str` narrows it to `i32`), the subject itself when it is not a union.
+//
+// All of them when the pattern does not narrow the subject (`case _:`, `case x:`, `case [a, b]:`)
+// or when a member is of unknown type (an `object` can be anything), none when the pattern can
+// match none of them: the case never runs then, and python raises nothing for it, so it is not an
+// error (only a class pattern raises, and matchclass reports it).
+Array<TypeExpr*> SemanticAnalyser::narrowed_members(Pattern* pattern, TypeExpr* subject, int depth) {
+    Array<TypeExpr*> members;
+    if (pattern == nullptr || subject == nullptr || type_is_any(subject)) {
+        return members;
+    }
+    Array<TypeExpr*> subject_members = members_of(subject);
+    if (subject_members.empty()) {
+        subject_members.push_back(subject);
+    }
+    for (TypeExpr* member: subject_members) {
+        // a member of unknown type: the pattern may match it, the subject is not narrowed
+        if (type_is_any(member)) {
+            return subject_members;
+        }
+        Array<TypeExpr*> types = pattern_types(pattern, depth);
+        if (types.empty()) {
+            members.push_back(member);
+            continue;
+        }
+        for (TypeExpr* type: types) {
+            if (compatible(member, type, depth + 1) || compatible(type, member, depth + 1)) {
+                members.push_back(member);
+                break;
+            }
+        }
+    }
+    return members;
+}
+
+// the type the pattern narrows the subject to: the members of the subject it can match, all of
+// them (the subject) when it narrows nothing, nullptr when it can match none of them
+TypeExpr* SemanticAnalyser::narrow_type(Pattern* pattern, TypeExpr* subject, int depth) {
+    if (pattern == nullptr || subject == nullptr || type_is_any(subject)) {
+        return nullptr;
+    }
+    Array<TypeExpr*> members = members_of(subject);
+    if (members.empty()) {
+        // a single type: the class of a class pattern, the subject otherwise
+        Array<TypeExpr*> types = pattern_types(pattern, depth);
+        return types.size() == 1 ? types[0] : nullptr;
+    }
+    Array<TypeExpr*> narrowed = narrowed_members(pattern, subject, depth + 1);
+    if (narrowed.size() == members.size()) {
+        return nullptr;  // the pattern narrows nothing
+    }
+    if (narrowed.empty()) {
+        // the case never runs: python raises nothing for it, it is not an error
+        return nullptr;
+    }
+    if (narrowed.size() == 1) {
+        return narrowed[0];
+    }
+    return make_union(narrowed, pattern);
+}
+
 TypeExpr* SemanticAnalyser::match(Match* n, int depth) {
     TypeExpr* subject_t = exec(n->subject, depth);
 
     Array<TypeExpr*> types;
     for (auto& b: n->cases) {
-        exec_pattern(b.pattern, subject_t, depth + 1);
+        // the pattern narrows the subject for the body of the case: `case int(x):` runs on an
+        // int, `case Point(a, b):` on an instance of Point
+        TypeExpr* narrowed = narrow_type(b.pattern, subject_t, depth + 1);
+        TypeExpr* case_t   = narrowed != nullptr ? narrowed : subject_t;
+        match_subjects.push_back(case_t);
+        exec_pattern(b.pattern, case_t, depth + 1);
         exec<TypeExpr*>(b.guard, depth + 1);
         types = exec<TypeExpr*>(b.body, depth + 1);
+        match_subjects.pop_back();
     }
 
     return oneof(types);
@@ -6521,10 +7465,14 @@ TypeExpr* SemanticAnalyser::matchvalue(MatchValue* n, int depth) {
 }
 TypeExpr* SemanticAnalyser::matchsingleton(MatchSingleton* n, int depth) { return nullptr; }
 
-// [a, *rest, b]: the sub-patterns match the elements of the subject
+// [a, *rest, b]: the sub-patterns match the elements of the subject. A sequence pattern matches
+// a sequence (a list, a tuple): on another subject - a str, an instance of a class - the
+// elements are not known, the sub-patterns are not typed (python raises nothing for it)
 TypeExpr* SemanticAnalyser::matchsequence(MatchSequence* n, int depth) {
     TypeExpr*  subject = match_subject();
     TupleType* tuple   = cast<TupleType>(subject);
+    bool       seq     = subject != nullptr &&
+                     (tuple != nullptr || subject->kind == NodeKind::ArrayType);
 
     bool has_star = false;
     for (auto* elt: n->patterns) {
@@ -6533,7 +7481,7 @@ TypeExpr* SemanticAnalyser::matchsequence(MatchSequence* n, int depth) {
 
     for (int i = 0; i < int(n->patterns.size()); i++) {
         Pattern*  elt   = n->patterns[i];
-        TypeExpr* elt_t = element_type(subject);
+        TypeExpr* elt_t = seq ? element_type(subject) : nullptr;
 
         // (a, b) matched against tuple[i32, str]: each element has its own type
         if (tuple != nullptr && !has_star && n->patterns.size() == tuple->types.size()) {
@@ -6544,19 +7492,39 @@ TypeExpr* SemanticAnalyser::matchsequence(MatchSequence* n, int depth) {
     return nullptr;
 }
 
-// {"k": v, **rest}: the sub-patterns match the values, rest is a dict like the subject
+// {"k": v, **rest}: the sub-patterns match the values of the keys, rest is a dict like the
+// subject. A mapping pattern matches a mapping (a dict): the keys are checked against the key
+// type of the subject, the values against its value type. On another subject - an instance of a
+// class - the keys and the values are not known, the sub-patterns are not typed and `rest` is a
+// dict of unknown values (python raises nothing for it)
 TypeExpr* SemanticAnalyser::matchmapping(MatchMapping* n, int depth) {
     TypeExpr* subject = match_subject();
     DictType* dict    = cast<DictType>(subject);
 
     for (auto* key: n->keys) {
-        exec(key, depth);
+        TypeExpr* key_t = exec(key, depth);
+        // a key whose type is not the key type of the subject: python does not raise, the case
+        // simply does not match (CPython prints 0 for `case {1: v}` on a `dict[str, int]`), so
+        // it is not an error. Its value is not known either: the sub-pattern is not typed
+        if (dict != nullptr && dict->key != nullptr && key_t != nullptr &&
+            !compatible(dict->key, key_t, depth + 1)) {
+            for (auto* pat: n->patterns) {
+                exec_pattern(pat, nullptr, depth);
+            }
+            return nullptr;
+        }
     }
     for (auto* pat: n->patterns) {
         exec_pattern(pat, dict != nullptr ? dict->value : nullptr, depth);
     }
     if (n->rest.has_value()) {
-        bindings.add(n->rest.value(), n, dict);
+        DictType* rest_t = nullptr;
+        if (dict != nullptr) {
+            rest_t        = n->new_object<DictType>();
+            rest_t->key   = dict->key;
+            rest_t->value = dict->value;
+        }
+        bindings.add(n->rest.value(), n, rest_t);
     }
     return nullptr;
 }
@@ -6594,15 +7562,24 @@ static bool match_args(ClassDef* cls, Array<StringRef>& names) {
 
 // Point(x, y=0): the class must be a class, the sub-patterns match its attributes
 TypeExpr* SemanticAnalyser::matchclass(MatchClass* n, int depth) {
+    // the class the pattern matches the instances of: a class of the program. A builtin type of
+    // the stub (`case int(x)`, `case str(x)`) is not one: it narrows the subject through
+    // class_pattern_type. The name of the class is analysed first: a name that is not a class is
+    // not looked up in the stub
     TypeExpr* cls_t = exec(n->cls, depth);
-    ClassDef* cls   = nullptr;
+    ClassDef* cls   = class_pattern_class(n);
 
-    if (cls_t != nullptr) {
-        if (!equal(cls_t, Type_t())) {
-            SEMA_ERROR(n, TypeError, "TypeError: called match pattern must be a class");
-        } else {
-            cls = find_class(n->cls);
-        }
+    // a builtin type of the stub (`case int(x)`, `case str(x)`): the programs do not bind it as
+    // a name, but the pattern is a class pattern: it narrows the subject to that type, and its
+    // single positional sub-pattern captures the value matched (a builtin type has no attributes
+    // to match: its sub-patterns are not checked against its attributes)
+    bool builtin_cls = cls == nullptr && equal(cls_t, Type_t()) && stub_class_of(n) != nullptr;
+    // the type a builtin class pattern narrows the subject to (`case int(x)`: the int of the
+    // subject, `case float(q)` on an `f64 | str`: the f64 member)
+    TypeExpr* builtin_t = builtin_cls ? narrowed_pattern_type(n, depth) : nullptr;
+
+    if (cls == nullptr && !builtin_cls && cls_t != nullptr) {
+        SEMA_ERROR(n, TypeError, "TypeError: called match pattern must be a class");
     }
 
     // type of the attribute `name` of the class
@@ -6618,10 +7595,23 @@ TypeExpr* SemanticAnalyser::matchclass(MatchClass* n, int depth) {
         return type != nullptr && type->kind != NodeKind::Arrow ? type : nullptr;
     };
 
+    // the number of positional sub-patterns a builtin type takes: one, it captures the value
+    // matched (`case int(x)`, `case str(x)`, `case list(x)`). A parameterised class (`case
+    // list[int]`) is a value pattern: its class is not a name, stub_class_of does not resolve it
+    bool takes_one = builtin_t != nullptr;
+
+    if (takes_one && int(n->patterns.size()) > 1) {
+        SEMA_ERROR(n,
+                   TypeError,
+                   fmt::format("TypeError: {}() accepts 1 positional sub-pattern ({} given)",
+                               str(n->cls),
+                               n->patterns.size()));
+    }
+
     Array<StringRef> names;
     // a class sema cannot see through (a decorator like @dataclass adds __match_args__, a
     // metaclass, unknown bases) or whose __match_args__ is stored later: not checked
-    bool known = cls != nullptr && !open_class(cls) && !attribute_may_exist(StringRef("__match_args__")) &&
+    bool known = cls != nullptr && !open_class(cls) && !attribute_may_exist(cls, StringRef("__match_args__")) &&
                  match_args(cls, names);
 
     if (known && n->patterns.size() > names.size()) {
@@ -6635,7 +7625,9 @@ TypeExpr* SemanticAnalyser::matchclass(MatchClass* n, int depth) {
     }
 
     for (int i = 0; i < int(n->patterns.size()); i++) {
-        TypeExpr* type = known && i < int(names.size()) ? attr_type(names[i]) : nullptr;
+        TypeExpr* type = known && i < int(names.size())
+                           ? attr_type(names[i])
+                           : (builtin_t != nullptr && i == 0 && takes_one ? builtin_t : nullptr);
         exec_pattern(n->patterns[i], type, depth);
     }
     for (int i = 0; i < int(n->kwd_patterns.size()); i++) {
@@ -6659,8 +7651,8 @@ TypeExpr* SemanticAnalyser::matchstar(MatchStar* n, int depth) {
     return nullptr;
 }
 
-// `case x`, `case Point() as p`: the name has the type of the subject,
-// narrowed to the class of a class pattern
+// `case x`, `case Point() as p`: the name has the type of the subject, narrowed to the class of
+// a class pattern (`case int() as x` on an `i32 | str` binds `x` as an `i32`)
 TypeExpr* SemanticAnalyser::matchas(MatchAs* n, int depth) {
     TypeExpr* type = match_subject();
 
@@ -6669,8 +7661,8 @@ TypeExpr* SemanticAnalyser::matchas(MatchAs* n, int depth) {
         exec_pattern(pattern, type, depth);
 
         if (MatchClass* cls = cast<MatchClass>(pattern)) {
-            if (find_class(cls->cls) != nullptr) {
-                type = make_ref(n, str(cast<Name>(cls->cls)->id), Type_t());
+            if (TypeExpr* cls_t = narrowed_pattern_type(cls, depth)) {
+                type = cls_t;
             }
         }
     }
@@ -6691,6 +7683,8 @@ TypeExpr* SemanticAnalyser::dicttype(DictType* n, int depth) { return Type_t(); 
 TypeExpr* SemanticAnalyser::arraytype(ArrayType* n, int depth) { return Type_t(); }
 TypeExpr* SemanticAnalyser::arrow(Arrow* n, int depth) { return Type_t(); }
 TypeExpr* SemanticAnalyser::builtintype(BuiltinType* n, int depth) { return Type_t(); }
+// a type variable is a type: the annotation `x: T` is the variable of the parameter itself
+TypeExpr* SemanticAnalyser::typevartype(TypeVarType* n, int depth) { return n; }
 TypeExpr* SemanticAnalyser::tupletype(TupleType* n, int depth) { return Type_t(); }
 TypeExpr* SemanticAnalyser::settype(SetType* n, int depth) { return Type_t(); }
 TypeExpr* SemanticAnalyser::classtype(ClassType* n, int depth) { return Type_t(); }
@@ -6803,6 +7797,25 @@ TypeExpr* SemanticAnalyser::module(Module* stmt, int depth) {
         ~RestoreModuleName() { self.module_package = package; }
     } restore_name{*this, old_package};
 
+    // The module variables the `global` statements of the module declare are bound before the
+    // module body is analysed, like the forward references: python makes them names of the module
+    // even when no statement at module level binds them, so the bodies of the functions (analysed
+    // at the end of the module, deferred_functiondefs) see the same binding. The type is not known
+    // yet: the first binding of the name (the first function that assigns it) gives it its type
+    // (SemanticAnalyser::add_name). A name the module binds with a `def` or a `class` keeps that
+    // binding (bindings.find skips the forward entries). The name is *not* added to module_names:
+    // that array is what a use of a name before its definition is accepted through, and a `global`
+    // declaration does not do that (python raises the NameError of a name never bound)
+    Array<StmtNode*> global_declarations;
+    collect_global_declarations(stmt->body, global_declarations);
+    for (StmtNode* decl: global_declarations) {
+        for (Identifier const& name: cast<Global>(decl)->names) {
+            if (bindings.find(name) == nullptr) {
+                bindings.add(name, decl, nullptr);
+            }
+        }
+    }
+
     // the module level definitions are bound right away (forward references)
     bind_forward_names(stmt->body);
     struct RestoreForward {
@@ -6811,7 +7824,10 @@ TypeExpr* SemanticAnalyser::module(Module* stmt, int depth) {
         ~RestoreForward() { self.forward_names = saved; }
     } restore_forward{*this, forward_names};
 
-    struct RestoreAttributes {
+    // the soundness rules of the module are collected before its body is analysed (a store or
+    // an `exec` later in the module is already known where it is used); they are restored when
+    // the module is left, so an imported module does not open the names of this one
+    struct RestoreSoundness {
         SemanticAnalyser& self;
         Array<StringRef>  stored;
         bool              dynamic;
@@ -6819,21 +7835,32 @@ TypeExpr* SemanticAnalyser::module(Module* stmt, int depth) {
         Array<StringRef>  namespaces;
         bool              imports;
         Array<StringRef>  lazy;
-        ~RestoreAttributes() {
-            self.lazy_functions     = lazy;
-            self.dynamic_imports    = imports;
-            self.stored_attributes  = stored;
-            self.dynamic_attributes = dynamic;
-            self.dynamic_names      = names;
-            self.namespace_dicts    = namespaces;
+        Dict<ClassDef*, Array<StringRef>> classes;
+        Dict<FunctionDef*, bool>          defaults;
+        bool                              any_defaults;
+        ~RestoreSoundness() {
+            self.lazy_functions           = lazy;
+            self.dynamic_imports          = imports;
+            self.stored_attributes        = stored;
+            self.dynamic_attributes       = dynamic;
+            self.dynamic_names            = names;
+            self.namespace_dicts          = namespaces;
+            self.stored_on_class          = classes;
+            self.reassigned_defaults      = defaults;
+            self.any_defaults_reassigned  = any_defaults;
         }
-    } restore_attributes{*this, stored_attributes, dynamic_attributes, dynamic_names, namespace_dicts, dynamic_imports, lazy_functions};
-    dynamic_imports = false;
+    } restore_soundness{*this, stored_attributes, dynamic_attributes, dynamic_names, namespace_dicts,
+                         dynamic_imports, lazy_functions, stored_on_class, reassigned_defaults,
+                         any_defaults_reassigned};
+    dynamic_imports  = false;
     lazy_functions.clear();
     stored_attributes.clear();
     namespace_dicts.clear();
     dynamic_attributes = false;
     dynamic_names      = false;
+    stored_on_class.clear();
+    reassigned_defaults.clear();
+    any_defaults_reassigned = false;
     collect_stored_attributes(stmt);
 
     // the names reported unresolved by the analysis of a nested module (an import) are not the
@@ -6885,6 +7912,12 @@ TypeExpr* SemanticAnalyser::module(Module* stmt, int depth) {
     stmt->__init__ = entry;
 
     module_start = old_module_start;
+
+    // the flags of the module about to be analysed: `RestoreAttributes` clears them when the
+    // module is done, and the bodies of its functions are deferred (their writes are collected
+    // when they are analysed), so a caller that wants to know whether the module wrote a name the
+    // analysis cannot see reads this copy, made when the module is done (src/tooling/module.cpp)
+    module_flags = {dynamic_names, dynamic_attributes, dynamic_imports};
 
     // every module level name is bound by its definition now: the forward references are gone
     unbind_forward_names();
@@ -7215,6 +8248,11 @@ void Audit::references(Node const* node) {
     case NodeKind::BuiltinType: {
         // a leaf: the builtin types are the static ones of src/sema/builtin.cpp, shared by
         // every analysis (they have no owner and no children)
+        break;
+    }
+    case NodeKind::TypeVarType: {
+        // a type variable is a leaf too: its definition is a node of the tree of the module
+        // (the audit walks the definitions of the module from their own case)
         break;
     }
     case NodeKind::Placeholder: {

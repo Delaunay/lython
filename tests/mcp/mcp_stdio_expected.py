@@ -41,13 +41,38 @@ SHOW_TOOL = (',{"name":"show","description":"the source of one symbol of the wor
              '"required":["symbol"]}}')
 
 # the tool table of `tools/list`: the name and the schema of the `diagnostics` tool
-TOOLS = (',{"name":"diagnostics",'
-         '"description":"the diagnostics of one file of the workspace, or of every file of it '
-         '(`all`)",'
-         '"inputSchema":{"type":"object","properties":{'
-         '"file":{"type":"string","description":"the file to analyse, relative to the workspace"},'
-         '"all":{"type":"boolean","description":"analyse every .py / .ly file of the workspace"}},'
-         '"required":[]}}]}')
+DIAGNOSTICS_TOOL = (',{"name":"diagnostics",'
+                    '"description":"the diagnostics of one file of the workspace, or of every file '
+                    'of it (`all`)",'
+                    '"inputSchema":{"type":"object","properties":{'
+                    '"file":{"type":"string","description":"the file to analyse, relative to '
+                    'the workspace"},'
+                    '"all":{"type":"boolean","description":"analyse every .py / .ly file of the '
+                    'workspace"}},'
+                    '"required":[]}}')
+
+# the tool table of `tools/list`: the name and the schema of the `type_of` tool. Every parameter is
+# optional: a call gives either a position (`file`, `line`, `col`) or a `symbol`
+TYPE_OF_TOOL = (',{"name":"type_of",'
+                '"description":"the type of one name: the name at a position of a file, or the '
+                'type of one of its symbols",'
+                '"inputSchema":{"type":"object","properties":{'
+                '"file":{"type":"string","description":"the file the name is read from, '
+                'relative to the workspace"},'
+                '"line":{"type":"integer","description":"the 1-based line of the name"},'
+                '"col":{"type":"integer","description":"the 0-based column of the name"},'
+                '"symbol":{"type":"string","description":"the qualified name of the symbol '
+                'whose type is asked for"}},'
+                '"required":[]}}')
+
+# the tool table of `tools/list`: the name and the schema of the `ast` tool
+AST_TOOL = (',{"name":"ast",'
+            '"description":"the AST of one file of the workspace as a JSON document: every node '
+            'with its stable id, its kind, its range, the type sema gave it and its fields",'
+            '"inputSchema":{"type":"object","properties":{'
+            '"file":{"type":"string","description":"the file whose AST is written, relative to '
+            'the workspace"}},'
+            '"required":["file"]}}]')
 
 # the records of the fixture, in the order the tool sorts them (by file, then by line)
 SYNTAX = ('{"code":"E-syntax","severity":"error","message":"SyntaxError: Expected: identifier '
@@ -60,7 +85,7 @@ ALL = ('{"diagnostics":[' + MISSING + ',' + SYNTAX + '],'
        '"files":4,"skipped":[],"summary":"2 error(s), 0 warning(s)"}')
 
 # the API of tests/mcp/proj/pkg/mod.py, as `outline` writes it: the classes (the nested one
-# qualified through its own), the function, the methods (with the signature built out of the
+# qualified through its own), the functions, the methods (with the signature built out of the
 # `Arguments`) and the variables, every one with its qualified name and its locations
 OUTLINE = ('{"classes":[{"name":"C","qualified_name":"pkg.mod.C","lineno":4,'
            '"end_lineno":12,"col_offset":0,"signature":"C()","type":"Type"},'
@@ -68,14 +93,16 @@ OUTLINE = ('{"classes":[{"name":"C","qualified_name":"pkg.mod.C","lineno":4,'
            '"end_lineno":12,"col_offset":4,"signature":"Inner()","type":"Type"}],'
            '"file":"pkg/mod.py","functions":[{"name":"top","qualified_name":"pkg.mod.top",'
            '"lineno":15,"end_lineno":16,"col_offset":0,"signature":"(z)",'
-           '"type":"(None) -> None"},{"name":"posonly","qualified_name":"pkg.mod.posonly",'
-           '"lineno":21,"end_lineno":22,"col_offset":0,"signature":"(a, /, b)",'
+           '"type":"(None) -> None"},{"name":"use","qualified_name":"pkg.mod.use",'
+           '"lineno":19,"end_lineno":27,"col_offset":0,"signature":"()",'
+           '"type":"() -> i32"},{"name":"posonly","qualified_name":"pkg.mod.posonly",'
+           '"lineno":32,"end_lineno":33,"col_offset":0,"signature":"(a, /, b)",'
            '"type":"(None, None) -> None"},{"name":"only","qualified_name":"pkg.mod.only",'
-           '"lineno":25,"end_lineno":26,"col_offset":0,"signature":"(a, /)",'
+           '"lineno":36,"end_lineno":37,"col_offset":0,"signature":"(a, /)",'
            '"type":"(None) -> None"},{"name":"kwonly","qualified_name":"pkg.mod.kwonly",'
-           '"lineno":29,"end_lineno":30,"col_offset":0,"signature":"(*, b)",'
+           '"lineno":40,"end_lineno":41,"col_offset":0,"signature":"(*, b)",'
            '"type":"(None) -> None"},{"name":"both","qualified_name":"pkg.mod.both",'
-           '"lineno":33,"end_lineno":34,"col_offset":0,"signature":"(a, /, *, b)",'
+           '"lineno":44,"end_lineno":45,"col_offset":0,"signature":"(a, /, *, b)",'
            '"type":"(None, None) -> None"}],'
            '"methods":[{"name":"m","qualified_name":"pkg.mod.C.m","lineno":7,'
            '"end_lineno":8,"col_offset":4,'
@@ -86,8 +113,8 @@ OUTLINE = ('{"classes":[{"name":"C","qualified_name":"pkg.mod.C","lineno":4,'
            '"type":"(Inner) -> None"}],'
            '"module":"pkg.mod","variables":[{"name":"x","qualified_name":"pkg.mod.C.x",'
            '"lineno":5,"end_lineno":5,"col_offset":4,"signature":"","type":"i32"},'
-           '{"name":"VALUE","qualified_name":"pkg.mod.VALUE","lineno":37,'
-           '"end_lineno":37,"col_offset":0,"signature":"","type":"i32"}]}')
+           '{"name":"VALUE","qualified_name":"pkg.mod.VALUE","lineno":48,'
+           '"end_lineno":48,"col_offset":0,"signature":"","type":"i32"}]}')
 
 # the source of one symbol, the lines `lineno..end_lineno` of its file sliced out of the buffer
 SHOW = ('{"end_lineno":8,"file":"pkg/mod.py","lineno":7,'
@@ -98,21 +125,75 @@ SHOW = ('{"end_lineno":8,"file":"pkg/mod.py","lineno":7,'
 ONE = ('{"diagnostics":[' + SYNTAX + '],'
        '"file":"syntax.py","parsed":false,"summary":"1 error(s), 0 warning(s)"}')
 
+# the type of one name, as `type_of` writes it: the name of the call at line 26 col 4 (`top(v)`, a
+# use of the function the module defines, so it has no qualified name), the type of one symbol of
+# the module, the name passed to that call (`v`, a local of the function: its type is the type of
+# the parameter it is passed to, and it has no qualified name either), and the isError result of a
+# position outside every name
+TYPE_OF_POSITION = ('{"type":"(None) -> None","qualified_name":"","file":"pkg/mod.py",'
+                    '"lineno":26,"col":4,"symbol":"top"}')
+TYPE_OF_SYMBOL = ('{"type":"i32","qualified_name":"pkg.mod.C.x","file":"pkg/mod.py",'
+                  '"lineno":5,"col":4,"symbol":"pkg.mod.C.x"}')
+TYPE_OF_ARGUMENT = ('{"type":"int","qualified_name":"","file":"pkg/mod.py",'
+                    '"lineno":26,"col":8,"symbol":"v"}')
+TYPE_OF_NO_NAME = ('{"message":"no name at that position"}')
+
+# the AST of tests/mcp/proj/clean.py, the document of src/ast_json.h: the comment of its first
+# line is a node of the tree (id 3), the assign of id 5 holds the name it binds (id 4, the type sema
+# gave it) and the constant it binds it to (id 6) -- the ids the parser gave, the ones `outline`
+# and `type_of` name. Six nodes in all, the ones the summary counts: the document holds the module,
+# the expression of the comment, the comment, the assign, the name and the constant, and nothing of
+# the nodes the analysis made (the type expressions, the temporaries)
+CLEAN_AST = ('{"file":"clean.py","parsed":true,"ast":'
+             '{"id":1,"kind":"Module","range":{"lineno":null,"col_offset":null,'
+             '"end_lineno":null,"end_col_offset":null},'
+             '"fields":{"body":['
+             '{"id":2,"kind":"Expr","range":{"lineno":1,"col_offset":0,'
+             '"end_lineno":1,"end_col_offset":64},'
+             '"fields":{"value":{"id":3,"kind":"Comment","range":{"lineno":1,'
+             '"col_offset":0,"end_lineno":1,"end_col_offset":64},'
+             '"fields":{"comment":" the fixture of the MCP tools: a file with no diagnostic '
+             'at all","element":-1,"own_line":false}},"comment":null}},'
+             '{"id":5,"kind":"Assign","range":{"lineno":2,"col_offset":0,'
+             '"end_lineno":2,"end_col_offset":9},'
+             '"fields":{"targets":[{"id":4,"kind":"Name","range":{"lineno":2,'
+             '"col_offset":0,"end_lineno":2,"end_col_offset":5},'
+             '"type":"i32","fields":{"id":"VALUE","ctx":"Store"}}],'
+             '"value":{"id":6,"kind":"Constant","range":{"lineno":2,'
+             '"col_offset":8,"end_lineno":2,"end_col_offset":9},'
+             '"fields":{"value":1,"kind":null,"source":"1"}},'
+             '"type_comment":null,"comment":null}}],'
+             '"docstring":null}}}')
+
 EXPECTED = [
     '{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2025-06-18","serverInfo":'
     '{"name":"lython","version":"<hash>"},"capabilities":{"tools":{}}}}',
-    '{"jsonrpc":"2.0","id":2,"result":' + OUTLINE_TOOL + SHOW_TOOL + TOOLS + '}',
+    '{"jsonrpc":"2.0","id":2,"result":' + OUTLINE_TOOL + SHOW_TOOL + DIAGNOSTICS_TOOL +
+    TYPE_OF_TOOL + AST_TOOL + '}}',
     '{"jsonrpc":"2.0","id":3,"result":{}}',
     '{"jsonrpc":"2.0","id":6,"result":{"content":[{"type":"text","text":"2 error(s), 0 '
     'warning(s)"}],"isError":false,"structuredContent":' + ALL + '}}',
     '{"jsonrpc":"2.0","id":8,"result":{"content":[{"type":"text","text":"1 error(s), 0 '
     'warning(s)"}],"isError":false,"structuredContent":' + ONE + '}}',
     '{"jsonrpc":"2.0","id":10,"result":{"content":[{"type":"text","text":"2 class(es), '
-    '5 function(s), 2 method(s), 2 variable(s)"}],"isError":false,'
+    '6 function(s), 2 method(s), 2 variable(s)"}],"isError":false,'
     '"structuredContent":' + OUTLINE + '}}',
     '{"jsonrpc":"2.0","id":11,"result":{"content":[{"type":"text","text":"    def m(self, '
     'a: int = 2, *args, b, **kw) -> str:\\n        return \\"m\\""}],"isError":false,'
     '"structuredContent":' + SHOW + '}}',
+    '{"jsonrpc":"2.0","id":12,"result":{"content":[{"type":"text","text":"(None) -> None"}],'
+    '"isError":false,"structuredContent":' + TYPE_OF_POSITION + '}}',
+    '{"jsonrpc":"2.0","id":13,"result":{"content":[{"type":"text","text":"i32"}],'
+    '"isError":false,"structuredContent":' + TYPE_OF_SYMBOL + '}}',
+    '{"jsonrpc":"2.0","id":15,"result":{"content":[{"type":"text","text":"int"}],'
+    '"isError":false,"structuredContent":' + TYPE_OF_ARGUMENT + '}}',
+    '{"jsonrpc":"2.0","id":14,"result":{"content":[{"type":"text","text":"no name at that '
+    'position"}],"isError":true}}',
+    '{"jsonrpc":"2.0","id":16,"result":{"content":[{"type":"text","text":"6 node(s)"}],'
+    '"isError":false,"structuredContent":' + CLEAN_AST + '}}',
+    '{"jsonrpc":"2.0","id":17,"result":{"content":[{"type":"text","text":"the file has '
+    'syntax errors, its AST is not written: SyntaxError: Expected: identifier token but got '
+    '\':\'"}],"isError":true}}',
     '{"jsonrpc":"2.0","id":7,"result":{"content":[{"type":"text","text":"path is outside the '
     'workspace: /etc/passwd"}],"isError":true}}',
     '{"jsonrpc":"2.0","id":9,"error":{"code":-32602,"message":"parameter \'name\' must be a '

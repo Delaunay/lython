@@ -104,6 +104,7 @@ void LinterAnalyser::dicttype(DictType* n, int depth) {}
 void LinterAnalyser::arraytype(ArrayType* n, int depth) {}
 void LinterAnalyser::arrow(Arrow* n, int depth) {}
 void LinterAnalyser::builtintype(BuiltinType* n, int depth) {}
+void LinterAnalyser::typevartype(TypeVarType* n, int depth) {}
 void LinterAnalyser::tupletype(TupleType* n, int depth) {}
 void LinterAnalyser::settype(SetType* n, int depth) {}
 void LinterAnalyser::classtype(ClassType* n, int depth) {}

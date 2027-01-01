@@ -280,7 +280,8 @@ struct ScopeAnalysis {
     // the variables of an inlined comprehension: its parameter and the names it assigns
     // (not the walrus targets, which belong to the enclosing scope), mapped to their
     // temporary in the enclosing scope
-    static std::map<std::string, std::string> comprehension_renames(FunctionDef* def, std::string const& prefix) {
+    static std::map<std::string, std::string> comprehension_renames(FunctionDef* def,
+                                                                   std::string const& prefix) {
         ScopeAnalysis sub(prefix);
         sub.body(def->body);
         std::set<std::string> names = sub.assigned;
@@ -837,7 +838,8 @@ struct ScopeAnalysis {
     }
 
     // names a function needs from its enclosing scopes
-    std::set<std::string> free_of_function(FunctionDef* def, std::set<std::string>* unbinds = nullptr) const {
+    std::set<std::string> free_of_function(FunctionDef* def,
+                                          std::set<std::string>* unbinds = nullptr) const {
         ScopeAnalysis scope(temp_prefix);
         scope.body(def->body);
 
@@ -1020,6 +1022,13 @@ void Compiler::fail(std::string const& message) {
 Proto* Compiler::compile_module(lython::Module* mod) {
     PrivateScope private_scope("");
     NoGC guard(vm);
+    // the AST of the program is walked with the depth the VM allows (utilities/recursion.h,
+    // ast_depth_allowed): a sandbox that limits the depth of its program limits the nesting of
+    // its AST too, so a program of 200 nested parentheses does not compile under `--max-depth=3`
+    // and run. The scope of the module is one level of that AST: the expressions of its
+    // statements are walked from here, so the nesting they may reach is the depth of the VM less
+    // that level
+    std::unique_ptr<VM::ASTDepthScope> ast_depth_scope = VM::ast_depth_of(vm, 1);
     // the coverage: the branches are recorded while the VM measures them (coverage.h)
     collecting_coverage = vm.coverage != nullptr;
 

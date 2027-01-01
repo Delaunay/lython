@@ -95,6 +95,10 @@ struct Equality {
         if (a->kind != b->kind) {
             return false;
         }
+        // the same node: a type sema made once (a type variable) is equal to itself
+        if (a == b) {
+            return true;
+        }
         // clang-format off
         switch (a->family()) {
         case NodeFamily::Module:
@@ -293,6 +297,13 @@ struct Equality {
         kwdebug(outlog(), "{} {} {}", a->name, b->name, exec(a->name, b->name, depth));
         return exec(a->name, b->name, depth);
     }
+
+    // a type variable: the name of the parameter and the definition it belongs to. Two
+    // definitions of the same name have two different type variables (`def f[T]` and `def g[T]`),
+    // the pointer of the definition tells them apart
+    bool typevartype(TypeVarType* a, TypeVarType* b, int depth) {
+        return exec(a->name, b->name, depth) && a->def == b->def;
+    }
     bool functiondef(FunctionDef* a, FunctionDef* b, int depth) {
         // TODO check full module path
         return exec(a->name, b->name, depth) && exec(a->type_params, b->type_params, depth);
@@ -320,22 +331,12 @@ struct Equality {
     bool invalidstmt(InvalidStatement* a, InvalidStatement* b, int depth) { return false; }
 
     bool constant(Constant* a, Constant* b, int depth) {
-        static int string_tid = meta::type_id<String>();
-
         if (a->value.tag == b->value.tag) {
-            if (a->value.tag < int(meta::ValueTypes::Max)) {
-                return a->value == b->value; 
-            }
-
-            // FIXME: implement this in the value operator==
-            if (a->value.tag == string_tid) {
-                String* stra = a->value.as<String*>();
-                String* strb = b->value.as<String*>();
-
-                return (*stra) == (*strb);
-            }
+            // the values of the registry are compared by Value::operator==, which holds the ones
+            // of the types it does not know (an imaginary, bytes, an ellipsis, a BigInt) and the
+            // String the tag is above ValueTypes::Max
+            return a->value == b->value;
         }
-
         return false;
     }
 

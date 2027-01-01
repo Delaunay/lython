@@ -10,7 +10,7 @@ Modules
 * [ ] What each module lacks compared to CPython:
       - `abc`: python code like _py_abc, without the deprecated abstractclassmethod /
         abstractstaticmethod / abstractproperty
-      - `asyncio`: python code on the native `_loop` (see asyncio below)
+      - `asyncio`: python code on the native `_loop`
       - `functools`: no singledispatch on abc virtual subclasses, lru_cache is not thread safe,
         partial is a python class
       - `itertools`: its iterators are python generators (slower than python's, type(chain())
@@ -128,26 +128,3 @@ Modules
       datetime, math extras (fractions, decimal, statistics), threading, ast, dis,
       tokenize,
       urllib, tarfile / zipfile / zlib, ...
-
-asyncio
--------
-* [ ] asyncio (python code on the event loop of the VM, src/rvm/asyncio.cpp): run, sleep, gather,
-      create_task, Task / Future, wait_for, shield, wait, as_completed, timeout / timeout_at,
-      to_thread, TaskGroup, Event, Lock, Semaphore, Queue, iscoroutinefunction, the exception
-      handler of the loop (call_exception_handler: a callback raising is reported on stderr, the
-      loop goes on), TCP streams (open_connection / start_server: StreamReader, StreamWriter,
-      Server; libuv only, the Network capability); no subprocesses, no unix sockets / UDP /
-      SSL, no loop.create_connection / protocols / transports (the StreamWriter is its own
-      transport), no contextvars (the context= arguments are ignored); no "Task was destroyed
-      but it is pending!" (the finalizers report "Task exception was never retrieved" and the
-      coroutines never awaited); the default exception handler prints on stderr without the
-      source location of the callback (python: "at file:line") and not through logging;
-      run_in_executor only takes the default executor (None: a VM thread per call, like
-      to_thread); to_thread / run_in_executor run the function in a new VM (threads.spawn): it
-      crosses by name (a function defined at the top level of a module), the arguments and the
-      result are copied, the function does not see the globals of the caller's VM (python: a
-      thread of the same interpreter), and without threads (WebAssembly) it runs in the loop's
-      thread, blocking it; asyncio.run does not finalize the async generators
-      (shutdown_asyncgens, no sys.set_asyncgen_hooks: an async generator nobody closed is not
-      finalized); types.coroutine (generator based coroutines) is missing; coroutines
-      have no cr_frame / cr_code / cr_origin (like gi_frame)

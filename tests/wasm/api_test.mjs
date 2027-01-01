@@ -1,5 +1,5 @@
 // The JS API of the wasm bundles (lython.js and lython-jspi.js, src/wasm/api.cpp) in node:
-// Session (files, run, capabilities), format, tokens, lowered, sema, disassemble; with JSPI the
+// Session (files, run, capabilities), format, tokens, lowered, sema, ast, disassemble; with JSPI the
 // program's waits suspend the VM: the JS event loop runs meanwhile, the output is streamed
 //
 //   node [--experimental-wasm-jspi] api_test.mjs <lython.js | lython-jspi.js>
@@ -84,6 +84,63 @@ check("api_sema_syntax_diagnostics",
 
 const dis = ly.disassemble("print(1 + 2)\n");
 check("api_disassemble", dis.ok && dis.output.length > 0, JSON.stringify(dis));
+
+// the AST as a JSON document (src/ast_json.h): `output` the text of the document, nothing else
+let tree = ly.ast("x: int = 1\nprint(x)\n");
+check("api_ast", tree.ok && tree.error === "", JSON.stringify(tree).slice(0, 400));
+check("api_ast_text", tree.output.startsWith('{"id": 1, "kind": "Module"'), tree.output.slice(0, 200));
+let document = JSON.parse(tree.output);
+// the range of the module is not known (the parser gives no location to the module itself), the
+// ones of the nodes it holds are
+check("api_ast_module",
+      document.id === 1 && document.kind === "Module" && document.range.lineno === null &&
+          document.range.col_offset === null && Array.isArray(document.fields.body),
+      JSON.stringify(document.range));
+// one object per node, the ids unique and from 1, every node with a kind and a range. The walk goes
+// through `fields`: a field that holds one node is the node itself, a field that holds several is an
+// array of them, and a field that holds a value that is not a node (a name, a number) is skipped
+let ids = new Set();
+let kinds = new Set();
+(function walk(value) {
+    if (Array.isArray(value)) {
+        for (const item of value) {
+            walk(item);
+        }
+        return;
+    }
+    if (value === null || typeof value !== "object" || !Object.hasOwn(value, "kind")) {
+        return;
+    }
+    check("api_ast_node", typeof value.id === "number" && value.id > 0 &&
+          typeof value.kind === "string", JSON.stringify(value).slice(0, 200));
+    ids.add(value.id);
+    kinds.add(value.kind);
+    check("api_ast_range", value.range !== null && Object.hasOwn(value.range, "lineno"),
+          JSON.stringify(value.range));
+    walk(Object.values(value.fields ?? {}));
+})(document);
+// nine nodes: the module, the annotated assignment, its name and its annotation, the constant,
+// the expression, the call and the two names of the call. The ids are the ones the parser gave in
+// the order it made the nodes, from 1 up: not in the order of the document (the annotation of
+// `x: int = 1` is made after its value), so check the set, not the order
+check("api_ast_ids_unique", ids.size === 9 && [...ids].sort((a, b) => a - b).join(",") === "1,2,3,4,5,6,7,8,9",
+      [...ids].join(","));
+check("api_ast_kinds", kinds.has("AnnAssign") && kinds.has("Name") && kinds.has("Call"),
+      [...kinds].join(","));
+// the document is the one of an analysed module: the type sema gave the names is in it
+check("api_ast_type", JSON.stringify(document).includes('"type":"int"'), tree.output.slice(0, 400));
+
+// `ly.ast_json`: the same document and nothing else -- the text, or false when the code does not
+// parse (the error of the parser then)
+let text = ly.ast_json("x: int = 1\nprint(x)\n");
+check("api_ast_json_text", typeof text === "string" && text === tree.output, String(text).slice(0, 200));
+text = ly.ast_json("def f(:\n");
+check("api_ast_json_syntax_error", text === false, JSON.stringify(text));
+
+// a program that does not parse has no document: the error of the parser, an empty output
+tree = ly.ast("def f(:\n");
+check("api_ast_syntax_error", !tree.ok && tree.output === "" && tree.error.startsWith("SyntaxError"),
+      JSON.stringify(tree).slice(0, 300));
 
 const s = new ly.Session();
 s.addFile("helper.py", "def double(x):\n    return 2 * x\n");

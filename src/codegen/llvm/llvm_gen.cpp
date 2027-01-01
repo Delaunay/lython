@@ -645,6 +645,7 @@ llvm::FunctionType* LLVMGen::functiontype(Arrow_t* n, int depth) {
     return arrow;
 }
 ExprRet LLVMGen::builtintype(BuiltinType_t* n, int depth) { return ExprRet(); }
+ExprRet LLVMGen::typevartype(TypeVarType_t* n, int depth) { return ExprRet(); }
 ExprRet LLVMGen::tupletype(TupleType_t* n, int depth) { return ExprRet(); }
 ExprRet LLVMGen::settype(SetType_t* n, int depth) { return ExprRet(); }
 ExprRet LLVMGen::classtype(ClassType_t* n, int depth) { return ExprRet(); }
@@ -1083,6 +1084,10 @@ StmtRet LLVMGen::trystmt(Try_t* n, int depth) {
     return StmtRet();
 }
 StmtRet LLVMGen::assertstmt(Assert_t* n, int depth) {
+    // -O: the assertion is gone, its test is not evaluated either (see LLVMGen::optimize)
+    if (optimize > 0) {
+        return StmtRet();
+    }
     // raise an error
     llvm::Value* test = exec(n->test, depth).value();
 

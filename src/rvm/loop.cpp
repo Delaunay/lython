@@ -63,8 +63,12 @@ struct PortableLoop: LoopBackend {
 
     // the "host" backend: the host of this VM (VM::loop_host) does the waits
     VM* vm = nullptr;
+    // the backend this loop is ("host" with a host, "portable" without): the name of the loop is
+    // what it is, not the VM it was made for
+    bool host_backend = false;
 
-    explicit PortableLoop(VM* vm = nullptr): vm(vm) {
+    explicit PortableLoop(VM* vm = nullptr, bool host_backend = false):
+        vm(vm), host_backend(host_backend) {
         std::lock_guard<std::mutex> lock(inbox_->mutex);
         inbox_->wake = [this]() { inbox_->cond.notify_all(); };
     }
@@ -74,7 +78,7 @@ struct PortableLoop: LoopBackend {
         inbox_->wake = nullptr;
     }
 
-    const char* name() const override { return vm != nullptr ? "host" : "portable"; }
+    const char* name() const override { return host_backend ? "host" : "portable"; }
 
     double time() override {
         return std::chrono::duration<double>(Clock::now().time_since_epoch()).count();
@@ -103,20 +107,41 @@ struct PortableLoop: LoopBackend {
     std::size_t pending() const override { return timers.size(); }
 
     void run_once(bool block, std::vector<int64_t>& fired) override {
-        if (vm != nullptr) {
+        if (vm != nullptr && vm->loop_host.host != nullptr) {
+            // the "host" backend: the host of this VM does the waits (host_wait below)
             host_wait(block);
         } else {
             std::unique_lock<std::mutex> lock(inbox_->mutex);
             auto ready = [&]() { return woken || !inbox_->posted.empty(); };
             if (block && !ready()) {
+                // the deadline of the run ends the wait of a sandbox: a VM with no wall time limit
+                // waits as long as its program asks (VM::wait_deadline is then the epoch)
+                std::chrono::steady_clock::time_point until =
+                    vm != nullptr ? vm->wait_deadline() : std::chrono::steady_clock::time_point{};
+                bool bounded = until.time_since_epoch().count() != 0;
                 if (!queue.empty()) {
-                    inbox_->cond.wait_until(lock, queue.begin()->first.first, ready);
+                    Clock::time_point timer = queue.begin()->first.first;
+                    if (bounded && until < timer) {
+                        timer = until;
+                    }
+                    inbox_->cond.wait_until(lock, timer, ready);
+                } else if (bounded) {
+                    // only the deadline, a post or a wakeup ends this wait
+                    inbox_->cond.wait_until(lock, until, ready);
                 } else if (loop_has_threads()) {
                     // only a post or a wakeup (from another thread) ends this wait
                     inbox_->cond.wait(lock, ready);
                 }
             }
             woken = false;
+        }
+        if (vm != nullptr) {
+            // the wall time of the VM (VM::time_limit): the deadline of the run ends the wait, so
+            // an `await asyncio.sleep(1000)` of a sandbox does not wait for its timer. The steps
+            // of the run are spent here too: the loop of a sandbox returns to a safe point every
+            // iteration (VM::check_limits)
+            vm->check_limits();
+            vm->check_deadline(vm->wait_deadline());
         }
         Clock::time_point now = Clock::now();
         while (!queue.empty() && queue.begin()->first.first <= now) {
@@ -168,24 +193,36 @@ struct PortableLoop: LoopBackend {
 
 }  // namespace
 
-std::unique_ptr<LoopBackend> make_portable_loop() { return std::make_unique<PortableLoop>(); }
+std::unique_ptr<LoopBackend> make_portable_loop(VM* vm) { return std::make_unique<PortableLoop>(vm, false); }
 
 std::unique_ptr<LoopBackend> make_host_loop(VM& vm) {
     if (vm.loop_host.host == nullptr) {
         return nullptr;
     }
-    return std::make_unique<PortableLoop>(&vm);
+    return std::make_unique<PortableLoop>(&vm, true);
 }
 
 void loop_sleep(VM& vm, double seconds) {
+    // the wall time of the VM (VM::time_limit): the sleep ends at the deadline of the run
+    std::chrono::steady_clock::time_point deadline = vm.wait_deadline();
     if (vm.loop_host.host == nullptr) {
-        std::this_thread::sleep_for(std::chrono::duration<double>(seconds));
+        // the deadline caps the sleep: it never sleeps longer than what was asked, and a sleep
+        // that reaches the deadline ends it (check_deadline below raises StopReason::Time)
+        std::chrono::steady_clock::time_point until =
+            std::chrono::steady_clock::now() + std::chrono::duration_cast<std::chrono::steady_clock::duration>(
+                                                   std::chrono::duration<double>(std::max(seconds, 0.0)));
+        if (deadline.time_since_epoch().count() != 0 && deadline < until) {
+            until = deadline;
+        }
+        std::this_thread::sleep_until(until);
+        vm.check_deadline(deadline);
         return;
     }
     // the host may return early (a post for an event loop): sleep() waits the whole time
     double end = clock_seconds() + seconds;
     do {
         wait_on_host(vm, std::max(end - clock_seconds(), 0.0));
+        vm.check_deadline(deadline);
     } while (clock_seconds() < end);
 }
 
@@ -227,10 +264,10 @@ std::vector<std::string> loop_backends(VM const* vm) {
 std::unique_ptr<LoopBackend> make_loop_backend(std::string const& name, VM* vm) {
     std::string chosen = name.empty() ? loop_backends().front() : name;
     if (chosen == "libuv") {
-        return make_libuv_loop();
+        return make_libuv_loop(vm);
     }
     if (chosen == "portable") {
-        return make_portable_loop();
+        return make_portable_loop(vm);
     }
     if (chosen == "host" && vm != nullptr) {
         return make_host_loop(*vm);
@@ -243,9 +280,17 @@ std::unique_ptr<LoopBackend> make_loop_backend(std::string const& name, VM* vm) 
 
 LoopBackend& loop_of(VM& vm) {
     if (vm.loop == nullptr) {
+        // the backend the host asked for, or the one of the host of this VM: a VM whose embedder
+        // set VM::loop_host runs the "host" backend (the page of src/wasm/api.cpp does)
+        std::string backend = vm.loop_backend;
+        if (backend.empty() && vm.loop_host.host != nullptr) {
+            // the host of this VM does the waits: the backend of its host is the one that runs
+            // (src/wasm/api.cpp sets VM::loop_host and VM::loop_backend before the run)
+            backend = vm.loop_backend = "host";
+        }
         std::unique_ptr<LoopBackend> loop;
         try {
-            loop = make_loop_backend(vm.loop_backend, &vm);
+            loop = make_loop_backend(backend, &vm);
         } catch (std::exception const& e) {
             vm.raise(vm.b.RuntimeError, e.what());
         }
@@ -255,7 +300,7 @@ LoopBackend& loop_of(VM& vm) {
                 names += (names.empty() ? "" : ", ") + n;
             }
             vm.raise(vm.b.ImportError,
-                     "no event loop backend '" + vm.loop_backend + "' (available: " + names + ")");
+                     "no event loop backend '" + backend + "' (available: " + names + ")");
         }
         vm.loop = std::move(loop);
     }

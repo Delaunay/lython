@@ -9,8 +9,9 @@ a.b# <<
 # > 
 # >> code
 class Point:
-    x: i32
-    y: i32
+    def __init__(self, x: i32, y: i32):
+        self.x = x
+        self.y = y
 
 def fun(a: Point) -> i32:
     return a.x

@@ -119,6 +119,16 @@ struct PipelineInput {
 // tests/cases/<folder>/*.py file names (without extension), sorted
 Array<String> case_file_names(String const& folder);
 
+// The test cases whose sections are a list of names (the programs of tests/rvm, the parts of a
+// [parts] case, the cases of a case file) are run one section at a time by ctest
+// (`rvm_test RVM_programs -c <name>`). Catch2 runs *no* section when `-c` names none of them and
+// the test case still passes: a typo in a hand written filter goes unnoticed. These two calls turn
+// that into a failure: `require_section` is the first statement of every SECTION of the test case,
+// `require_a_section_ran` the last one of its body. Without a `-c` filter nothing is checked (the
+// sections that ran are the ones the test case itself chose, and a list can be empty).
+void require_section(std::string const& name);
+void require_a_section_ran();
+
 // Code of every case in tests/cases/cases and every tests/rvm/*.py program
 Array<PipelineInput> pipeline_inputs();
 

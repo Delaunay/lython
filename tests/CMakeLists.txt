@@ -31,6 +31,7 @@ SET(TEST_LIBRARIES
 # generate-then-break tests link it too), the `fuzzer` command line alone in its own file
 ADD_LIBRARY(liblythonfuzz STATIC
   fuzzer/fuzz_harness.cpp
+  fuzzer/fuzz_mutate.cpp
   fuzzer/gr_expression.cpp
   fuzzer/gr_statement.cpp
   fuzzer/gr_pattern.cpp
@@ -55,6 +56,11 @@ TARGET_LINK_LIBRARIES(fuzzer liblythonfuzz ${TEST_LIBRARIES})
 # (two printer bugs the grammar writes hit on most seeds, reported to the project); it is tagged
 # `[!shouldfail]` in the source, so the binary exits 0 while it fails and this ctest turns red the
 # moment the printer is fixed -- that is when the tag comes off.
+#
+# The eight seeds of `module` round trip since the constants of a tree are compared by
+# Value::operator== (src/ast/values/value.cpp, src/ast/ops/equality.cpp): `equal` reads the values
+# of the types it did not know, and the two printer bugs above were the only difference left. The
+# tag is off in the source, as the note above says it would be.
 ADD_EXECUTABLE(fuzz_test main.cpp fuzz_test.cpp ${TEST_HEADERS})
 TARGET_LINK_LIBRARIES(fuzz_test liblythonfuzz ${TEST_LIBRARIES})
 ADD_DEPENDENCIES(fuzz_test liblython liblogging liblythonfuzz)
@@ -66,6 +72,29 @@ ADD_TEST(
   WORKING_DIRECTORY .
   COMMAND ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/fuzz_test)
 SET_TESTS_PROPERTIES(fuzz PROPERTIES TIMEOUT 120 LABELS fuzz)
+
+# the mutation sweep alone: FUZZ_mutations walks every mutation over every seeded program,
+# FUZZ_mutations_strict_cli runs the same mutants through the CLI contract and
+# FUZZ_mutations_corpus pins them on tests/fuzz/cases/mutation_base.py, so one of them can be
+# run by itself while `fuzz` keeps the whole binary. One ctest per case, so a failure names the
+# case that broke; a run that wants all three asks for them in one comma-separated case spec
+# (`fuzz_test "FUZZ_mutations,FUZZ_mutations_strict_cli,FUZZ_mutations_corpus"`), Catch2's `-c`
+# being the section filter, not the case selector
+ADD_TEST(
+  NAME fuzz.mutations
+  WORKING_DIRECTORY .
+  COMMAND ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/fuzz_test FUZZ_mutations)
+SET_TESTS_PROPERTIES(fuzz.mutations PROPERTIES TIMEOUT 120 LABELS fuzz)
+ADD_TEST(
+  NAME fuzz.mutations.strict_cli
+  WORKING_DIRECTORY .
+  COMMAND ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/fuzz_test FUZZ_mutations_strict_cli)
+SET_TESTS_PROPERTIES(fuzz.mutations.strict_cli PROPERTIES TIMEOUT 120 LABELS fuzz)
+ADD_TEST(
+  NAME fuzz.mutations.corpus
+  WORKING_DIRECTORY .
+  COMMAND ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/fuzz_test FUZZ_mutations_corpus)
+SET_TESTS_PROPERTIES(fuzz.mutations.corpus PROPERTIES TIMEOUT 120 LABELS fuzz)
  
 ADD_EXECUTABLE(garbage 
   garbage.cpp
@@ -97,8 +126,9 @@ ENDMACRO(TEST_MACRO)
 
 # the slow test cases (tagged [parts], excluded from the ctest of their file) are split in Catch2
 # sections: one ctest per section, <name>.<case>.<section>, keeps each well under the 60s
-# per-test timeout of CI (and the sanitized builds fast enough). `-c <section>` of an unknown
-# section passes: the cases with numbered parts check that they have exactly these
+# per-test timeout of CI (and the sanitized builds fast enough). A `-c <section>` that names no
+# section fails the test case (require_section / require_a_section_ran of tests/libtest.h): the
+# parts of a case are also checked by the case itself (the numbered parts REQUIRE their count)
 MACRO(TEST_PARTS NAME CASE)
   FOREACH(PART ${ARGN})
     ADD_TEST(
@@ -175,6 +205,16 @@ FOREACH(RVM_PROGRAM ${RVM_PROGRAMS})
       rvm_no_fold.${RVM_PROGRAM_NAME} rvm_core.${RVM_PROGRAM_NAME} APPEND PROPERTY LABELS threads)
   ENDIF()
 ENDFOREACH()
+# a `-c` that names no section fails the test case: Catch2 runs no section of the test case and
+# the run would exit 0 (a typo in a hand written filter went unnoticed). The ctests above are
+# generated from the glob of tests/rvm/*.py, so they cannot name a program that is not there; this
+# one is the hand written filter, run on purpose with a name that is not a program. WILL_FAIL:
+# ctest passes only while the binary exits non-zero, i.e. only while the guard works
+ADD_TEST(
+  NAME rvm_test.unknown_section
+  WORKING_DIRECTORY .
+  COMMAND ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/rvm_test "RVM_programs" -c lython_no_such_program)
+SET_TESTS_PROPERTIES(rvm_test.unknown_section PROPERTIES WILL_FAIL TRUE)
 TEST_MACRO(rvm_library . "~RVM_programs_without_library")
 TEST_MACRO(rvm_threads . "~[parts]")
 TEST_PARTS(rvm_threads RVM_concurrent_vms part0 part1 part2 part3 part4)
@@ -187,7 +227,12 @@ ADD_TEST(NAME rvm_coverage.concurrent WORKING_DIRECTORY .
   COMMAND ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/rvm_coverage_test RVM_coverage_concurrent)
 SET_TESTS_PROPERTIES(rvm_coverage.concurrent PROPERTIES LABELS threads)
 TEST_MACRO(rvm_capabilities .)
-TEST_MACRO(rvm_sandbox .)
+# the thread cases of the sandbox (tagged [threads]) are a ctest of their own, labelled threads,
+# so the tsan job (ctest -L threads) runs them
+TEST_MACRO(rvm_sandbox . "~[threads]")
+ADD_TEST(NAME rvm_sandbox.threads WORKING_DIRECTORY .
+  COMMAND ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/rvm_sandbox_test "[threads]")
+SET_TESTS_PROPERTIES(rvm_sandbox.threads PROPERTIES LABELS threads)
 # the MCP server: the analysis cache of `--root` (src/mcp/workspace) and its tools
 # (src/mcp/tools). LY_MCP_FIXTURE is the source tree, so the test reads the same fixture
 # (tests/mcp/proj) as the `lython_mcp` ctest
@@ -256,6 +301,15 @@ IF(UNIX AND WITH_COVERAGE)
   ADD_DEPENDENCIES(coverage jsonrpc_test)
 ENDIF()
 ADD_TEST(NAME jsonrpc WORKING_DIRECTORY . COMMAND ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/jsonrpc_test)
+
+# The tooling queries: they need the index, the analyser that built it and the JSON of the
+# results the MCP tools return.
+ADD_EXECUTABLE(tooling_query_test tooling_query_test.cpp)
+TARGET_LINK_LIBRARIES(tooling_query_test liblythontooling liblogging Catch2::Catch2WithMain)
+add_test(NAME tooling_query COMMAND tooling_query_test)
+IF(UNIX AND WITH_COVERAGE)
+  ADD_DEPENDENCIES(coverage tooling_query_test)
+ENDIF()
 
 # the code query library alone (src/tooling): the modules, the symbol table, the call graph
 TEST_MACRO(tooling .)
@@ -464,6 +518,21 @@ SET_TESTS_PROPERTIES(lython_lsp_document_flow PROPERTIES
   # CMake, which would match any capital E of the output
   FAIL_REGULAR_EXPRESSION "FAIL|\\[E\\]|Traceback")
 
+# the same flow over two documents of a package: the package is written in a temporary directory,
+# the two documents are opened, the hover of the name one imports from the other, the change of the
+# importing document and its hover, the close of it. The client is a script of its own
+ADD_TEST(
+  NAME lython_lsp_cross_document
+  WORKING_DIRECTORY .
+  COMMAND python3 ${CMAKE_SOURCE_DIR}/tests/cli/lsp_cross_document.py ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/lython
+)
+SET_TESTS_PROPERTIES(lython_lsp_cross_document PROPERTIES
+  TIMEOUT 30
+  PASS_REGULAR_EXPRESSION "lsp cross document flow: ok"
+  # the brackets of the error marker are escaped: an unescaped \[E\] is the character class of
+  # CMake, which would match any capital E of the output
+  FAIL_REGULAR_EXPRESSION "FAIL|\\[E\\]|Traceback")
+
 # SyntaxErrors name the file: the --file of `lython rvm`, <stdin> for the repl
 ADD_TEST(
   NAME lython_rvm_syntax_error
@@ -486,6 +555,19 @@ SET_TESTS_PROPERTIES(lython_rvm_strict PROPERTIES
   PASS_REGULAR_EXPRESSION "^ran\ncaught\n[^\n]*strict.ly:3: NameError: name 'undefined_name' is not defined\n1 error")
 SET_TESTS_PROPERTIES(lython_rvm_strict PROPERTIES APPEND PROPERTY
   FAIL_REGULAR_EXPRESSION "ran\n[^\n]*ran")
+# --strict and the imports: a module the VM cannot import (no loader, no directory of the search
+# path, no native or frozen module has it) is a ModuleNotFoundError, reported even though its
+# content stays unknown; without --strict the program catches it and runs
+ADD_TEST(
+  NAME lython_rvm_strict_import
+  WORKING_DIRECTORY .
+  COMMAND sh -c "\"$0\" rvm --file \"$1\"; \"$0\" rvm --strict --file \"$1\"; echo status=$?"
+    ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/lython ${CMAKE_SOURCE_DIR}/tests/cli/strict_import.ly
+)
+SET_TESTS_PROPERTIES(lython_rvm_strict_import PROPERTIES
+  PASS_REGULAR_EXPRESSION "^caught\n[^\n]*strict_import.ly:2: ModuleNotFoundError: No module named 'no_such_module_xyz'\n1 error")
+SET_TESTS_PROPERTIES(lython_rvm_strict_import PROPERTIES APPEND PROPERTY
+  FAIL_REGULAR_EXPRESSION "caught\n[^\n]*caught")
 # the sandbox flags (rvm/limits.h): --sandbox refuses the modules that touch the OS and captures
 # the output, --allow grants exactly the capabilities it names, --deny takes names out of the whole
 # set, an unknown name is an error. One test per run: ctest matches a PASS_REGULAR_EXPRESSION
@@ -561,6 +643,50 @@ SET_TESTS_PROPERTIES(lython_rvm_stop_reason_finished PROPERTIES
   PASS_REGULAR_EXPRESSION "^hello.120.read: # the.status=0")
 SET_TESTS_PROPERTIES(lython_rvm_stop_reason_finished PROPERTIES APPEND PROPERTY
   FAIL_REGULAR_EXPRESSION "stopped:")
+# python's -O (`lython rvm -O`): the asserts are left out, neither their test nor their message is
+# evaluated, and __debug__ is false so the `if __debug__:` block is gone from the code
+ADD_TEST(
+  NAME lython_rvm_optimize
+  WORKING_DIRECTORY .
+  COMMAND sh -c "\"$0\" rvm --file \"$1\" 2>/dev/null; echo status=$?"
+    ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/lython ${CMAKE_SOURCE_DIR}/tests/cli/optimize.ly
+)
+SET_TESTS_PROPERTIES(lython_rvm_optimize PROPERTIES
+  PASS_REGULAR_EXPRESSION "^side effect ran\nstatus=1")
+SET_TESTS_PROPERTIES(lython_rvm_optimize PROPERTIES APPEND PROPERTY
+  FAIL_REGULAR_EXPRESSION "debug block")
+ADD_TEST(
+  NAME lython_rvm_optimize_O
+  WORKING_DIRECTORY .
+  COMMAND sh -c "\"$0\" rvm -O --file \"$1\" 2>/dev/null; echo status=$?"
+    ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/lython ${CMAKE_SOURCE_DIR}/tests/cli/optimize.ly
+)
+SET_TESTS_PROPERTIES(lython_rvm_optimize_O PROPERTIES
+  PASS_REGULAR_EXPRESSION "^False 1 0\nstatus=0"
+  FAIL_REGULAR_EXPRESSION "side effect ran|debug block|AssertionError")
+# -OO is the second level: the same code, sys.flags.optimize is 2
+ADD_TEST(
+  NAME lython_rvm_optimize_OO
+  WORKING_DIRECTORY .
+  COMMAND sh -c "\"$0\" rvm -OO --file \"$1\" 2>/dev/null; echo status=$?"
+    ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/lython ${CMAKE_SOURCE_DIR}/tests/cli/optimize.ly
+)
+SET_TESTS_PROPERTIES(lython_rvm_optimize_OO PROPERTIES
+  PASS_REGULAR_EXPRESSION "^False 2 0\nstatus=0"
+  FAIL_REGULAR_EXPRESSION "side effect ran|debug block|AssertionError")
+# the code the lowering made shows the asserts gone and no `if __debug__:` left: the module holds
+# the definition of side_effect and the last print, nothing else
+ADD_TEST(
+  NAME lython_rvm_optimize_dis
+  WORKING_DIRECTORY .
+  COMMAND sh -c "\"$0\" rvm --dis -O --file \"$1\" 2>/dev/null"
+    ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/lython ${CMAKE_SOURCE_DIR}/tests/cli/optimize.ly
+)
+SET_TESTS_PROPERTIES(lython_rvm_optimize_dis PROPERTIES
+  # the module holds the definition of side_effect and the last print only: no assertion, no
+  # `if __debug__:` (without -O the same file disassembles to RAISE instructions)
+  PASS_REGULAR_EXPRESSION "^function <<module>>"
+  FAIL_REGULAR_EXPRESSION "AssertionError|__debug__|RAISE|debug block")
 # the traceback of an uncaught exception shows the source lines of the file
 ADD_TEST(
   NAME lython_rvm_uncaught
@@ -756,6 +882,19 @@ ADD_TEST(
   COMMAND ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/lython lint -h
 )
 
+# the help of the MCP server: its two options, --root (the directory the tools read, the cwd by
+# default) and --path (an extra import path)
+ADD_TEST(
+  NAME lython_mcp_help
+  WORKING_DIRECTORY .
+  COMMAND ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/lython mcp -h
+)
+SET_TESTS_PROPERTIES(lython_mcp_help PROPERTIES
+  # the brackets of the error marker are escaped: an unescaped \[E\] is the character class of
+  # CMake, which would match any capital E of the output
+  PASS_REGULAR_EXPRESSION "--root[^\n]*the directory the server works in"
+  FAIL_REGULAR_EXPRESSION "\\[E\\]|Traceback")
+
 # the diagnostics of a module as a JSON document (the parser and sema emit one record: code,
 # severity, message, file, range), what the language server, the MCP server and the wasm bundle ship
 ADD_TEST(
@@ -766,6 +905,82 @@ ADD_TEST(
 SET_TESTS_PROPERTIES(lython_lint_json PROPERTIES
   # the same reason: one line per field, in order, the fields of the object indented
   PASS_REGULAR_EXPRESSION "\"code\": \"E-name-undefined\"[^\n]*\n[^\n]*\"severity\": \"error\"[^\n]*\n[^\n]*\"message\": \"NameError: name 'undefined_name' is not defined\"[^\n]*\n[^\n]*\"file\": \"[^\"]*tests/cli/strict.ly\"")
+
+# the AST of a file as a JSON document (`lython lint --ast-json`, src/ast_json.h): one object per
+# node with its stable id, its kind, its range, the type sema gave it and its fields, and nothing
+# else on stdout (the diagnostics are not printed with it)
+ADD_TEST(
+  NAME lython_lint_ast_json
+  WORKING_DIRECTORY .
+  COMMAND sh -c "\"$0\" lint --ast-json \"$1\"; echo status=$?"
+    ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/lython ${CMAKE_SOURCE_DIR}/tests/cli/lint_ast_json.ly
+)
+SET_TESTS_PROPERTIES(lython_lint_ast_json PROPERTIES
+  # the module is the node of id 1, the def of id 6 the module holds, and the types sema gave are
+  # in the document (the arrow of the def, the `int` of the name it returns); no diagnostic is
+  # printed with it. The markers are checked on their own line, one pattern per SET_TESTS_PROPERTIES
+  # below: ctest matches a PASS_REGULAR_EXPRESSION against the whole output of the test, and a `.`
+  # of a pattern does not cross a newline
+  PASS_REGULAR_EXPRESSION "^{\"id\": 1, \"kind\": \"Module\"")
+SET_TESTS_PROPERTIES(lython_lint_ast_json PROPERTIES APPEND PROPERTY
+  PASS_REGULAR_EXPRESSION "\"kind\": \"FunctionDef\"")
+SET_TESTS_PROPERTIES(lython_lint_ast_json PROPERTIES APPEND PROPERTY
+  PASS_REGULAR_EXPRESSION "\"type\": \"\(int\) -> int\"")
+SET_TESTS_PROPERTIES(lython_lint_ast_json PROPERTIES APPEND PROPERTY
+  PASS_REGULAR_EXPRESSION "status=0")
+SET_TESTS_PROPERTIES(lython_lint_ast_json PROPERTIES APPEND PROPERTY
+  FAIL_REGULAR_EXPRESSION "SyntaxError|NameError|def f")
+
+# --ast-json-pretty: the same document, indented
+ADD_TEST(
+  NAME lython_lint_ast_json_pretty
+  WORKING_DIRECTORY .
+  COMMAND sh -c "\"$0\" lint --ast-json-pretty \"$1\"; echo status=$?"
+    ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/lython ${CMAKE_SOURCE_DIR}/tests/cli/lint_ast_json.ly
+)
+SET_TESTS_PROPERTIES(lython_lint_ast_json_pretty PROPERTIES
+  PASS_REGULAR_EXPRESSION "^{\n    \"id\": 1,")
+SET_TESTS_PROPERTIES(lython_lint_ast_json_pretty PROPERTIES APPEND PROPERTY
+  PASS_REGULAR_EXPRESSION "    \"kind\": \"Module\"")
+SET_TESTS_PROPERTIES(lython_lint_ast_json_pretty PROPERTIES APPEND PROPERTY
+  PASS_REGULAR_EXPRESSION "status=0")
+SET_TESTS_PROPERTIES(lython_lint_ast_json_pretty PROPERTIES APPEND PROPERTY
+  FAIL_REGULAR_EXPRESSION "SyntaxError|NameError|def f")
+
+# a file that does not parse has no AST document: the error of the parser goes to stderr (the
+# document is the whole output on stdout) and the run fails
+ADD_TEST(
+  NAME lython_lint_ast_json_syntax_error
+  WORKING_DIRECTORY .
+  COMMAND sh -c "\"$0\" lint --ast-json \"$1\"; echo status=$?"
+    ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/lython ${CMAKE_SOURCE_DIR}/tests/cli/syntax_error.ly
+)
+SET_TESTS_PROPERTIES(lython_lint_ast_json_syntax_error PROPERTIES
+  # the error of the parser (stderr) and the status of the run, no document. The two markers are
+  # checked on their own line: ctest matches a PASS_REGULAR_EXPRESSION against the whole output of
+  # the test, and a `.` of a pattern does not cross a newline
+  PASS_REGULAR_EXPRESSION "^SyntaxError")
+SET_TESTS_PROPERTIES(lython_lint_ast_json_syntax_error PROPERTIES APPEND PROPERTY
+  PASS_REGULAR_EXPRESSION "status=1")
+# the document is the whole output on stdout: nothing of it is written for a file that did not parse
+SET_TESTS_PROPERTIES(lython_lint_ast_json_syntax_error PROPERTIES APPEND PROPERTY
+  FAIL_REGULAR_EXPRESSION "Module")
+
+# --ast-json and --json together: the document is the whole output, the diagnostics have nowhere to
+# go, so the run says so and fails with 2 without writing anything
+ADD_TEST(
+  NAME lython_lint_ast_json_with_json
+  WORKING_DIRECTORY .
+  COMMAND sh -c "\"$0\" lint --ast-json --json \"$1\"; echo status=$?"
+    ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/lython ${CMAKE_SOURCE_DIR}/tests/cli/lint_ast_json.ly
+)
+SET_TESTS_PROPERTIES(lython_lint_ast_json_with_json PROPERTIES
+  PASS_REGULAR_EXPRESSION "mutually exclusive")
+SET_TESTS_PROPERTIES(lython_lint_ast_json_with_json PROPERTIES APPEND PROPERTY
+  PASS_REGULAR_EXPRESSION "status=2")
+# neither the document nor the diagnostics are written
+SET_TESTS_PROPERTIES(lython_lint_ast_json_with_json PROPERTIES APPEND PROPERTY
+  FAIL_REGULAR_EXPRESSION "Module|E-name-undefined")
 
 # the cyclomatic complexity of the functions of a file (src/ast/complexity.h)
 ADD_TEST(
@@ -895,7 +1110,7 @@ ENDMACRO()
 LYTHON_TESTS(all_pass -v)
 SET_TESTS_PROPERTIES(lython_tests_all_pass PROPERTIES
   PASS_REGULAR_EXPRESSION "::test_passes PASSED.*::test_setup_module_once PASSED.*::TestStuff::test_method PASSED.*::TestStuff::test_another PASSED.*::TestStuff::test_class_teardown_runs PASSED.*all tests passed.*status=0"
-  FAIL_REGULAR_EXPRESSION "SETUP_MODULE|TEARDOWN_MODULE|NotATest|did not pass")
+  FAIL_REGULAR_EXPRESSION "SETUP_MODULE|TEARDOWN_MODULE|NotATest|\\[doctest\\]|did not pass")
 
 # the coverage of `lython tests` (src/rvm/coverage.h): every test file runs in its own VM and
 # they share one Coverage, so the report of the run holds the files of all of them. One test per
@@ -924,7 +1139,20 @@ SET_TESTS_PROPERTIES(lython_tests_coverage_lcov PROPERTIES
 LYTHON_TESTS(failure)
 SET_TESTS_PROPERTIES(lython_tests_failure PROPERTIES
   PASS_REGULAR_EXPRESSION "F   .*::test_fails.*AssertionError.*did not pass.*status=1"
-  FAIL_REGULAR_EXPRESSION "KeyError")
+  FAIL_REGULAR_EXPRESSION "KeyError|\\[doctest\\]")
+# -O is refused by the runner: a test suite compiled with it tests nothing (the asserts are gone).
+# The flags are read by argparse, which reaches them after a positional too (`nargs(any)`)
+ADD_TEST(
+  NAME lython_tests_optimize_refused
+  WORKING_DIRECTORY .
+  COMMAND sh -c "\"$0\" tests -O \"$1\" 2>&1; echo status=$?; \"$0\" tests \"$1\" -O 2>&1; echo status=$?"
+    ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/lython ${CMAKE_SOURCE_DIR}/tests/cli/tests/failure
+)
+SET_TESTS_PROPERTIES(lython_tests_optimize_refused PROPERTIES
+  # the runner refuses -O before it collects anything: no test ran, nothing passed. Both the flag
+  # before the path and the one after it are refused, each with the usage status
+  PASS_REGULAR_EXPRESSION "-O is refused.*status=2.*-O is refused.*status=2"
+  FAIL_REGULAR_EXPRESSION "PASSED|all tests passed|::test_")
 
 # an assert without a message reports the values of the comparison (`assert 1 == 2`), not the
 # operands of a chained one (they are kept only for a single comparison). The expectations are
@@ -1001,11 +1229,96 @@ SET_TESTS_PROPERTIES(lython_tests_empty PROPERTIES
 LYTHON_TESTS(keyword -k TestStuff -v)
 SET_TESTS_PROPERTIES(lython_tests_keyword PROPERTIES
   PASS_REGULAR_EXPRESSION "TestStuff::test_method PASSED.*TestStuff::test_another PASSED.*all tests passed.*status=0"
-  FAIL_REGULAR_EXPRESSION "test_passes|NotATest")
+  FAIL_REGULAR_EXPRESSION "test_passes|NotATest|\\[doctest\\]")
 
 LYTHON_TESTS(exitfirst -x -v)
 SET_TESTS_PROPERTIES(lython_tests_exitfirst PROPERTIES
   PASS_REGULAR_EXPRESSION "::test_ok PASSED.*::test_fails FAILED.*status=1")
+
+# the doctests: the `>>>` examples of the docstrings and of the .rst / .md documents are tests
+# of the same run, with the same outcomes and the same report. The ids are
+# `file.py::qualname[doctest]` for a docstring and `file.rst[doctest:<line>]` for a block of a
+# document; the standard library is never doctested (a copy of lib/heapq.py's module name holds
+# no example of ours)
+LYTHON_TESTS(doctest_pass -v)
+SET_TESTS_PROPERTIES(lython_tests_doctest_pass PROPERTIES
+  PASS_REGULAR_EXPRESSION "::test_add PASSED.*::test_doctest_pass\\[doctest\\] PASSED.*::test_doctest_pass.add\\[doctest\\] PASSED.*all tests passed.*status=0"
+  FAIL_REGULAR_EXPRESSION "did not pass")
+
+# a wrong expected output: the file and the line of the example, its source, then the unified
+# diff of the expected and the actual output (`-` the expected lines, `+` the actual ones)
+LYTHON_TESTS(doctest_diff)
+SET_TESTS_PROPERTIES(lython_tests_doctest_diff PROPERTIES
+  PASS_REGULAR_EXPRESSION "F   .*test_doctest_diff.py::test_doctest_diff\\[doctest\\].*File \"[^\"]*test_doctest_diff.py\", line 5.*1 \\+ 1.*@@ -1,1 \\+1,1 @@.*-3.*\\+2.*did not pass.*status=1"
+  FAIL_REGULAR_EXPRESSION "all tests passed")
+
+# a .rst document: its `>>>` block is a test, the document is not a module
+LYTHON_TESTS(doctest_rst -v)
+SET_TESTS_PROPERTIES(lython_tests_doctest_rst PROPERTIES
+  PASS_REGULAR_EXPRESSION "x\\.rst\\[doctest:6\\] PASSED.*all tests passed.*status=0"
+  FAIL_REGULAR_EXPRESSION "did not pass")
+
+# a directory with doctests and no test_* file is a normal run, not "no tests" (exit 5 is only
+# when neither kind is found)
+LYTHON_TESTS(doctest_only_examples -v)
+SET_TESTS_PROPERTIES(lython_tests_doctest_only_examples PROPERTIES
+  PASS_REGULAR_EXPRESSION "only.py::only\\[doctest\\] PASSED.*all tests passed.*status=0"
+  FAIL_REGULAR_EXPRESSION "no tests found")
+
+# -k matches the id of a doctest like any other: `-k doctest` runs the examples and none of the
+# tests, `-k "not doctest"` runs none of the examples and only the test functions. The fixture is
+# a neutral directory (`keyword_doc/test_kw.py`): its own directory and file name hold no
+# "doctest", so the substring of `-k` is only in the id of the examples.
+ADD_TEST(
+  NAME lython_tests_doctest_keyword
+  WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}
+  COMMAND ${CMAKE_COMMAND} -E env
+          sh -c "rm -rf keyword_copy; mkdir -p keyword_copy/keyword_doc; cp '${CMAKE_SOURCE_DIR}/tests/cli/tests/keyword_doc/'* keyword_copy/keyword_doc/; \"$0\" tests keyword_copy -k doctest -v; echo status=$?; \"$0\" tests keyword_copy -k 'not doctest' -v; echo status=$?"
+    ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/lython
+)
+SET_TESTS_PROPERTIES(lython_tests_doctest_keyword PROPERTIES
+  PASS_REGULAR_EXPRESSION "keyword_doc/test_kw.py::test_kw\\[doctest\\] PASSED.*all tests passed.*status=0.*::test_not_selected PASSED.*all tests passed.*status=0"
+  FAIL_REGULAR_EXPRESSION "test_not_selected\\[doctest\\]|did not pass|no tests found")
+
+# a file whose every example is `# doctest: +SKIP` is skipped: it is reported SKIPPED under -v, it
+# does not fail the run and the module body of a file that holds nothing else is not run.
+# `lython tests` over the copy of the fixture in the build directory (the source tree holds the
+# fixtures of the other doctest ctests too, and their ids would be in the output)
+ADD_TEST(
+  NAME lython_tests_doctest_skip
+  WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}
+  COMMAND ${CMAKE_COMMAND} -E env
+          sh -c "rm -rf skip_copy; cp -r '${CMAKE_SOURCE_DIR}/tests/cli/tests/doctest_skip' skip_copy; \"$0\" tests skip_copy -v; echo status=$?"
+    ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/lython
+)
+SET_TESTS_PROPERTIES(lython_tests_doctest_skip PROPERTIES
+  PASS_REGULAR_EXPRESSION "::test_ok PASSED.*::test_doctest_skip\\[doctest\\] SKIPPED.*all tests passed.*status=0"
+  FAIL_REGULAR_EXPRESSION "did not pass")
+
+# a file inside a package: the id of its doctests carries the dotted module name of the package
+# (`pkg/sub/mod.py` -> `pkg.sub.mod`), the VM still binds the file to its own name (`__name__`)
+ADD_TEST(
+  NAME lython_tests_doctest_package
+  WORKING_DIRECTORY .
+  COMMAND sh -c "\"$0\" tests ${CMAKE_SOURCE_DIR}/tests/cli/tests/doctest_package -v; echo status=$?"
+    ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/lython
+)
+SET_TESTS_PROPERTIES(lython_tests_doctest_package PROPERTIES
+  PASS_REGULAR_EXPRESSION "::test_name PASSED.*mod.C.m\\[doctest\\] PASSED.*status=0"
+  FAIL_REGULAR_EXPRESSION "did not pass")
+
+# the standard library is not doctested: a directory holding a copy of lib/heapq.py (a module
+# the VM provides) collects nothing, the run finds no test (exit 5)
+ADD_TEST(
+  NAME lython_tests_doctest_stdlib
+  WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
+  COMMAND ${CMAKE_COMMAND} -E env
+          sh -c "mkdir -p '${CMAKE_CURRENT_BINARY_DIR}/stdlib_copy'; cp '${CMAKE_SOURCE_DIR}/lib/heapq.py' '${CMAKE_CURRENT_BINARY_DIR}/stdlib_copy/heapq.py'; \"$0\" tests '${CMAKE_CURRENT_BINARY_DIR}/stdlib_copy'; echo status=$?"
+    ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/lython
+)
+SET_TESTS_PROPERTIES(lython_tests_doctest_stdlib PROPERTIES
+  PASS_REGULAR_EXPRESSION "^no tests found.*status=5"
+  FAIL_REGULAR_EXPRESSION "doctest")
 
 # --strict: a file sema rejects is reported and not run (its tests are not collected), the exit
 # status is 2; the other files still run
@@ -1056,3 +1369,4 @@ SET_PROPERTY(TEST pool buffer meta rvm rvm_capabilities rvm_threads sema
   rvm_threads.RVM_concurrent_vms_gc_stress.part2 rvm_threads.RVM_concurrent_vms_gc_stress.part3
   rvm_threads.RVM_concurrent_vms_gc_stress.part4
   APPEND PROPERTY LABELS threads)
+

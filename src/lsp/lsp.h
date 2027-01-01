@@ -15,6 +15,12 @@
 //    node, so the hover is about the scope the name was resolved in (a local, a parameter or a
 //    method of the same name as a module function shows its own type); the type of a `def` / `class`
 //    is the one sema bound to that definition
+//  * the navigation: `textDocument/definition` and `textDocument/references`
+//    (src/lsp/navigation.cpp)
+//    answer the definition the word under the cursor is bound to, and the places where that
+//    definition is used. The word is read by the same pass the hover reads it with, and a binding
+//    whose value belongs to another module (an import) is answered from that module
+//
 //
 // The methods are registered on the dispatcher of the transport (`register_lsp_methods`,
 // src/cli/commands/tooling.cpp): the server itself stays the JSON-RPC transport.
@@ -60,10 +66,20 @@ struct LspRange {
     LspPosition end;
 };
 
+// the path of a `file://` uri, its `%XX` escapes decoded; empty for any other uri (the uri of a
+// document is the name of its source: the directory of that path is where its imports are looked
+// for)
+std::string std_file_path(String const& uri);
+
 // the position of a lython location as an LSP position (false when the location is unknown)
 bool lsp_position(LythonPosition const& position, std::string const& text, LspPosition& out);
 // the LSP range of a lython range (false when its start is unknown)
 bool lsp_range(DiagnosticRange const& range, std::string const& text, LspRange& out);
+// the same with the lines of `text` split once by the caller (many ranges of one document)
+bool lsp_position(LythonPosition const& position, std::string const& text, Lines const& lines,
+                  LspPosition& out);
+bool lsp_range(DiagnosticRange const& range, std::string const& text, Lines const& lines,
+               LspRange& out);
 
 // the lython location of an LSP position (false when the position is outside the document)
 bool lython_position(LspPosition const& position, std::string const& text, LythonPosition& out);
@@ -72,6 +88,8 @@ bool lython_position(LspPosition const& position, std::string const& text, Lytho
 jsonrpc::Value position_json(LspPosition const& position);
 // a range as a JSON object ({"start": ..., "end": ...}), null when the range is unknown
 jsonrpc::Value range_json(DiagnosticRange const& range, std::string const& text);
+jsonrpc::Value range_json(DiagnosticRange const& range, std::string const& text,
+                          Lines const& lines);
 
 // the LSP severity of a lython severity: 1 error, 2 warning, 3 information, 4 hint
 int lsp_severity(Severity severity);
@@ -119,12 +137,22 @@ class DocumentStore
     // the analysis of a document (nullptr when it is not open or was never analysed)
     Document const* document(String const& uri) const;
 
+    // the uris of the open documents, in the order they were opened (textDocument/references
+    // looks the uses of a definition up in every document the server holds)
+    Array<String> opened_uris() const;
+
     // the diagnostics of a document, in the order sema sorted them
     Array<Diagnostic> const& diagnostics(String const& uri) const;
 
     // the paths the modules are looked up in (the import paths of the analysis)
     void          add_import_path(String const& path);
     Array<String> import_paths() const;
+
+    // the file a module the analysis imported was read from, empty when the server did not read
+    // it (a module of the runtime, a module that was not found). The AST of an imported module is
+    // owned by the importer, so its ranges are converted with that file, not with the text of the
+    // client (textDocument/definition answers a definition of another module from that module)
+    std::string module_file(String const& name) const;
 
     // the analysis of a document: the modules it imported are analysed by its own importer, the
     // modules of the register VM bound without a source (rvm::provides_module)
@@ -194,8 +222,65 @@ void register_document_methods(jsonrpc::Dispatcher& dispatcher,
 // --------------------------------------------------------------------------------------------
 // The requests
 
+// the word under the cursor: the node it is about, its identifier, its range in the document and
+// what it is (a parameter of a definition, a word of an import statement). One definition, in the
+// two translation units that read the word (src/lsp/hover.cpp for the hover, src/lsp/navigation.cpp
+// for the definition and the references): the hover and the navigation must answer the same word
+struct NameHit {
+    // the node under the cursor: a `Name`, an `Attribute`, the `FunctionDef` / `ClassDef` whose
+    // name is under the cursor, or the import statement a word of an import is on
+    Node const* node = nullptr;
+    // the identifier the word is: the name of a name or of an attribute, the name of a definition,
+    // the name of a parameter, the word of an import
+    StringRef id;
+    // the range of the word in the document (lython: lines from 1, columns in bytes)
+    DiagnosticRange range;
+    // the word is the name of a parameter of the definition `node`
+    bool parameter = false;
+    // the word is a word of an import statement (`import m`, `from m import x`, `from m import x
+    // as y`): it names a module or a name of that module, not a name of this document
+    bool imported_word = false;
+    // the word is the name of the module an import names (`import m`, `from m import x`): it is
+    // answered by the module itself, not by the name the import binds. False for the names of an
+    // import and for their aliases, which are answered by the definition they bind
+    bool module_word = false;
+
+    // the kinds of the words `name_at` reads, ordered from the strongest to the weakest: a word
+    // of an import is answered by the import whatever else is on the line, the name of a
+    // definition by the definition it names, an attribute by the attribute, a `Name` last of all
+    // (a `Name` is a use, the others are declarations). Of one kind the smallest word wins
+    enum WordKinds : int {
+        Import     = 0,
+        Definition = 1,
+        Attribute  = 2,
+        Name       = 3,
+        Count      = 4,
+    };
+    // the kind of the word the pass read (`WordKinds::Count`: no word yet) and its width in
+    // bytes: the two together order the candidates of the line
+    int kind        = WordKinds::Count;
+    int found_width = 0;
+};
+
+// the word under the cursor of a module at a lython location (a line from 1, a column in bytes):
+// the innermost name that covers it, the attribute of an `Attribute`, the name of a `def` /
+// `class`, a parameter on the line of its `def`, or a word of an import statement on that line
+NameHit name_at(Module* mod, bool analysed, LythonPosition const& position,
+                std::string const& text);
+
 // textDocument/hover: the type of the name under the cursor and the docstring of its definition
 // (markdown). Null when there is nothing to show
 jsonrpc::Value hover(DocumentStore& store, jsonrpc::Value const& params);
+
+// textDocument/definition: the definition of the word under the cursor, as an LSP Location
+// ({"uri": ..., "range": ...}). The answer is always an array: one location for one definition,
+// several for a name bound to more than one definition. Null (not an empty array) when the word
+// is not bound to a definition the server can locate
+jsonrpc::Value definition(DocumentStore& store, jsonrpc::Value const& params);
+
+// textDocument/references: the locations of every reference of the word under the cursor, as an
+// array of LSP Locations. `params.context.includeDeclaration` (false when it is absent) adds the
+// definition itself to the answer. Null when the word is not bound
+jsonrpc::Value references(DocumentStore& store, jsonrpc::Value const& params);
 
 }  // namespace lython

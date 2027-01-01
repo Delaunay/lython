@@ -38,6 +38,36 @@ the same order)::
 A program sema rejects on purpose (it tests the runtime errors) is listed in
 ``tests/sema/rvm_failures.txt``.
 
+Each of those ctests runs one program: ``rvm_test RVM_programs -c <name>`` selects the section
+named after the program. Catch2 runs *no* section when ``-c`` names none of them and the test case
+still passes, so a filter with a typo would go unnoticed; the program test cases record the
+sections they open (``require_section`` / ``require_a_section_ran``, ``tests/libtest.h``) and fail
+when a ``-c`` filter matched nothing. ``rvm_test.unknown_section`` runs
+``rvm_test RVM_programs -c lython_no_such_program`` with ``WILL_FAIL`` to keep that guard honest.
+
+The optimize level
+------------------
+
+``lython rvm -O`` compiles the program the way ``python -O`` does (``ANormalForm::optimize``,
+``VM::set_optimize``): the ``assert`` statements are left out by the lowering, so neither their
+test nor their message is evaluated, and ``__debug__`` is the constant ``False``, which drops an
+``if __debug__:`` block from the code. ``-OO`` is the second level (the docstrings are kept for
+now, and the asserts are gone like at level 1). ``sys.flags.optimize`` reports the level
+(``sys.flags.debug`` is CPython's ``-d`` parser flag and stays ``0``), and a thread started with
+``threads.Thread`` compiles its own code at the level of the VM that started it.
+``compile(source, filename, mode, flags, dont_inherit, optimize)`` takes the level per call (``-1``,
+the default, takes the level of the VM). ``lython repl -O`` does the same for the interactive
+session.
+
+The programs of ``tests/rvm/`` are compared against the output of CPython, so they are all run at
+the default level; ``TEST_CASE("RVM_optimize")`` (``tests/rvm_test.cpp``) runs the same small
+program at both levels, and the ctests ``lython_rvm_optimize``, ``lython_rvm_optimize_O``,
+``lython_rvm_optimize_OO`` and ``lython_rvm_optimize_dis`` run ``tests/cli/optimize.ly`` through
+the command line (``--dis -O`` shows the code the asserts left).
+
+``lython tests`` refuses ``-O`` and ``-OO``: a test suite compiled with them tests nothing, the
+asserts of the tests are gone (pytest has the same problem). See the note under "Assertions".
+
 
 Coverage
 --------
@@ -59,18 +89,27 @@ The test runner
 ---------------
 
 ``lython tests`` runs the tests of lython programs on the register VM: no pytest, no unittest.
-``lython test`` is the same command under a second name.
+``lython test`` is the same command under a second name. It runs both kinds of test in one run:
+the ``test_*`` functions of the test files and the **doctests**, the ``>>>`` examples of the
+docstrings and of the ``>>>`` blocks of the documents under the paths.
 
 .. code-block:: text
 
    lython tests [paths...] [-k <substring>] [-x] [-v] [--strict] [--no-stdlib] [--json <file>]
+
+``-O`` and ``-OO`` are refused by the runner (see "Assertions" below): a test suite compiled with
+them tests nothing, the asserts are left out.
 
 Discovery
 ^^^^^^^^^
 
 The runner walks the paths given on the command line (the current directory when none is given)
 and collects the files ``test_*.py`` and ``*_test.py``; a hidden directory, ``__pycache__``,
-``build`` and ``node_modules`` are not walked into.
+``build`` and ``node_modules`` are not walked into. The same walk collects the files that hold
+doctests: the ``*.py`` / ``*.ly`` sources (the ``>>>`` examples of their docstrings) and the
+``*.rst`` / ``*.md`` documents (their ``>>>`` blocks). The standard library is never doctested: a
+module the VM provides (``rvm::provides_module``) and anything under the directory of the standard
+library are left out.
 
 In each file the runner collects the module level functions ``test_*`` and the methods ``test_*``
 of the classes ``Test*`` that have no ``__init__``. The id of a test is ``file::test`` for a
@@ -92,6 +131,50 @@ function and ``file::Class::test`` for a method.
            assert 1 + 1 == 2
 
 The tests of a file run in the order they are written.
+
+Doctests
+^^^^^^^^
+
+Every docstring of every source file under the paths is a test of the same run, and so is every
+``>>>`` block of a ``.rst`` / ``.md`` document. One test item is made per docstring or per block,
+and its id names it:
+
+.. code-block:: text
+
+   pkg/mod.py::mod.Class.method[doctest]     a docstring (the qualname of what it documents)
+   docs/x.rst[doctest:42]                    a block of a document (42: the file line of its first >>>)
+
+.. code-block:: python
+
+   def add(a: int, b: int) -> int:
+       """Adds two numbers.
+
+       >>> add(2, 3)
+       5
+       """
+       return a + b
+
+The examples of a block are one session: they run in order, in a **copy** of the globals of the
+module (an example that binds a name does not change the module), and the value of an expression
+statement is printed the way the REPL does it. A block whose examples are all ``# doctest: +SKIP``
+is **skipped**; the directives of ``src/doctest/extract.h`` (``+ELLIPSIS``,
+``+NORMALIZE_WHITESPACE``, ``+SKIP``, ``+IGNORE_EXCEPTION_DETAIL``, ``<BLANKLINE>``) work as they
+do in CPython's ``doctest``.
+
+A doctest that did not pass reports the file and the line of the example, its source, then the
+unified diff of the expected and the actual output -- where a failed assert prints the values it
+compared::
+
+   F   tests/cli/tests/doctest_diff/test_doctest_diff.py::test_doctest_diff[doctest]
+         File "tests/cli/tests/doctest_diff/test_doctest_diff.py", line 5
+         1 + 1
+         @@ -1,1 +1,1 @@
+         -3
+         +2
+
+``-k`` matches the id of a doctest like any other: ``-k doctest`` runs the examples and none of
+the test functions, ``-k "not doctest"`` runs none of them. A directory with doctests and no
+``test_*`` file is a normal run: the exit status ``5`` means that neither kind was found.
 
 Assertions
 ^^^^^^^^^^
@@ -126,6 +209,11 @@ A chained comparison (``assert 1 < 3 < 2``) keeps the operands of no single comp
 reported like the assertions above. An ``AssertionError`` the program catches itself is not a
 failure of the test: the test returns and passes.
 
+The runner never compiles its files with ``-O``: an ``assert`` compiled away tests nothing, so
+``lython tests -O`` and ``lython tests -OO`` are refused with a usage error (exit status 2) before
+any file is collected. The programs themselves can be run optimized with ``lython rvm -O``, see
+the section "The optimize level" above.
+
 Outcomes
 ^^^^^^^^
 
@@ -142,8 +230,10 @@ Options
 
 ``-k <substring>``
     only run the tests whose id contains the substring; repeatable, a test runs when one of the
-    substrings matches. ``-x`` / ``--failfast`` stops at the first test that did not pass.
-    ``-v`` / ``--verbose`` lists each test (``id PASSED``, ``id FAILED``, ``id ERROR``).
+    substrings matches, ``not <substring>`` the ones whose id holds none of them.
+    ``-x`` / ``--failfast`` stops at the first test that did not pass.
+    ``-v`` / ``--verbose`` lists each test (``id PASSED``, ``id FAILED``, ``id ERROR``,
+    ``id SKIPPED``).
     ``--strict`` makes the sema diagnostics errors: a file sema rejects is not run (as
     ``lython rvm --strict``). ``--no-stdlib`` runs without the standard library, the VM core
     only.
@@ -156,7 +246,9 @@ Exit status
 ^^^^^^^^^^^
 
 Like pytest: ``0`` every test passed, ``1`` a test failed or errored, ``2`` a path could not be
-read or a file could not be collected, ``5`` no test was found.
+read or a file could not be collected, ``5`` no test was found. A file that could not be collected
+(a syntax error, a sema error under ``--strict``) is reported on stderr against the file, it is
+not run and the run exits ``2``; the other files of the run still run.
 
 .. code-block:: text
 
@@ -213,7 +305,8 @@ it is not known, like the diagnostics: a consumer can rely on the keys.
    }
 
 ``collected`` is the number of tests that ran; ``passed``, ``failed`` and ``errors`` count them
-by outcome. ``outcome`` is ``"passed"``, ``"failed"`` or ``"error"``; ``kind`` is ``"test"``.
+by outcome. ``outcome`` is ``"passed"``, ``"failed"``, ``"error"`` or ``"skipped"`` (a doctest
+whose examples are all ``# doctest: +SKIP``); ``kind`` is ``"test"`` or ``"doctest"``.
 ``message`` is the message of the exception of a test that did not pass (``null`` when it
 passed), ``traceback`` the traceback of the failure -- the entries ``vm.format_traceback`` makes,
 the file, the line, the source line and the carets, one entry per line, without the

@@ -22,6 +22,15 @@
 
 namespace lython {
 
+namespace {
+
+// a `String` as a `std::string` (the two are different string types here)
+std::string std_string(String const& text) {
+    return std::string(text.data(), text.size());
+}
+
+}  // namespace
+
 
 ImportLib* ImportLib::instance() {
     static ImportLib self;
@@ -223,6 +232,33 @@ bool ImportLib::is_imported(StringRef const& modulepath) const {
     return published_import(modulepath) != nullptr;
 }
 
+std::string ImportLib::module_file(StringRef const& modulepath) {
+    std::lock_guard<std::recursive_mutex> lock(mutex);
+    // the module of the host (lib/, the frozen modules of the register VM): the file its
+    // diagnostics show is the one the host gave it (ModuleSource::file)
+    if (is_runtime_module(modulepath)) {
+        if (read_source && read_host_source) {
+            ModuleSource source = read_source(str(modulepath));
+            return std_string(source.file);
+        }
+        return std::string();
+    }
+    // a module of the cache: the file it was read from, recorded when it was read
+    // (internal_importfile, importfile). A module the cache did not read from a file (one that was
+    // added by add_module, one that was not found) has none
+    return recorded_file(modulepath);
+}
+
+// the file a module of the cache was read from: the one recorded when it was read, not looked up
+// again. A module the cache did not read from a file has none
+std::string ImportLib::recorded_file(StringRef const& modulepath) const {
+    std::lock_guard<std::recursive_mutex> lock(mutex);
+    if (auto found = imported.find(str(modulepath)); found != imported.end()) {
+        return found->second.file;
+    }
+    return std::string();
+}
+
 // the mutex must be held
 ImportLib::ImportedLib* ImportLib::published_import(StringRef const& modulepath) const {
     auto found = imported.find(str(modulepath));
@@ -300,6 +336,8 @@ ImportLib::ImportedLib* ImportLib::importfile(StringRef const& modulepath) {
 
     Module* mod         = nullptr;
     bool    host_source = is_runtime_module(modulepath);
+    // the file the module is read from, recorded with it when it is published
+    std::string file;
     if (host_source) {
         // the modules the host provides (the standard library of the register VM): its source is
         // read when the embedding gave it, the module is otherwise one of unknown content
@@ -320,6 +358,8 @@ ImportLib::ImportedLib* ImportLib::importfile(StringRef const& modulepath) {
         std::size_t dot = name.find_last_of('.');
         mod->name       = name;
         mod->package    = dot != String::npos ? name.substr(0, dot) : String();
+        // the file the host gave the module is the one its diagnostics show
+        file = std_string(source.file);
     } else if (read_files) {
         // the module is parsed and analysed without the lock (sharing one AST between two
         // analyses is not an option). The paths are read under the lock, the sema of this module
@@ -329,11 +369,15 @@ ImportLib::ImportedLib* ImportLib::importfile(StringRef const& modulepath) {
             std::lock_guard<std::recursive_mutex> lock(mutex);
             paths = syspaths;
         }
-        mod = internal_importfile(modulepath, paths);
+        String filepath;
+        mod = internal_importfile(modulepath, paths, filepath);
         if (mod == nullptr) {
             kwwarn(outlog(), "Could not load file {}", modulepath);
             return nullptr;
         }
+        // the file the module was read from is recorded with it: the paths may have changed since,
+        // and the ranges of its AST are about that file (module_file)
+        file = std_string(filepath);
     } else {
         return nullptr;
     }
@@ -373,12 +417,14 @@ ImportLib::ImportedLib* ImportLib::importfile(StringRef const& modulepath) {
     importedlib.owns_mod     = true;
     importedlib.analysed     = true;
     importedlib.in_progress  = false;
+    importedlib.file         = std::move(file);
     release.published        = true;
     return &importedlib;
 }
 
-Module* ImportLib::internal_importfile(StringRef const& modulepath, Array<String> const& paths) {
-    String filepath = lookup_module(modulepath, paths);
+Module* ImportLib::internal_importfile(StringRef const& modulepath, Array<String> const& paths,
+                                       String& filepath) {
+    filepath = lookup_module(modulepath, paths);
     if (filepath.empty()) {
         return nullptr;
     }

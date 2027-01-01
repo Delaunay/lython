@@ -4,7 +4,10 @@
 
 namespace lython {
 
-// Run the tests of lython programs: no pytest, no unittest, the register VM.
+// Run the tests of lython programs: no pytest, no unittest, the register VM. Both kinds of test
+// are collected and run by this one command: the `test_*` functions of the test files, and the
+// doctests -- the `>>>` examples of the docstrings of every source file under the paths and the
+// `>>>` blocks of its .rst / .md documents.
 //
 //   lython tests [paths...] [-k <substring>] [-x] [-v] [--strict] [--no-stdlib]
 //
@@ -12,7 +15,15 @@ namespace lython {
 // `test_*.py` and `*_test.py`, then, in each of them, the module level functions `test_*` and
 // the methods `test_*` of the classes `Test*` that have no `__init__`. `setup_module` /
 // `teardown_module` and the `setup` / `teardown` methods of a class are run around the tests
-// they belong to.
+// they belong to. The same walk also collects the doctests of the `*.py` / `*.ly` files (their
+// docstrings) and of the `*.rst` / `*.md` files under the paths; the standard library is never
+// doctested.
+//
+// The id of a doctest is `pkg/mod.py::mod.Class.method[doctest]` for a docstring and
+// `docs/x.rst[doctest:42]` for a block of a document (42 is the file line of its first `>>>`).
+// They are tests of the same run: `-k doctest` runs the examples and none of the test functions,
+// `-x`, `-v` and `--strict` apply to them as they do to the rest, and a block whose examples are
+// all `# doctest: +SKIP` is skipped.
 //
 // Each test file gets its own VM, so the state of one file can not leak into another. A test
 // passes when it returns, fails on an AssertionError and errors on any other exception. A

@@ -12,6 +12,8 @@
 
 #include <filesystem>
 #include <fstream>
+#include <functional>
+#include <set>
 #include <string>
 
 namespace fs = std::filesystem;
@@ -59,12 +61,64 @@ json::Array const& member_array(json::Value const& value, char const* key) {
     return member->as_array();
 }
 
+// the members of a document, read one after the other: the values of an array are not const, so
+// the members are looked up through a const cast (`json::Value::find` is const only, and the
+// references it returns outlive the temporary the caller may have made of the member above)
+json::Value& member_of(json::Value const& value, char const* key) {
+    json::Value const* member = value.find(key);
+    REQUIRE(member != nullptr);
+    return const_cast<json::Value&>(*member);
+}
+
+// the array of a member of a JSON object, by reference
+json::Array& member_list(json::Value const& value, char const* key) {
+    json::Value& member = member_of(value, key);
+    REQUIRE(member.is_array());
+    return member.as_array();
+}
+
+// the array of a member that holds an array of nodes: the export writes a single node as the node
+// itself, so the caller reads the one node case as well (the array is built here, so it is held by
+// the caller)
+json::Array node_list(json::Value const& value, char const* key) {
+    json::Value& member = member_of(value, key);
+    if (member.is_array()) return member.as_array();
+    REQUIRE(member.is_object());
+    json::Array one = json::Array();
+    one.push_back(member);
+    return one;
+}
+
+// the kind of a node, or a marker when the value is not a node
+std::string kind_of(json::Value const& value);
+
 // the text of a member of a JSON object (an absent or a non string member fails the REQUIRE)
 std::string member_text(json::Value const& value, char const* key) {
     json::Value const* member = value.find(key);
     REQUIRE(member != nullptr);
-    REQUIRE(member->is_string());
+    if (!member->is_string()) {
+        FAIL("member '" << key << "' is not a string (a node? kind=" << kind_of(value) << ")");
+        return {};
+    }
     return member->as_string();
+}
+
+// the kind of a node, or a marker when the value is not a node
+std::string kind_of(json::Value const& value) {
+    if (!value.is_object()) {
+        return "<not an object>";
+    }
+    json::Value const* kind = value.find("kind");
+    if (kind == nullptr || !kind->is_string()) {
+        return "<not a node>";
+    }
+    return kind->as_string();
+}
+
+// the text of a JSON value that is a string itself (an array of names, a list of codes)
+std::string text_of(json::Value const& value) {
+    REQUIRE(value.is_string());
+    return value.as_string();
 }
 
 }  // namespace
@@ -396,11 +450,14 @@ TEST_CASE("MCP_tool_diagnostics") {
 
     SECTION("the tool table and the call") {
         json::Array tools = tool_descriptions();
-        // the table of the server: `outline`, `show` and `diagnostics`, every one with its schema
-        REQUIRE(tools.size() == 3);
+        // the table of the server: `outline`, `show`, `diagnostics`, `type_of` and `ast`, every one
+        // with its schema
+        REQUIRE(tools.size() == 5);
         REQUIRE(member_text(tools[0], "name") == "outline");
         REQUIRE(member_text(tools[1], "name") == "show");
         REQUIRE(member_text(tools[2], "name") == "diagnostics");
+        REQUIRE(member_text(tools[3], "name") == "type_of");
+        REQUIRE(member_text(tools[4], "name") == "ast");
         for (json::Value const& tool: tools) {
             REQUIRE_FALSE(member_text(tool, "description").empty());
         }
@@ -418,6 +475,21 @@ TEST_CASE("MCP_tool_diagnostics") {
         json::Value const& show_schema = *tools[1].find("inputSchema");
         REQUIRE(member_text(*show_schema.find("properties")->find("symbol"), "type") == "string");
 
+        json::Value const& type_schema = *tools[3].find("inputSchema");
+        json::Value const& type_properties = *type_schema.find("properties");
+        REQUIRE(member_text(*type_properties.find("file"), "type") == "string");
+        REQUIRE(member_text(*type_properties.find("line"), "type") == "integer");
+        REQUIRE(member_text(*type_properties.find("col"), "type") == "integer");
+        REQUIRE(member_text(*type_properties.find("symbol"), "type") == "string");
+        // the parameters are all optional: a call gives either a position or a symbol
+        REQUIRE(type_schema.find("required")->as_array().empty());
+
+        // `ast` reads one file: its only parameter is required
+        json::Value const& ast_schema = *tools[4].find("inputSchema");
+        REQUIRE(member_text(*ast_schema.find("properties")->find("file"), "type") == "string");
+        REQUIRE(member_array(ast_schema, "required").size() == 1);
+        REQUIRE(text_of(ast_schema.find("required")->as_array()[0]) == "file");
+
         Workspace workspace(fixture_root());
         json::Value call = json::parse(R"({"name": "diagnostics",
                                           "arguments": {"file": "clean.py"}})");
@@ -432,6 +504,95 @@ TEST_CASE("MCP_tool_diagnostics") {
         json::Value unknown = tool_call(workspace, json::parse(R"({"name": "nope"})"));
         REQUIRE(unknown.find("isError")->as_bool());
         REQUIRE(member_text(unknown.find("content")->as_array()[0], "text") == "unknown tool: nope");
+    }
+}
+
+TEST_CASE("MCP_tool_ast") {
+    outlog().disable_all();
+
+    // the AST of one file of the workspace as the JSON document of src/ast_json.h: the ids are the
+    // ones the parser gave the analysis the workspace keeps, so they are the ones `outline` and
+    // `type_of` name
+    Workspace workspace(fixture_root());
+
+    SECTION("the document of a file") {
+        ToolResult result = tool_ast(workspace, json::parse(R"({"file": "clean.py"})"));
+
+        REQUIRE_FALSE(result.is_error);
+        REQUIRE(member_text(result.structured, "file") == "clean.py");
+        REQUIRE(result.structured.find("parsed")->as_bool());
+        // the summary counts the nodes of the document, not the nodes of the tree: the GC tree of
+        // the module also holds the nodes the analysis made (the type expressions, the temporaries),
+        // and the document of `VALUE = 1` holds six -- the module, the expression of the comment of
+        // the first line, the comment, the assign, the name it binds and the constant
+        REQUIRE(result.summary == "6 node(s)");
+
+        json::Value const& document = *result.structured.find("ast");
+        REQUIRE(member_text(document, "kind") == "Module");
+        REQUIRE(document.find("id")->as_int() == 1);
+        // the module holds the assign of `VALUE = 1`; the fields are the named ones, so `fields`
+        // maps a field name to its value
+        json::Array& body = member_list(member_of(document, "fields"), "body");
+        REQUIRE(body.size() == 2);
+        REQUIRE(member_text(body[1], "kind") == "Assign");
+        // the assign holds its target and its value, each written as the node itself: a field that
+        // holds one node is the node, a field that holds several is an array of them
+        json::Object const& assign_fields = member_of(body[1], "fields").as_object();
+        json::Array targets = node_list(assign_fields, "targets");
+        REQUIRE(targets.size() == 1);
+        REQUIRE(member_text(targets[0], "kind") == "Name");
+        // the name the assign binds is written with the type sema gave it
+        REQUIRE(member_text(targets[0], "type") == "i32");
+        json::Array value = node_list(assign_fields, "value");
+        REQUIRE(member_text(value[0], "kind") == "Constant");
+        // the ids of the document are unique: the module, the comment and its expression, the
+        // assign, the name it binds and the constant. The walk goes through the nodes: a field that
+        // holds one node is the node, a field that holds several is an array of them, and a field
+        // that holds a value that is not a node (a name, a number) has no `kind`
+        std::set<int64> ids;
+        std::function<void(json::Value const&)> collect = [&](json::Value const& value) {
+            if (value.is_object()) {
+                if (value.find("kind") != nullptr) {
+                    json::Value const* id = value.find("id");
+                    REQUIRE(id != nullptr);
+                    REQUIRE(id->is_int());
+                    ids.insert(id->as_int());
+                    json::Object const& fields = member_of(value, "fields").as_object();
+                    for (auto const& member: fields) {
+                        collect(member.second);
+                    }
+                    return;
+                }
+                // not a node: an object of plain values (a range, a position)
+                for (auto const& member: value.as_object()) {
+                    collect(member.second);
+                }
+                return;
+            }
+            if (value.is_array()) {
+                for (auto const& item: value.as_array()) {
+                    collect(item);
+                }
+            }
+        };
+        collect(document);
+        REQUIRE(ids.size() == 6);
+        // the ids are the ones the parser gave the analysis: the module is the first node
+        REQUIRE(member_of(document, "id").as_int() == 1);
+    }
+
+    SECTION("a file that did not parse, and a file the workspace refuses") {
+        ToolResult broken = tool_ast(workspace, json::parse(R"({"file": "syntax.py"})"));
+        REQUIRE(broken.is_error);
+        REQUIRE(broken.summary.find("syntax errors") != std::string::npos);
+
+        ToolResult outside = tool_ast(workspace, json::parse(R"({"file": "/etc/passwd"})"));
+        REQUIRE(outside.is_error);
+        REQUIRE(outside.summary.find("outside the workspace") != std::string::npos);
+
+        ToolResult missing = tool_ast(workspace, json::parse(R"({})"));
+        REQUIRE(missing.is_error);
+        REQUIRE(missing.summary.find("'file'") != std::string::npos);
     }
 }
 
@@ -466,7 +627,8 @@ TEST_CASE("MCP_tool_outline_show") {
         REQUIRE(member_text(classes[1], "signature") == "Inner()");
 
         json::Array const& functions = member_array(result.structured, "functions");
-        REQUIRE(functions.size() == 5);
+        // `top`, `use` (the call `type_of` reads a position of) and the four shapes of a signature
+        REQUIRE(functions.size() == 6);
         REQUIRE(member_text(functions[0], "name") == "top");
         REQUIRE(member_text(functions[0], "qualified_name") == "pkg.mod.top");
         REQUIRE(functions[0].find("lineno")->as_int() == 15);
@@ -474,14 +636,18 @@ TEST_CASE("MCP_tool_outline_show") {
         REQUIRE(member_text(functions[0], "signature") == "(z)");
         // the markers of python's own signature are their own elements of the signature:
         // `def f(a, /, b)` is `(a, /, b)`, `def f(a, /)` is `(a, /)`, `def f(*, b)` is `(*, b)`
-        REQUIRE(member_text(functions[1], "name") == "posonly");
-        REQUIRE(member_text(functions[1], "signature") == "(a, /, b)");
-        REQUIRE(member_text(functions[2], "name") == "only");
-        REQUIRE(member_text(functions[2], "signature") == "(a, /)");
-        REQUIRE(member_text(functions[3], "name") == "kwonly");
-        REQUIRE(member_text(functions[3], "signature") == "(*, b)");
-        REQUIRE(member_text(functions[4], "name") == "both");
-        REQUIRE(member_text(functions[4], "signature") == "(a, /, *, b)");
+        REQUIRE(member_text(functions[1], "name") == "use");
+        REQUIRE(member_text(functions[1], "qualified_name") == "pkg.mod.use");
+        REQUIRE(member_text(functions[1], "signature") == "()");
+        REQUIRE(functions[1].find("end_lineno")->as_int() == 27);
+        REQUIRE(member_text(functions[2], "name") == "posonly");
+        REQUIRE(member_text(functions[2], "signature") == "(a, /, b)");
+        REQUIRE(member_text(functions[3], "name") == "only");
+        REQUIRE(member_text(functions[3], "signature") == "(a, /)");
+        REQUIRE(member_text(functions[4], "name") == "kwonly");
+        REQUIRE(member_text(functions[4], "signature") == "(*, b)");
+        REQUIRE(member_text(functions[5], "name") == "both");
+        REQUIRE(member_text(functions[5], "signature") == "(a, /, *, b)");
 
         json::Array const& methods = member_array(result.structured, "methods");
         REQUIRE(methods.size() == 2);
@@ -501,7 +667,7 @@ TEST_CASE("MCP_tool_outline_show") {
         REQUIRE(member_text(variables[0], "qualified_name") == "pkg.mod.C.x");
         REQUIRE(variables[0].find("lineno")->as_int() == 5);
         REQUIRE(member_text(variables[1], "qualified_name") == "pkg.mod.VALUE");
-        REQUIRE(variables[1].find("lineno")->as_int() == 37);
+        REQUIRE(variables[1].find("lineno")->as_int() == 48);
 
         // the members of `object` are not listed: the class holds what its own body defines
         for (json::Value const& entry: methods) {
@@ -543,8 +709,8 @@ TEST_CASE("MCP_tool_outline_show") {
         ToolResult result = tool_show(workspace, json::parse(R"({"symbol": "pkg.mod.VALUE"})"));
         REQUIRE_FALSE(result.is_error);
         REQUIRE(member_text(result.structured, "qualified_name") == "pkg.mod.VALUE");
-        REQUIRE(result.structured.find("lineno")->as_int() == 37);
-        REQUIRE(result.structured.find("end_lineno")->as_int() == 37);
+        REQUIRE(result.structured.find("lineno")->as_int() == 48);
+        REQUIRE(result.structured.find("end_lineno")->as_int() == 48);
         REQUIRE(member_text(result.structured, "source") == "VALUE = 1");
     }
 
@@ -601,5 +767,422 @@ TEST_CASE("MCP_tool_outline_show") {
                                            R"({"name": "show", "arguments": {"symbol": "C.m"}})"));
         REQUIRE(show.find("isError")->as_bool() == false);
         REQUIRE(member_text(*show.find("structuredContent"), "qualified_name") == "pkg.mod.C.m");
+    }
+}
+
+TEST_CASE("MCP_tool_type_of") {
+    outlog().disable_all();
+
+    Workspace workspace(fixture_root());
+
+    // the document of a call, as `json::dump` writes it (python's encoder layout)
+    auto call = [&](std::string const& arguments) {
+        json::Object params;
+        params.emplace_back("name", json::Value("type_of"));
+        params.emplace_back("arguments", json::parse(arguments));
+        return tool_call(workspace, json::parse(json::dump(json::Value(std::move(params)))));
+    };
+
+    SECTION("the type of the name at a position") {
+        ToolResult result = tool_type_of(workspace, json::parse(
+                                           R"({"file": "pkg/mod.py", "line": 48, "col": 0})"));
+        REQUIRE_FALSE(result.is_error);
+        // the document of the answer, in the order the tool writes it. The qualified name is the
+        // one of the module level definition the name is: `VALUE = 1` of line 48
+        REQUIRE(json::dump(result.structured) ==
+                R"({"type": "i32", "qualified_name": "pkg.mod.VALUE", "file": "pkg/mod.py", )"
+                R"("lineno": 48, "col": 0, "symbol": "VALUE"})");
+        REQUIRE(result.summary == "i32");
+
+        // the annotation of a parameter: the name of the annotation itself is the type
+        ToolResult annotation = tool_type_of(workspace, json::parse(
+                                           R"({"file": "pkg/mod.py", "line": 7, "col": 19})"));
+        REQUIRE_FALSE(annotation.is_error);
+        REQUIRE(member_text(annotation.structured, "type") == "Type");
+        REQUIRE(member_text(annotation.structured, "symbol") == "int");
+        // `int` is a builtin, not a symbol of the module: the qualified name is empty rather than
+        // the name of a module binding that only shares its text
+        REQUIRE(member_text(annotation.structured, "qualified_name") == "");
+        REQUIRE(annotation.structured.find("lineno")->as_int() == 7);
+        REQUIRE(annotation.structured.find("col")->as_int() == 19);
+
+        // the name of a call is the name it is called on (`top` of `top(v)`, line 26): a use is not
+        // a definition, so it has no qualified name - the symbol of the file is asked for by its
+        // name (`{"symbol": "pkg.mod.top"}`)
+        ToolResult called = tool_type_of(workspace, json::parse(
+                                             R"({"file": "pkg/mod.py", "line": 26, "col": 4})"));
+        REQUIRE_FALSE(called.is_error);
+        REQUIRE(member_text(called.structured, "type") == "(None) -> None");
+        REQUIRE(member_text(called.structured, "qualified_name") == "");
+        REQUIRE(member_text(called.structured, "symbol") == "top");
+
+        // the name passed to a call: the type of the parameter it is passed to. The argument of a
+        // call is a name of the file when it is written as one (a literal is a Constant, not a
+        // name), and a local of a function is not a symbol of the module
+        ToolResult argument = tool_type_of(workspace, json::parse(
+                                                  R"({"file": "pkg/mod.py", "line": 26, "col": 8})"));
+        REQUIRE_FALSE(argument.is_error);
+        REQUIRE(member_text(argument.structured, "type") == "int");
+        REQUIRE(member_text(argument.structured, "symbol") == "v");
+        REQUIRE(member_text(argument.structured, "qualified_name") == "");
+
+        // a file of its own: a module level variable and a call of a function defined below it
+        std::string root = scratch_root("lython_mcp_type_of_call");
+        write_file(root + "/c.py",
+                   "def g():\n"
+                   "    return 1\n"
+                   "\n"
+                   "\n"
+                   "W = 2\n"
+                   "\n"
+                   "\n"
+                   "def h():\n"
+                   "    return 2\n"
+                   "\n"
+                   "\n"
+                   "h()\n");
+
+        Workspace calls(root);
+        // the definition of a variable is its own symbol: `W` of `W = 2` (line 5)
+        ToolResult variable = tool_type_of(
+                calls, json::parse(R"({"file": "c.py", "line": 5, "col": 0})"));
+        REQUIRE_FALSE(variable.is_error);
+        REQUIRE(member_text(variable.structured, "symbol") == "W");
+        REQUIRE(member_text(variable.structured, "qualified_name") == "c.W");
+
+        // the name of a call is the name it is called on: `h` of `h()` (line 12) is a use of the
+        // function the module defines, so it has no qualified name - the symbol of the file is
+        // asked for by its name (`{"symbol": "c.h"}`)
+        ToolResult below = tool_type_of(
+                calls, json::parse(R"({"file": "c.py", "line": 12, "col": 0})"));
+        REQUIRE_FALSE(below.is_error);
+        REQUIRE(member_text(below.structured, "type") == "() -> i32");
+        REQUIRE(member_text(below.structured, "symbol") == "h");
+        REQUIRE(member_text(below.structured, "qualified_name") == "");
+
+        // the symbol of that function is asked for by its name, and it is the one `outline` and
+        // `show` answer for
+        ToolResult named = tool_type_of(
+                calls, json::parse(R"({"file": "c.py", "symbol": "c.h"})"));
+        REQUIRE_FALSE(named.is_error);
+        REQUIRE(member_text(named.structured, "qualified_name") == "c.h");
+
+        fs::remove_all(root);
+    }
+
+    SECTION("the walk reaches every shape of statement") {
+        // the names are collected by walking the children the parser linked into the module: a
+        // statement the walk does not reach would answer "no name at that position" for its names
+        std::string root = scratch_root("lython_mcp_type_of_shapes");
+        write_file(root + "/shapes.py",
+                   "import os\n"
+                   "from typing import Any as A\n"
+                   "type Alias = int\n"
+                   "del os\n"
+                   "assert Alias, 'a'\n"
+                   "with open('f') as fh:\n"
+                   "    pass\n"
+                   "try:\n"
+                   "    pass\n"
+                   "except ValueError as exc:\n"
+                   "    raise RuntimeError('r') from exc\n"
+                   "else:\n"
+                   "    pass\n"
+                   "finally:\n"
+                   "    pass\n"
+                   "while False:\n"
+                   "    break\n"
+                   "for i in range(3):\n"
+                   "    pass\n"
+                   "if False:\n"
+                   "    pass\n"
+                   "elif True:\n"
+                   "    pass\n"
+                   "else:\n"
+                   "    pass\n"
+                   "match 1:\n"
+                   "    case 2 | 3 as guard:\n"
+                   "        pass\n"
+                   "    case [first, *rest]:\n"
+                   "        pass\n"
+                   "    case Point(x=0, y=1):\n"
+                   "        pass\n"
+                   "    case {'k': val}:\n"
+                   "        pass\n"
+                   "    case _:\n"
+                   "        pass\n"
+                   "lambda q: q\n"
+                   "(a := 4)\n"
+                   "yield 1\n"
+                   "[n for n in range(3)]\n"
+                   "{k: v for k, v in []}\n"
+                   "f'{a}'\n"
+                   "await g\n"
+                   "global Alias\n"
+                   "del fh\n");
+
+        Workspace shapes(root);
+        auto type_at = [&](int line, int col) {
+            std::string params = "{\"file\": \"shapes.py\", \"line\": " + std::to_string(line) +
+                                 ", \"col\": " + std::to_string(col) + "}";
+            ToolResult result = tool_type_of(shapes, json::parse(params));
+            REQUIRE_FALSE(result.is_error);
+            return std::string(result.summary);
+        };
+
+        // the target of a `with ... as` (6, 18), the type of an `except ValueError as exc`
+        // (10, 7), the target of a `for` (18, 4), the element of a comprehension (40, 7)
+        REQUIRE(type_at(6, 18) == "unknown");
+        REQUIRE(type_at(10, 7) == "Type");
+        REQUIRE(type_at(18, 4) == "int");
+        REQUIRE(type_at(40, 7) == "int");
+
+        // a position of a pattern answers no name: the value of a mapping pattern is a Constant,
+        // and the capture of a `case ... as` and the elements of a sequence pattern are not
+        // `Name` nodes of this AST (the parser keeps them as patterns)
+        ToolResult pattern = tool_type_of(
+                shapes, json::parse(R"({"file": "shapes.py", "line": 33, "col": 12})"));
+        REQUIRE(pattern.is_error);
+        REQUIRE(pattern.summary == "no name at that position");
+
+        // the target of an augmented assign and the name of a subscript, in a function of their
+        // own (a `yield` and an `await` are not statements of a module)
+        std::string second = scratch_root("lython_mcp_type_of_shapes2");
+        write_file(second + "/more.py",
+                   "def g():\n"
+                   "    n = 1\n"
+                   "    n += 2\n"
+                   "    return n[0].attr\n");
+        Workspace more(second);
+        auto type_more = [&](int line, int col) {
+            std::string params = "{\"file\": \"more.py\", \"line\": " + std::to_string(line) +
+                                 ", \"col\": " + std::to_string(col) + "}";
+            ToolResult result = tool_type_of(more, json::parse(params));
+            REQUIRE_FALSE(result.is_error);
+            return std::string(result.summary);
+        };
+        REQUIRE(type_more(3, 4) == "i32");
+        REQUIRE(type_more(4, 11) == "i32");
+
+        fs::remove_all(root);
+        fs::remove_all(second);
+    }
+
+    SECTION("the innermost name of a position is the one answered for") {
+        // two names whose ranges hold the same position: the smallest one wins
+        Name outer;
+        outer.id             = StringRef("outer");
+        outer.lineno         = 3;
+        outer.col_offset     = 0;
+        outer.end_lineno     = 3;
+        outer.end_col_offset = 8;
+
+        Name inner;
+        inner.id             = StringRef("inner");
+        inner.lineno         = 3;
+        inner.col_offset     = 2;
+        inner.end_lineno     = 3;
+        inner.end_col_offset = 5;
+
+        std::vector<Name*> names{&outer, &inner};
+        REQUIRE(name_at(names, 3, 4) == &inner);
+        // outside the range of the inner one, the outer one holds the position
+        REQUIRE(name_at(names, 3, 0) == &outer);
+        REQUIRE(name_at(names, 3, 7) == &outer);
+        // the end of the inner one is exclusive
+        REQUIRE(name_at(names, 3, 5) == &outer);
+        // the line is python's 1-based one and the column is 0-based, the end exclusive
+        REQUIRE(name_at(names, 2, 4) == nullptr);
+        REQUIRE(name_at(names, 3, 8) == nullptr);
+
+        // a name alone, without an end, holds every column of its line past its start
+        Name open;
+        open.id         = StringRef("open");
+        open.lineno     = 3;
+        open.col_offset = 2;
+        open.end_lineno = 3;
+        std::vector<Name*> alone{&open};
+        REQUIRE(name_at(alone, 3, 2) == &open);
+        REQUIRE(name_at(alone, 3, 40) == &open);
+        REQUIRE(name_at(alone, 3, 1) == nullptr);
+    }
+
+    SECTION("a name that shadows a module variable is not that variable") {
+        std::string root = scratch_root("lython_mcp_type_of_scope");
+        write_file(root + "/s.py",
+                   "x: str = 'a'\n"
+                   "y = 2\n"
+                   "\n"
+                   "\n"
+                   "def g():\n"
+                   "    x: int = 1\n"
+                   "    return x\n"
+                   "\n"
+                   "\n"
+                   "z = x\n"
+                   "q = g()\n");
+
+        Workspace scoped(root);
+        // the module level `x` is a string and the symbol of the file it defines: `s.x`, the name
+        // `outline` and `show` answer for
+        ToolResult module_wide = tool_type_of(
+                scoped, json::parse(R"({"file": "s.py", "line": 1, "col": 0})"));
+        REQUIRE_FALSE(module_wide.is_error);
+        REQUIRE(member_text(module_wide.structured, "type") == "str");
+        REQUIRE(member_text(module_wide.structured, "symbol") == "x");
+        REQUIRE(member_text(module_wide.structured, "qualified_name") == "s.x");
+
+        // the `x` of the function is the local one: an int, and not the symbol of the module. The
+        // name is matched by where it is written, never by its text, so the local is not the `x` of
+        // the module that shadows it
+        ToolResult local = tool_type_of(scoped, json::parse(R"({"file": "s.py", "line": 6, "col": 4})"));
+        REQUIRE_FALSE(local.is_error);
+        REQUIRE(member_text(local.structured, "type") == "int");
+        REQUIRE(member_text(local.structured, "symbol") == "x");
+        REQUIRE(member_text(local.structured, "qualified_name") == "");
+
+        // the use of the local in the body of the function is the same answer
+        ToolResult used = tool_type_of(scoped, json::parse(R"({"file": "s.py", "line": 7, "col": 11})"));
+        REQUIRE_FALSE(used.is_error);
+        REQUIRE(member_text(used.structured, "type") == "int");
+        REQUIRE(member_text(used.structured, "qualified_name") == "");
+
+        // the use of the module variable at the bottom of the file is the module variable: the
+        // type is the one of the binding, not the one of the local that shadows it, and the name is
+        // not the symbol it is assigned to (`z` of `z = x`)
+        ToolResult shadowed = tool_type_of(scoped, json::parse(R"({"file": "s.py", "line": 10, "col": 4})"));
+        REQUIRE_FALSE(shadowed.is_error);
+        REQUIRE(member_text(shadowed.structured, "type") == "str");
+        REQUIRE(member_text(shadowed.structured, "symbol") == "x");
+        REQUIRE(member_text(shadowed.structured, "qualified_name") == "");
+
+        // the definition of a name is its own symbol: `q` of `q = g()` is `s.q`
+        ToolResult assigned = tool_type_of(scoped, json::parse(R"({"file": "s.py", "line": 11, "col": 0})"));
+        REQUIRE_FALSE(assigned.is_error);
+        REQUIRE(member_text(assigned.structured, "symbol") == "q");
+        REQUIRE(member_text(assigned.structured, "qualified_name") == "s.q");
+
+        // the `g` of that call is a use of the function the module defines: it is not a definition
+        // of its own, so it has no qualified name (the symbol of the file is asked for by its name)
+        ToolResult called = tool_type_of(scoped, json::parse(R"({"file": "s.py", "line": 11, "col": 4})"));
+        REQUIRE_FALSE(called.is_error);
+        REQUIRE(member_text(called.structured, "symbol") == "g");
+        REQUIRE(member_text(called.structured, "qualified_name") == "");
+
+        fs::remove_all(root);
+    }
+
+    SECTION("the type of one symbol") {
+        // by symbol over the workspace, the way `show` resolves it
+        ToolResult result = tool_type_of(workspace, json::parse(R"({"symbol": "C.m"})"));
+        REQUIRE_FALSE(result.is_error);
+        REQUIRE(member_text(result.structured, "type") == "(C, int, None) -> str");
+        REQUIRE(member_text(result.structured, "qualified_name") == "pkg.mod.C.m");
+        REQUIRE(member_text(result.structured, "file") == "pkg/mod.py");
+        REQUIRE(result.structured.find("lineno")->as_int() == 7);
+        REQUIRE(result.structured.find("col")->as_int() == 4);
+        REQUIRE(member_text(result.structured, "symbol") == "C.m");
+
+        // the same symbol asked for in one file
+        ToolResult one_file = tool_type_of(workspace, json::parse(
+                                               R"({"file": "pkg/mod.py", "symbol": "pkg.mod.C.x"})"));
+        REQUIRE_FALSE(one_file.is_error);
+        REQUIRE(member_text(one_file.structured, "type") == "i32");
+        REQUIRE(member_text(one_file.structured, "qualified_name") == "pkg.mod.C.x");
+
+        // a name sema does not type is "unknown": the target of an assign of a class body, which
+        // is not a binding of the module (the attribute of the class carries its type, but a
+        // variable without an annotation has none)
+        std::string root = scratch_root("lython_mcp_type_of_unknown");
+        write_file(root + "/u.py", "class C:\n    y = 1\n\n\n");
+
+        Workspace unknowns(root);
+        ToolResult unknown = tool_type_of(unknowns, json::parse(
+                                             R"({"file": "u.py", "line": 2, "col": 4})"));
+        REQUIRE_FALSE(unknown.is_error);
+        REQUIRE(member_text(unknown.structured, "type") == "unknown");
+        REQUIRE(member_text(unknown.structured, "symbol") == "y");
+
+        fs::remove_all(root);
+    }
+
+    SECTION("an unknown symbol is an isError result naming it") {
+        ToolResult result = tool_type_of(workspace, json::parse(R"({"symbol": "nope.nope"})"));
+        REQUIRE(result.is_error);
+        REQUIRE(result.summary == "unknown symbol: nope.nope");
+
+        ToolResult in_file = tool_type_of(workspace, json::parse(
+                                               R"({"file": "pkg/mod.py", "symbol": "nope"})"));
+        REQUIRE(in_file.is_error);
+        REQUIRE(in_file.summary == "unknown symbol: nope");
+    }
+
+    SECTION("a position outside every name is an isError result") {
+        ToolResult result = tool_type_of(workspace, json::parse(
+                                             R"({"file": "pkg/mod.py", "line": 1, "col": 0})"));
+        REQUIRE(result.is_error);
+        REQUIRE(result.summary == "no name at that position");
+
+        // a blank line of the file is not a name either
+        ToolResult comment = tool_type_of(workspace, json::parse(
+                                              R"({"file": "pkg/mod.py", "line": 21, "col": 4})"));
+        REQUIRE(comment.is_error);
+        REQUIRE(comment.summary == "no name at that position");
+    }
+
+    SECTION("a file that did not parse is an isError result") {
+        ToolResult result = tool_type_of(workspace, json::parse(
+                                             R"({"file": "syntax.py", "line": 3, "col": 11})"));
+        REQUIRE(result.is_error);
+        REQUIRE(result.summary.find("the file has syntax errors, its names have no type") !=
+                std::string::npos);
+        // the first record of the parser says why
+        REQUIRE(result.summary.find("SyntaxError") != std::string::npos);
+
+        // the same for a symbol of that file
+        ToolResult symbol = tool_type_of(workspace, json::parse(
+                                              R"({"file": "syntax.py", "symbol": "broken"})"));
+        REQUIRE(symbol.is_error);
+        REQUIRE(symbol.summary.find("the file has syntax errors") != std::string::npos);
+    }
+
+    SECTION("the parameters") {
+        ToolResult none = tool_type_of(workspace, json::parse(R"({})"));
+        REQUIRE(none.is_error);
+        REQUIRE(none.summary == "parameter 'file' is required");
+
+        ToolResult number = tool_type_of(workspace, json::parse(R"({"file": 5})"));
+        REQUIRE(number.is_error);
+        REQUIRE(number.summary == "parameter 'file' must be a string");
+
+        ToolResult line = tool_type_of(workspace, json::parse(
+                                            R"({"file": "pkg/mod.py", "line": 37})"));
+        REQUIRE(line.is_error);
+        REQUIRE(line.summary == "parameter 'col' is required with 'line'");
+
+        ToolResult column = tool_type_of(workspace,
+                                         json::parse(R"({"file": "pkg/mod.py", "line": 37, "col": "x"})"));
+        REQUIRE(column.is_error);
+        REQUIRE(column.summary == "parameter 'col' must be an integer");
+
+        // a file without a position and without a symbol: there is no name to answer for
+        ToolResult nothing = tool_type_of(workspace, json::parse(R"({"file": "pkg/mod.py"})"));
+        REQUIRE(nothing.is_error);
+        REQUIRE(nothing.summary == "give 'line'/'col' or 'symbol'");
+
+        ToolResult outside = tool_type_of(workspace, json::parse(
+                                              R"({"file": "/etc/passwd", "line": 1, "col": 0})"));
+        REQUIRE(outside.is_error);
+        REQUIRE(outside.summary.find("outside the workspace") != std::string::npos);
+    }
+
+    SECTION("the call of the tool through `tool_call`") {
+        json::Value answer = call(R"({"file": "pkg/mod.py", "symbol": "pkg.mod.C.x"})");
+        REQUIRE(answer.find("isError")->as_bool() == false);
+        REQUIRE(member_text(*answer.find("structuredContent"), "type") == "i32");
+
+        json::Value failed = call(R"({"symbol": "nope.nope"})");
+        REQUIRE(failed.find("isError")->as_bool());
+        REQUIRE(member_text(failed.find("content")->as_array()[0], "text") == "unknown symbol: nope.nope");
     }
 }

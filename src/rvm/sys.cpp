@@ -283,12 +283,18 @@ TValue textio_writelines(VM& vm, TValue bound, CallArgs const& args) {
     }
     std::vector<TValue> lines = vm.to_vector(args.pos[first]);
     PinVector           pinned(vm, lines);
+    // what the stream wrote (VM::count_output, the output limit of the sandbox)
+    std::size_t written = 0;
     for (TValue const& line: lines) {
         if (!line.is<String>()) {
             vm.raise(vm.b.TypeError, "write() argument must be str, not " + vm.type_name(line));
         }
+        // the output limit is checked before the write: a sandbox writes at most max_output bytes
+        vm.may_write(line.as<String>()->data.size());
+        written += line.as<String>()->data.size();
         stream_of(vm, self) << line.as<String>()->data;
     }
+    vm.count_output(written);
     return TValue::none();
 }
 
@@ -311,7 +317,10 @@ TValue buffer_write(VM& vm, TValue bound, CallArgs const& args) {
     TValue      name   = vm.getattr(self, vm.intern("name"));
     bool        is_err = vm.to_str(name) == "<stderr>";
     std::string const& bytes = data.as<Bytes>()->data;
+    // the output limit is checked before the write (VM::may_write)
+    vm.may_write(bytes.size());
     (is_err ? *vm.err : *vm.out) << bytes;
+    vm.count_output(bytes.size());
     return TValue::integer(int64_t(bytes.size()));
 }
 
@@ -357,7 +366,10 @@ TValue textio_write(VM& vm, TValue bound, CallArgs const& args) {
         vm.raise(vm.b.OSError, "not writable");
     }
     String* s = text.as<String>();
+    // the output limit is checked before the write (VM::may_write)
+    vm.may_write(s->data.size());
     stream_of(vm, self) << s->data;
+    vm.count_output(s->data.size());
     return TValue::integer(int64_t(s->length));
 }
 
@@ -1083,11 +1095,15 @@ void VM::init_sys() {
         g->table.set(str(name), obj(value));
     };
     TValue zero = TValue::integer(0);
+    // `optimize` follows the optimize level of the VM (VM::set_optimize); the structseq is made
+    // here, its fields are read when the program runs. `debug` is the -d parser flag of CPython
+    // and has nothing to do with -O: it stays 0
+    TValue const optimize_flag = TValue::integer(optimize);
     structseq("flags",
               {{"debug", zero},
                {"inspect", zero},
                {"interactive", zero},
-               {"optimize", zero},
+               {"optimize", optimize_flag},
                {"dont_write_bytecode", TValue::integer(1)},
                {"no_user_site", TValue::integer(1)},
                {"no_site", TValue::integer(1)},
@@ -1144,38 +1160,87 @@ void VM::init_sys() {
     modules->table.set(str("builtins"), obj(builtins_module));
 }
 
+// The optimize level of the code the VM compiles (python's -O / -OO): the asserts are stripped
+// by the lowering (ANormalForm::optimize, set by compile_code from CompileOptions::optimize)
+// and `__debug__` is false, so an `if __debug__:` block is gone from the compiled code too.
+// The runtime values follow: builtins.__debug__ and the debug / optimize fields of sys.flags.
+void VM::set_optimize(int level) {
+    optimize = level < 0 ? 0 : level;
+    if (builtins != nullptr) {
+        builtins->table.set(str("__debug__"), TValue::boolean(optimize == 0));
+    }
+    if (sys_module != nullptr) {
+        if (TValue* flags = sys_module->globals->table.find(str("flags"))) {
+            if (flags->is<Tuple>()) {
+                Tuple* value = flags->as<Tuple>();
+                // the fields are in the order init_sys gives them: optimize is the fourth
+                value->items[3] = TValue::integer(optimize);
+            }
+        }
+    }
+}
+
+// the directories the importer searches, in order. Once prepare_sys filled sys.path the live
+// list is the answer (the program may have appended a directory of its own); before it, the list
+// prepare_sys will build. The same list serves prepare_sys and the sema of `--strict`
+// (vm_provides_module), so the two cannot drift.
+std::vector<std::string> VM::search_path() {
+    std::vector<std::string> dirs;
+    if (sys_ready && sys_module != nullptr) {
+        // the live sys.path: its str items ('' is the current directory, like VM::import)
+        TValue sys_path;
+        if (TValue* v = sys_module->globals->table.find(str("path"))) {
+            sys_path = *v;
+        }
+        if (sys_path.is<List>()) {
+            for (TValue const& dir: sys_path.as<List>()->items) {
+                if (dir.is<String>()) {
+                    std::string const& text = dir.as<String>()->data;
+                    dirs.push_back(text.empty() ? "." : text);
+                }
+            }
+        }
+        return dirs;
+    }
+    dirs.insert(dirs.end(), path.begin(), path.end());
+    // LYTHONPATH: the directories of the modules of the user, like PYTHONPATH
+    char const* extra = allowed(Capability::Environment) ? std::getenv("LYTHONPATH") : nullptr;
+    if (extra != nullptr) {
+        std::string dirs_env = extra;
+        std::size_t start    = 0;
+        while (start <= dirs_env.size()) {
+            std::size_t end = std::min(dirs_env.find(':', start), dirs_env.size());
+            if (end > start) {
+                dirs.push_back(dirs_env.substr(start, end - start));
+            }
+            start = end + 1;
+        }
+    }
+    // the standard library, where CPython's sits: after the script and LYTHONPATH (the importer
+    // searches the directories before it first); a thread has it in `path`
+    std::string const& library = library_dir();
+    if (!library.empty() && std::find(dirs.begin(), dirs.end(), library) == dirs.end()) {
+        dirs.push_back(library);
+    }
+    if (std::find(dirs.begin(), dirs.end(), ".") == dirs.end()) {
+        dirs.push_back(".");
+    }
+    return dirs;
+}
+
 void VM::prepare_sys() {
     if (sys_ready) {
         return;
     }
-    sys_ready       = true;
-    TValue sys_path = sys_attr("path");
+    // the directories of the search path first (search_path reads the live sys.path once
+    // sys_ready is set), then the list itself
+    std::vector<std::string> dirs = search_path();
+    sys_ready                = true;
+    TValue                   sys_path = sys_attr("path");
     if (sys_path.is<List>()) {
         std::vector<TValue>& items = sys_path.as<List>()->items;
-        for (std::string const& dir: path) {
+        for (std::string const& dir: dirs) {
             items.push_back(str(dir));
-        }
-        // LYTHONPATH: the directories of the modules of the user, like PYTHONPATH
-        char const* extra = allowed(Capability::Environment) ? std::getenv("LYTHONPATH") : nullptr;
-        if (extra != nullptr) {
-            std::string dirs = extra;
-            std::size_t start = 0;
-            while (start <= dirs.size()) {
-                std::size_t end = std::min(dirs.find(':', start), dirs.size());
-                if (end > start) {
-                    items.push_back(str(dirs.substr(start, end - start)));
-                }
-                start = end + 1;
-            }
-        }
-        // the standard library, where CPython's sits: after the script and LYTHONPATH (the
-        // importer searches the directories before it first); a thread has it in `path`
-        std::string const& library = library_dir();
-        if (!library.empty() && std::find(path.begin(), path.end(), library) == path.end()) {
-            items.push_back(str(library));
-        }
-        if (std::find(path.begin(), path.end(), ".") == path.end()) {
-            items.push_back(str("."));
         }
     }
     // sys.executable: the interpreter (the host process), it needs the Environment capability
@@ -1243,11 +1308,16 @@ TValue VM::sys_attr(const char* name) {
 
 void VM::write_to(TValue file, std::string const& text) {
     if (file.same(sys_stdout)) {
+        // the output limit is checked before the write (VM::may_write)
+        may_write(text.size());
         *out << text;
+        count_output(text.size());
         return;
     }
     if (file.same(sys_stderr)) {
+        may_write(text.size());
         *err << text;
+        count_output(text.size());
         return;
     }
     TValue write = getattr(file, intern("write"));

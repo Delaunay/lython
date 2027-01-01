@@ -145,3 +145,115 @@ def f(p: Point, items: list[i32], t: tuple[i32, str], d: dict[str, f64]) -> f64:
 # >> error:: TypeError: Point() accepts 2 positional sub-patterns (3 given)
 # >> error:: TypeError: called match pattern must be a class
 # >> error:: TypeError: expression `bb` of type `str` is not compatible with expression `bad` of type `i32`
+
+# > 
+# >> code
+def never_matches(v: i32 | str) -> i32:
+    match v:
+        case f64(x):
+            return 0
+        case [a, b]:
+            return a
+        case {"k": a}:
+            return a
+        case 1.5:
+            return 1
+    return -1
+# <<
+
+# >> error:: TypeError: called match pattern must be a class
+
+# the keys of a mapping pattern are checked against the key type of the dict matched, the values
+# against its value type, and `**rest` is a dict like the subject
+# > 
+# >> code
+def mapping_keys(d: dict[str, i32]) -> i32:
+    match d:
+        case {"a": v, **rest}:
+            r: i32 = v
+            o: dict[str, i32] = rest
+            return r
+        case {1: v}:
+            # the key is not a str: the case does not match, it is not an error, and the value
+            # is not known either: the name bound to it keeps the type of its annotation
+            v: str = "s"
+            s: i32 = v
+            return 0
+    return -1
+# <<
+
+# >> error:: TypeError: expression `s` of type `i32` is not compatible with expression `v` of type `str`
+
+# a class pattern of a builtin type: a single positional sub-pattern captures the value matched,
+# narrowed to that type. `bool` is an integer: a case on a `bool | str` keeps the bool
+# > 
+# >> code
+def narrow_builtin(v: i32 | str) -> i32:
+    match v:
+        case int(x):
+            y: str = x
+            return 0
+        case str() as s:
+            t: i32 = s
+            return 1
+    return -1
+# <<
+
+# >> error:: TypeError: expression `y` of type `str` is not compatible with expression `x` of type `int`
+# >> error:: TypeError: expression `t` of type `i32` is not compatible with expression `s` of type `str`
+
+# a builtin class pattern that takes more than one positional sub-pattern: python raises
+# > 
+# >> code
+def narrow_builtin_arity(v: i32 | str) -> i32:
+    match v:
+        case int(a, b):
+            return 0
+    return -1
+# <<
+
+# >> error:: TypeError: int() accepts 1 positional sub-pattern (2 given)
+
+# a class pattern nested in an `as` or in an `|` is analysed against the type its own pattern
+# narrows the subject to already: `case str() | bytes() as sb` binds `sb` as a `str | bytes`,
+# `case 1 | 2 as t` on a `bool | int | str` keeps the subject (the pattern narrows nothing)
+# > 
+# >> code
+def narrow_or(v: i32 | str | bytes) -> i32:
+    match v:
+        case str() | bytes() as sb:
+            d: i32 = sb
+            return 0
+        case int() | float() as n:
+            e: str = n
+            return 1
+    return -1
+# <<
+
+# >> error:: TypeError: expression `d` of type `i32` is not compatible with expression `sb` of type `str | bytes`
+# >> error:: TypeError: expression `e` of type `str` is not compatible with expression `n` of type `i32`
+
+# > 
+# >> code
+def narrow_or_values(v: bool | int | str) -> i32:
+    match v:
+        case 1 | 2 as t:
+            f: str = t
+            return 0
+    return -1
+# <<
+
+# >> error:: TypeError: expression `f` of type `str` is not compatible with expression `t` of type `bool | int | str`
+
+# a mapping pattern on a subject that is not a mapping: the keys and the values are not known,
+# the sub-patterns are not typed and `rest` is a dict of unknown values
+# > 
+# >> code
+def mapping_unknown(d: dict[str, i32] | None) -> i32:
+    match d:
+        case {"a": v, **rest}:
+            r: i32 = v
+            o: dict[str, i32] | None = rest
+            return r
+    return -1
+# <<
