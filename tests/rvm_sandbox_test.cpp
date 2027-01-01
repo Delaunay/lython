@@ -976,6 +976,16 @@ TEST_CASE("RVM_sandbox_memory_grows_in_place") {
     REQUIRE(filled.reason == rvm::StopReason::Memory);
 }
 
+// a wall-clock bound is only meaningful where the clock is comparable: under the sanitizers the
+// same run is 3-5x slower (measured on the CI runner, ASan+UBSan), so the bound is scaled there
+#define LY_SANITIZED (defined(__has_feature) && __has_feature(address_sanitizer)) || \
+    (defined(__SANITIZE_ADDRESS__) && __SANITIZE_ADDRESS__) || defined(__has_address_sanitizer)
+#if LY_SANITIZED
+constexpr double SANDBOX_TIME_SCALE = 5.0;
+#else
+constexpr double SANDBOX_TIME_SCALE = 1.0;
+#endif
+
 // the heap of a program that grows to the cap is measured a handful of times per doubling of the
 // heap, not once per 4 KiB of it: reaching a 50 MB cap takes well under a second
 TEST_CASE("RVM_sandbox_memory_grows_fast") {
@@ -996,7 +1006,8 @@ TEST_CASE("RVM_sandbox_memory_grows_fast") {
     INFO(result.error);
     REQUIRE(!result.ok);
     REQUIRE(result.reason == rvm::StopReason::Memory);
-    REQUIRE(elapsed < 5);
+    // 0.9 s in Debug, 4.5 s under ASan+UBSan: the bound follows the build, not the machine
+    REQUIRE(elapsed < 5 * SANDBOX_TIME_SCALE);
 }
 
 // a `__del__` that loops for ever: the phase of the end of the program (VM::shutdown) runs the
