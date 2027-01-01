@@ -38,6 +38,29 @@ the same order)::
 A program sema rejects on purpose (it tests the runtime errors) is listed in
 ``tests/sema/rvm_failures.txt``.
 
+The optimize level
+------------------
+
+``lython rvm -O`` compiles the program the way ``python -O`` does (``ANormalForm::optimize``,
+``VM::set_optimize``): the ``assert`` statements are left out by the lowering, so neither their
+test nor their message is evaluated, and ``__debug__`` is the constant ``False``, which drops an
+``if __debug__:`` block from the code. ``-OO`` is the second level (the docstrings are kept for
+now, and the asserts are gone like at level 1). ``sys.flags.optimize`` reports the level
+(``sys.flags.debug`` is CPython's ``-d`` parser flag and stays ``0``), and a thread started with
+``threads.Thread`` compiles its own code at the level of the VM that started it.
+``compile(source, filename, mode, flags, dont_inherit, optimize)`` takes the level per call (``-1``,
+the default, takes the level of the VM). ``lython repl -O`` does the same for the interactive
+session.
+
+The programs of ``tests/rvm/`` are compared against the output of CPython, so they are all run at
+the default level; ``TEST_CASE("RVM_optimize")`` (``tests/rvm_test.cpp``) runs the same small
+program at both levels, and the ctests ``lython_rvm_optimize``, ``lython_rvm_optimize_O``,
+``lython_rvm_optimize_OO`` and ``lython_rvm_optimize_dis`` run ``tests/cli/optimize.ly`` through
+the command line (``--dis -O`` shows the code the asserts left).
+
+``lython tests`` refuses ``-O`` and ``-OO``: a test suite compiled with them tests nothing, the
+asserts of the tests are gone (pytest has the same problem). See the note under "Assertions".
+
 
 Coverage
 --------
@@ -64,6 +87,9 @@ The test runner
 .. code-block:: text
 
    lython tests [paths...] [-k <substring>] [-x] [-v] [--strict] [--no-stdlib] [--json <file>]
+
+``-O`` and ``-OO`` are refused by the runner (see "Assertions" below): a test suite compiled with
+them tests nothing, the asserts are left out.
 
 Discovery
 ^^^^^^^^^
@@ -125,6 +151,11 @@ stands; a line that is not one (a call spread over two lines, say) is prefixed w
 A chained comparison (``assert 1 < 3 < 2``) keeps the operands of no single comparison, so it is
 reported like the assertions above. An ``AssertionError`` the program catches itself is not a
 failure of the test: the test returns and passes.
+
+The runner never compiles its files with ``-O``: an ``assert`` compiled away tests nothing, so
+``lython tests -O`` and ``lython tests -OO`` are refused with a usage error (exit status 2) before
+any file is collected. The programs themselves can be run optimized with ``lython rvm -O``, see
+the section "The optimize level" above.
 
 Outcomes
 ^^^^^^^^

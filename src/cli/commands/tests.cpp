@@ -940,6 +940,15 @@ argparse::ArgumentParser* TestsCmd::parser() {
         .help("run without the standard library: the VM core only")
         .default_value(false)
         .implicit_value(true);
+    // -O / -OO are refused: a test suite compiled with them tests nothing (the asserts are gone)
+    p->add_argument("-O")
+        .help("refused: the runner keeps the asserts (see the note in docs/testing.rst)")
+        .default_value(false)
+        .implicit_value(true);
+    p->add_argument("-OO")
+        .help("refused, like -O")
+        .default_value(false)
+        .implicit_value(true);
     p->add_argument("--json")
         .metavar("file")
         .help("write the report as a JSON document to this file (stdout keeps the summary)")
@@ -989,6 +998,15 @@ int TestsCmd::main(argparse::ArgumentParser const& args) {
     options.strict   = args.get<bool>("--strict");
     options.no_stdlib = args.get<bool>("--no-stdlib");
     options.json_path = args.get<std::string>("--json");
+
+    // the runner compiles its files at the default optimize level: -O would compile the asserts of
+    // the tests away and every test would pass (pytest has the same problem). `nargs(any)` lets
+    // the parser reach the flags after a path (`lython tests a -O`)
+    if (args.get<bool>("-O") || args.get<bool>("-OO")) {
+        std::cerr << "lython " << name << ": -O is refused: a test suite compiled with it tests "
+                     "nothing, the asserts are left out\n";
+        return ExitStatus::Usage;
+    }
 
     // the coverage (cli/coverage_options.h): the `=` spellings of the ticket are read off the
     // command line (cli.cpp took them out of it before the parser saw them), the options argparse

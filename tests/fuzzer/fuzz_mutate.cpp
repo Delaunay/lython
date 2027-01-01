@@ -62,6 +62,19 @@ std::string trim_right(std::string line) {
     return line;
 }
 
+std::string trim_left(std::string line) {
+    std::size_t i = 0;
+    while (i < line.size() && (line[i] == ' ' || line[i] == '\t' || line[i] == '\r')) {
+        i++;
+    }
+    return line.substr(i);
+}
+
+// both sides: what a piece of a line reads as when it is written back into the line
+std::string trim(std::string line) {
+    return trim_left(trim_right(line));
+}
+
 // the word a line starts with (`return`, `break`, `def`, `print`, and also an indented
 // statement: `    return a + b` starts with the word `return`). `-1` when the line does not
 // start with a word (a comment, a blank line)
@@ -163,7 +176,7 @@ std::string annotated_value(std::string const& line) {
     if (equals == std::string::npos || equals < colon) {
         return "";
     }
-    std::string value = trim_right(line.substr(equals + 1));
+    std::string value = trim(line.substr(equals + 1));
     if (value.empty()) {
         return "";
     }
@@ -189,7 +202,7 @@ std::string annotation_of(std::string const& line) {
         return "";
     }
     std::string type = line.substr(colon + 1, equals - colon - 1);
-    type             = trim_right(type);
+    type             = trim(type);
     if (type.empty()) {
         return "";
     }
@@ -599,7 +612,9 @@ std::vector<std::pair<int, int>> arguments_of(std::string const& line, CallSite 
 // comma before it (`print(f1(i1, i0))` becomes `print(f1(i1))`), which is a missing positional
 // argument. The call must have two arguments or more: dropping the only one of a call is the
 // same break, but the call of a function of one argument reads `f1()` and the message names it,
-// while a call that keeps one argument names the one it lost. The last line with such a call
+// while a call that keeps one argument names the one it lost. The last line with such a call.
+// A program that never calls a user function with two arguments has no line of this shape and
+// the mutation is skipped on it (`tests/fuzz/cases/mutation_base.py` is one such program)
 Mutant call_arity(std::vector<std::string> const& lines, std::vector<std::string> const& functions) {
     if (functions.empty()) {
         return skipped(Mutation::CallArity, lines, -1);
@@ -652,24 +667,42 @@ Mutant drop_bracket(std::vector<std::string> const& lines) {
 }
 
 // `bad_indent`: one statement of a block is re-indented, one space too much (an unexpected
-// indent) or with a tab (a tab error). The first indented statement of the program, which is a
-// statement of a block that is not empty: dropping its indentation would leave the block of the
-// line before it without a body, which the parser reads as an `E-indentation` of another line.
-// The statement is the last of its block, so that the line after it closes the block and the
-// lexer reads the re-indented statement as an unexpected indent: a statement that is not the
-// last would leave the block reading the line after it as part of it
+// indent) or with a tab (a tab error). The statement is the last one of a block that has a
+// statement before it:
+//  - the line after it is less indented (or the program ends), so the block closes there and
+//    the re-indented statement is read as the start of a statement of its own -- an unexpected
+//    indent. A statement that is not the last one of its block would leave the block reading the
+//    line after it as part of it, which is a valid block;
+//  - a statement of the block comes before it. The first statement of a block *sets* the
+//    indentation of the block, so re-indenting it re-indents the whole block and the parser
+//    reads a block that is valid (measured: `def f(a: int) -> int:` / `     return a` parses)
+// A typed program whose every block holds a single statement has no line of that shape: the
+// module is a block too, so the fallback below re-indents a module-level statement that has a
+// module-level statement before it (measured: `i0: int = 0` / ` i2: int = 2` is an unexpected
+// indent, a space-indented `print(i2)` after a `def` is an unindent that does not match, a
+// tab-indented one is a tab error)
 Mutant bad_indent(std::vector<std::string> const& lines, bool tab) {
     for (int i = 0; i < int(lines.size()); i++) {
         std::string indent = indent_of(lines[i]);
         if (indent.empty() || lines[i].empty()) {
             continue;
         }
-        // the statement is the last one of its block: the line after it is a line of the module,
-        // or the end of the program. The extra space makes the block read the statement as a
-        // statement of its own, which is the `E-indentation` the mutation names. A statement
-        // that is not the last one of its block would leave the block reading the line after it
-        // as part of it, which is a valid block
-        if (i + 1 < int(lines.size()) && !lines[i + 1].empty()) {
+        // the statement is the last one of its block: the next line that is not blank is less
+        // indented, or there is none. A blank line is nothing, it is not read as part of a block
+        int next = i + 1;
+        while (next < int(lines.size()) && trim(lines[next]).empty()) {
+            next++;
+        }
+        if (next < int(lines.size()) && indent_of(lines[next]).size() >= indent.size()) {
+            continue;
+        }
+        // and a statement of the same block comes before it, so it is not the statement that
+        // opens the block
+        int previous = i - 1;
+        while (previous >= 0 && trim(lines[previous]).empty()) {
+            previous--;
+        }
+        if (previous < 0 || indent_of(lines[previous]).size() != indent.size()) {
             continue;
         }
         std::string mutated_line;
@@ -678,6 +711,22 @@ Mutant bad_indent(std::vector<std::string> const& lines, bool tab) {
         } else {
             mutated_line = indent + " " + lines[i].substr(indent.size());
         }
+        std::vector<std::string> mutated = replace_line(lines, i + 1, mutated_line);
+        Mutant mutant = made(Mutation::BadIndent, lines, i + 1, i + 1,
+                             tab ? "E-tab" : "E-indentation");
+        mutant.code   = join_lines(mutated);
+        return mutant;
+    }
+    // no indented block with two statements: the module is a block too, and a module-level
+    // statement with a module-level statement before it is the same shape
+    for (int i = 1; i < int(lines.size()); i++) {
+        if (lines[i].empty() || lines[i - 1].empty()) {
+            continue;
+        }
+        if (!indent_of(lines[i]).empty() || !indent_of(lines[i - 1]).empty()) {
+            continue;
+        }
+        std::string mutated_line = (tab ? std::string("\t") : std::string(" ")) + lines[i];
         std::vector<std::string> mutated = replace_line(lines, i + 1, mutated_line);
         Mutant mutant = made(Mutation::BadIndent, lines, i + 1, i + 1,
                              tab ? "E-tab" : "E-indentation");

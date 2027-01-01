@@ -96,15 +96,6 @@ void Parser::end_from(CommonAttributes* target, CommonAttributes const* node) {
     target->end_lineno     = node->end_lineno;
     target->end_col_offset = node->end_col_offset;
 }
-// the AST does not keep the parentheses, sema needs the ones of a yield (see Yield)
-static void parenthesized_yield(ExprNode* node) {
-    if (Yield* yield = cast<Yield>(node)) {
-        yield->parenthesized = true;
-    } else if (YieldFrom* yield = cast<YieldFrom>(node)) {
-        yield->parenthesized = true;
-    }
-}
-
 void Parser::set_parenthesized(CommonAttributes const* node, Token const& open) {
     // called after the closing parenthesis was consumed: ((a)) keeps the outer ones
     _parens[node] = Extent{open.line(), open.begin_col(), _last_token.line(), _last_token.end_col()};
@@ -1025,7 +1016,7 @@ ExprNode* Parser::parse_target(Node* parent, int depth) {
         // (a) is just a group
         if (!is_list && !comma && elts.size() == 1) {
             set_parenthesized(elts[0], start_tok);
-            parenthesized_yield(elts[0]);
+            elts[0]->parenthesized = true;  // `(yield)`, `(a if b else c)`, `(*a)`: an atom
             return elts[0];
         }
 
@@ -3264,6 +3255,8 @@ parse_comprehension_or_literal(Parser* parser, Node* parent, int tok, char kind,
             parser->take_bracket_comments(literal, start_tok.line(), none, literal->comments);
             empty = literal;
         }
+        // `()` is an atom: python suggests `==` for `f() = ()`
+        empty->parenthesized = true;
         parser->start_code_loc(empty, start_tok);
         parser->end_code_loc(empty, parser->token());
         parser->next_token();
@@ -3329,7 +3322,9 @@ parse_comprehension_or_literal(Parser* parser, Node* parent, int tok, char kind,
 
             ExprNode* group = p ? p : child;
             parser->set_parenthesized(group, start_tok);
-            parenthesized_yield(group);
+            // `(yield)`, `(a if b else c)`, `(*a)`, `(x for x in y)`: python's parser reads the
+            // group as an atom (`bitwise_or`), see ExprNode::parenthesized
+            group->parenthesized = true;
             return group;
         }
 

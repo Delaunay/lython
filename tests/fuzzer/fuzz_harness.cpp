@@ -288,9 +288,8 @@ Program replay_program(String const& rule, std::vector<int> const& path, int max
 namespace {
 
 // the body of `analyse`: the lexer, the parser and sema of `code`, the records copied into
-// `outcome` (the parser's first, then sema's). The module is owned by this function and freed
-// after its diagnostics were read and their `anchor` nulled: a `Diagnostic` copy never
-// outlives the module
+// `outcome` (the parser's first, then sema's). The module is deleted after its diagnostics were
+// read and their `anchor` nulled: a `Diagnostic` copy never outlives the module
 void analyse_into(Outcome& outcome, String const& code) {
     Str          reader_code = std::string(code.data(), code.size());
     StringBuffer reader(reader_code, String("fuzz.py"));
@@ -521,9 +520,6 @@ Program read_program(String const& file) {
     bool        body = false;
     while (std::getline(in, line)) {
         if (!body) {
-            // the header of `save_failure`: the rule and the seed of the program, the limits it
-            // was generated with and its decision path. A file that carries none of them (a
-            // checked-in case written by hand) keeps the defaults of `Program`
             if (line.rfind("# rule: ", 0) == 0) {
                 std::istringstream head(line.substr(7));
                 std::string        rule;
@@ -556,9 +552,7 @@ Program read_program(String const& file) {
                 }
                 continue;
             }
-            // a blank line or a comment that is not a header: the program starts here, and
-            // every line from it on is the program (a `#` inside it is a comment of the
-            // program, not of the file)
+            // a blank line or a comment that is not a header: the program starts here
             if (!line.empty() && line[0] != '#') {
                 body = true;
             } else {

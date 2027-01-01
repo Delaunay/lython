@@ -3,6 +3,7 @@
 // Kiwi
 #include "ast/ops.h"
 #include "parser/parser.h"
+#include "sema/sema.h"
 #include "utilities/printing.h"
 #include "utilities/strings.h"
 #include "logging/logging.h"
@@ -93,6 +94,62 @@ void run_testcase(String const& name, Array<TestCase> cases) {
         REQUIRE(equal_it(c.code) == true);
         kwinfo(outlog(), "<<<<<<<<<<<<<<<<<<<<<<<< DONE");
     }
+}
+
+// the nodes the parser does not make: a type variable is a type sema builds for the type
+// parameters of a definition (PEP 695). It is a leaf, equal to itself and to a copy of itself
+// with the same name and the same definition
+TEST_CASE("Equal_type_variable") {
+    Module root;
+
+    // the type variable sema makes for the parameter `T` of `def f[T](x: T) -> T`, with the
+    // type of the parameter and of the return annotation resolved
+    String code = "def f[T](x: T) -> T:\n    return x\n";
+    StringBuffer reader(code);
+    Lexer        lex(reader);
+    Parser       parser(lex);
+    Module*      mod = parser.parse_module();
+    REQUIRE(mod->body.size() == 1);
+
+    FunctionDef* def = cast<FunctionDef>(mod->body[0]);
+    REQUIRE(def != nullptr);
+    REQUIRE(def->type_params.size() == 1);
+
+    SemanticAnalyser sema;
+    sema.exec(mod, 0);
+    REQUIRE(sema.errors.empty());
+
+    // one type variable per parameter, cached on the definition
+    REQUIRE(def->param_types.size() == 1);
+    TypeVarType* var = def->param_types[0];
+    REQUIRE(var != nullptr);
+    REQUIRE(var->kind == NodeKind::TypeVarType);
+    REQUIRE(str(var->name) == "T");
+    REQUIRE(var->def == def);
+
+    // the parameter and the return annotation resolved to it
+    REQUIRE(def->type != nullptr);
+    REQUIRE(equal(def->type->args[0], var) == true);
+    REQUIRE(equal(def->type->returns, var) == true);
+
+    // the same node is equal to itself, a copy of it (the same name, the same definition) too
+    TypeVarType* same = root.new_object<TypeVarType>();
+    same->name        = "T";
+    same->def         = def;
+    REQUIRE(equal(static_cast<ExprNode*>(same), static_cast<ExprNode*>(var)) == true);
+
+    // the type variable of a parameter of another definition is another type
+    TypeVarType* other = root.new_object<TypeVarType>();
+    other->name        = "T";
+    REQUIRE(equal(static_cast<ExprNode*>(other), static_cast<ExprNode*>(var)) == false);
+
+    // it is a leaf: no circle in it, and it prints as the name of the parameter
+    REQUIRE(!has_circle(static_cast<ExprNode*>(var)));
+    StringStream out;
+    print(static_cast<ExprNode const*>(var), out);
+    REQUIRE(out.str() == "T");
+
+    delete mod;
 }
 
 #define GENTEST(name)                                               \

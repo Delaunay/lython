@@ -50,8 +50,7 @@ struct Outcome {
     bool ran = false;
     // what print() wrote (after `run`)
     String output;
-    // the diagnostics of the parser and of sema, in source order. The allocator of the project
-    // (`Array`): the helpers of `src/diagnostics.h` (`has_blocking`, `count_blocking`) take it
+    // the diagnostics of the parser and of sema, in source order
     Array<Diagnostic> diagnostics;
     // the formatted failure of the VM: the traceback, or the SyntaxError of the compiler
     // (`return` outside a function, ...) which stops the program before it starts
@@ -79,14 +78,16 @@ Program generate_program(String const& rule, unsigned seed, int max_depth = 10, 
 Program replay_program(String const& rule, std::vector<int> const& path,
                        int max_depth = 10, int budget = 250);
 
+// the program of a saved file: the header `save_failure` wrote (`# rule: <rule> <seed>`,
+// `# depth: <depth> <budget>`, `# path: <path>`) and the program itself, the comments of the
+// header skipped. An empty `rule` when the file has no header: the code is the file as it is
+Program read_program(String const& file);
+
 // lexer + parser + sema: the diagnostics of the program, the parser's first (the module is
 // not analysed when the parser found an error)
 Outcome analyse(Program const& program);
 
-// the same, on text that is not a generated program: a mutant of the mutation engine
-// (tests/fuzzer/fuzz_mutate.cpp), a checked-in case read back from tests/fuzz/cases. The
-// records are the same ones `analyse` copies (the parser's first, then sema's), the module is
-// owned by the call and freed before it returns
+// the same, on text that is not a generated program (a mutant, a checked-in case)
 Outcome analyse_text(String const& code);
 
 // the register VM: what the program printed and what it raised (the module of `analyse` is
@@ -114,12 +115,6 @@ struct Limits {
     int budget    = 250;
 };
 Limits read_limits(String const& file);
-
-// a program read back from a file: the `# rule:` / `# depth:` / `# path:` header of
-// `save_failure` and the text below it. The rule, the seed and the limits stay empty when the
-// file does not carry them (a checked-in case is not generated), and `code` holds the whole
-// text, comments included, so the program read back is the program written
-Program read_program(String const& file);
 
 }  // namespace fuzz
 }  // namespace lython

@@ -104,6 +104,89 @@ def fun():
 # >> error:: SyntaxError: name 'x' is nonlocal and global
 
 
+# > sema: a module variable only a global statement declares
+# >> code
+def setup():
+    global counter
+    counter = 0
+def read() -> i32:
+    return counter + 1
+def bad() -> str:
+    return counter
+# <<
+
+# >> error:: TypeError: expression `counter` of type `i32` is not compatible with type `str`
+
+
+# > sema: a module variable declared global is bound once with one type
+# >> code
+def setup():
+    global counter
+    counter = 0
+def other():
+    global counter
+    counter = "s"
+# <<
+
+# >> error:: TypeError: expression `counter` of type `i32` is not compatible with expression `"s"` of type `str`
+
+
+# > sema: a module variable a global statement declares keeps its type after a del
+# >> code
+gd = 1
+def declared():
+    global gd
+    del gd
+def reader() -> str:
+    return gd
+def declared_again():
+    global gd
+    gd = "s"
+# <<
+
+# >> error:: TypeError: expression `gd` of type `i32` is not compatible with type `str`
+# >> error:: TypeError: expression `gd` of type `i32` is not compatible with expression `"s"` of type `str`
+
+
+# > sema: a nonlocal name keeps its type after a del
+# >> code
+def outer():
+    q = 1
+    def inner():
+        nonlocal q
+        del q
+    def reader() -> str:
+        return q
+    q = "s"
+# <<
+
+# >> error:: TypeError: expression `q` of type `i32` is not compatible with type `str`
+# >> error:: TypeError: 'q' is i32, it cannot be a str; annotate it Any to allow both
+
+
+# > sema: the variable of a comprehension is not the global of the enclosing function
+# >> code
+def shadow():
+    global shadowed
+    shadowed = 1
+    return [shadowed for shadowed in ["a"]]
+# <<
+
+
+# > sema: a module variable a function binds first is typed by that binding
+# >> code
+def declares():
+    global shared
+    shared = 1
+shared = "s"
+def reader() -> str:
+    return shared
+# <<
+
+# >> error:: TypeError: 'shared' is i32, it cannot be a str; annotate it Any to allow both
+# >> error:: TypeError: expression `shared` of type `i32` is not compatible with type `str`
+
+
 # > sema: an annotated name cannot be global
 # >> code
 x = 1

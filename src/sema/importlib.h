@@ -49,6 +49,11 @@ public:
         // sema ran on mod and the cache holds its analyser (a module the cache did not analyse
         // has no analyser: its names are unknown)
         bool analysed = false;
+        // the file the module was read from, empty for a module the host provides without a file
+        // and for one that was added by add_module. Recorded when the module is read, so that the
+        // file is not looked up again: the paths may have changed since (the language server
+        // answers the definition of an imported name from that file, ImportLib::module_file)
+        std::string file;
         // the module is being imported right now: an import of it, from inside its own source or
         // from a cycle (lib/ has cycles), binds its names as unknown instead of reading it again
         bool in_progress = false;
@@ -113,6 +118,20 @@ public:
     // the paths the modules are looked up in (the PYTHONPATH of the process and add_to_path)
     Array<String> paths() const;
 
+    // the file `modulepath` was read from, empty when the cache did not read it from a file (a
+    // module of the runtime, a module that was not found, a module that was added). The file is
+    // the one recorded when the module was read (ImportedLib::file), so the paths of the cache do
+    // not have to hold it any more. The AST of a module the cache parsed is owned by the cache, so
+    // its ranges are about that file and not about the source of the client that imported it (the
+    // language server answers the definition of an imported name from that file)
+    std::string module_file(StringRef const& modulepath);
+
+    // the file `modulepath` was read from when the cache read it from a file, empty otherwise:
+    // the recorded path only, the import paths are not searched again (module_file answers the
+    // recorded file too, so the two agree; the recorded one is the one the paths held when the
+    // module was read, and the paths grow with every analysis that adds one)
+    std::string recorded_file(StringRef const& modulepath) const;
+
     // false: the imports are not read from the disk (the modules are bound with unknown
     // content). The register VM analyses each module when it compiles it
     bool read_files = true;
@@ -126,7 +145,10 @@ private:
 
     String lookup_module(StringRef const& module_path, Array<String> const& paths);
 
-    Module* internal_importfile(StringRef const& modulepath, Array<String> const& paths);
+    // the module is parsed here and `filepath` (the file it was read from, the result of
+    // lookup_module) is recorded with it: internal_importfile and importfile
+    Module* internal_importfile(StringRef const& modulepath, Array<String> const& paths,
+                                String& filepath);
 
     // the mutex must be held: the entry of a module that was parsed and analysed (nullptr)
     ImportedLib* published_import(StringRef const& modulepath) const;

@@ -655,6 +655,9 @@ ReturnType Circle::tupletype(TupleType const* self, int depth) {
 
 ReturnType Circle::builtintype(BuiltinType const* self, int depth) { return false; }
 
+// a type variable is a leaf: it holds no node (its definition belongs to the tree)
+ReturnType Circle::typevartype(TypeVarType const* self, int depth) { return false; }
+
 ReturnType Circle::joinedstr(JoinedStr const* self, int depth) { return false; }
 
 ReturnType Circle::formattedvalue(FormattedValue const* self, int depth) { return false; }
