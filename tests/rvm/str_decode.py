@@ -79,6 +79,6 @@ show(lambda: b"\xffa".decode("utf-8", 1))
 show(lambda: b"\xffa".decode(1))
 
 # the encode side is left alone: a str holding a lone surrogate (the \uXXXX escapes are not
-# rejected) is rejected by every codec there, whatever the handler, with python's
+# rejected) is rejected by every codec there, whatever the handler, with CPython's
 # "'utf-8' codec can't encode character '\udcxx' in position 0: surrogates not allowed" --
 # nothing of the encode side is comparable, and the decode side above is what this file is about.
