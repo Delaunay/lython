@@ -168,8 +168,10 @@ TValue fn_eval(VM& vm, TValue, CallArgs const& args) {
 }
 
 // compile(source, filename, mode, flags=0, dont_inherit=False, optimize=-1): a code object.
-// The flags (__future__ features, PyCF_*), dont_inherit and optimize are ignored, there is
-// no ast output (PyCF_ONLY_AST)
+// The flags (__future__ features, PyCF_*), dont_inherit are ignored, there is no ast output
+// (PyCF_ONLY_AST). `optimize` is honoured: -1 (the default) takes the level of the VM
+// (VM::optimize, what the code of the program is compiled at), 0 and above compile the source at
+// that level (1 strips the asserts, `__debug__` is false)
 TValue fn_compile(VM& vm, TValue, CallArgs const& args) {
     const char* const names[] = {"source", "filename", "mode", "flags", "dont_inherit", "optimize"};
     TValue            values[6];
@@ -246,6 +248,18 @@ TValue fn_compile(VM& vm, TValue, CallArgs const& args) {
         if (flags.as_int() & PyCF_ONLY_AST) {
             vm.raise(vm.b.ValueError, "compile(): PyCF_ONLY_AST is not supported (there is no ast module)");
         }
+    }
+    // optimize=-1: the level of the VM, the one the rest of the program is compiled at
+    if (!values[5].is_undef()) {
+        TValue level = vm.plain(values[5]);
+        if (!level.is_integral()) {
+            vm.raise(vm.b.TypeError, "'" + vm.type_name(level) + "' object cannot be interpreted as an integer");
+        }
+        int64_t const given = level.as_int();
+        if (given < -1) {
+            vm.raise(vm.b.ValueError, "optimize must be -1 or greater");
+        }
+        options.optimize = int(given);
     }
     options.filename        = filename;
     options.namespace_scope = true;

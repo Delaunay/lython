@@ -18,6 +18,15 @@
 //  * `show(symbol)`: the source of one definition, the lines `lineno..end_lineno` of its file
 //        {"qualified_name", "file", "lineno", "end_lineno", "source"}
 //
+//  * `type_of(file, line, col | symbol)`: the type of one name. Given a position, the innermost
+//    `Name` of the file whose range holds (line, col) and the type sema recorded on it; given a
+//    symbol, the type of its binding
+//        {"type", "qualified_name", "file", "lineno", "col", "symbol"}
+//    `qualified_name` is the symbol of the file the name *defines* (`m.x` for the `x` of `x: str`
+//    at module level), `symbol` the name asked for; a type sema does not know is `"unknown"`, and a
+//    name that defines no symbol of the file (a use of a name, a local of a function, a parameter,
+//    a builtin) is answered with an empty `qualified_name`
+//
 // The qualified names of `outline` are the ones `show` answers for (`pkg/mod.py` gives `pkg.mod.C`
 // and `pkg.mod.C.m`); a name is also matched on its trailing segments, so `C.m` and `mod.C.m` name
 // the same symbol as `pkg.mod.C.m`.
@@ -59,7 +68,9 @@ enum class SymbolKind {
 // names they bind): `show` slices the lines of `node`.
 //
 // `target` is the node the definition is written on: the Name a variable is bound to (its location
-// is the one of the name), nullptr for a definition that is its own statement
+// is the one of the name), nullptr for a definition that is its own statement (a function, a class)
+// or for a statement that binds no name of its own (an import, a `with ... as` whose target is not
+// a name)
 struct SymbolEntry {
     std::string name;
     std::string qualified_name;
@@ -157,6 +168,16 @@ ToolResult tool_outline(Workspace& workspace, json::Value const& params);
 
 // `show`: the source lines of one symbol, matched on its trailing segments
 ToolResult tool_show(Workspace& workspace, json::Value const& params);
+
+// `type_of`: the type of the name at a position of a file, or of one of its symbols
+ToolResult tool_type_of(Workspace& workspace, json::Value const& params);
+
+// the innermost name of `names` whose range holds (line, col): python's 1-based line, 0-based
+// column, the end of a range exclusive. A name whose `end_col_offset` is not known holds every
+// column of its line past its start; the name of the smallest range wins, so a position a name
+// holds twice (the name of a call and the name of its function) answers the innermost one.
+// nullptr when no name holds the position
+Name* name_at(std::vector<Name*> const& names, int line, int col);
 
 }  // namespace mcp
 }  // namespace lython

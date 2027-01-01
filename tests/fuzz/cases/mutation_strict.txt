@@ -1,0 +1,33 @@
+# The text level pin of `lython rvm --strict`: the two report lines `report_strict`
+# (src/rvm/vm.cpp) must print for one checked-in mutant. The mutation engine
+# (tests/fuzzer/fuzz_mutate.cpp) writes the mutant, this file pins what the CLI
+# contract must say about it, so the wording of the `--strict` report is part of the
+# contract and not only its shape.
+#
+# The mutant is the corpus program (tests/fuzz/cases/mutation_base.py) broken by
+# `call_arity`: the last argument of `print(f0(i1, i0))` is dropped, so `f0` is
+# called with one argument and sema reports the arity.
+#
+#   <mutation> <code> <line> <name> <fragment>
+#
+#   mutation   the name of the mutation (fuzz_mutate.h, Mutation)
+#   code       the stable diagnostic code the mutant must give
+#   line       the line of the record the report names, 1-based, in the mutant
+#   name       the name the mutation defined or used ("-" when it has none)
+#   fragment   what the message must say ("-" when only the code is checked)
+#
+# LINE CONVENTION: the lines are numbered in the program as FUZZ_mutations_strict_cli
+# reads it -- the program of mutation_base.py with its `# rule:` / `# depth:` header
+# stripped, which is the text `fuzz::mutate` mutates and the text the case analyses.
+# The same convention is the one tests/fuzz/cases/mutation_corpus.txt pins its lines
+# in (`call_arity` on line 10 there). `lython rvm --strict` on the case file itself,
+# header included, prints the same record on line 12.
+#
+# The two lines below are the exact text of `report_strict` for this mutant: the
+# "<file>:<line>: <message>" line of the record, and the count of the blocking
+# diagnostics with **no newline before it** -- `report_strict` writes
+# `all + "<n> error(s) (--strict)"` right after the last diagnostic line, so the
+# count line has no prefix of its own.
+call_arity E-type-arity 10 - -
+fuzz_mutant.py:10: TypeError: f0() missing 1 required positional argument: 'b'
+1 error(s) (--strict)

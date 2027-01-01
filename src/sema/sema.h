@@ -158,14 +158,66 @@ struct SemanticAnalyser: public BaseVisitor<SemanticAnalyser, false, SemaVisitor
     // type of the value matched by the pattern being analysed (nullptr when unknown)
     Array<TypeExpr*> match_subjects;
 
+    // the class patterns whose type is being worked out right now. A class pattern nested in an
+    // `as` or in an `|` is analysed against the type its own pattern narrows the subject to, and
+    // working that type out again would ask the same question: the pattern is not narrowed twice
+    Array<MatchClass*> narrowing_patterns;
+
     TypeExpr* match_subject() const {
         return match_subjects.empty() ? nullptr : match_subjects[match_subjects.size() - 1];
+    }
+    bool narrowing(MatchClass* pattern) const {
+        for (MatchClass* other: narrowing_patterns) {
+            if (other == pattern) {
+                return true;
+            }
+        }
+        return false;
     }
     void exec_pattern(Pattern* pattern, TypeExpr* subject, int depth) {
         match_subjects.push_back(subject);
         exec(pattern, depth);
         match_subjects.pop_back();
     }
+
+    // the members of a union type (empty when the type is not one)
+    Array<TypeExpr*> members_of(TypeExpr* type) const;
+
+    // a class of builtins.pyi: a builtin type (int, str, list, ...) or a protocol, a type the
+    // programs do not bind as a name
+    bool builtin_stub_class(ClassDef* cls) const;
+
+    // the class a class pattern matches the instances of: a class of the program, nullptr when
+    // it is not one (a builtin type of the stub is not: see stub_class_of)
+    ClassDef* class_pattern_class(MatchClass* pattern);
+
+    // the builtin type of the stub a class pattern names (`case int(x)`, `case str(x)`)
+    TypeExpr* stub_class_of(MatchClass* pattern);
+
+    // the type a class pattern narrows the subject to: the members of the subject it can match
+    // (`case int(x)` on an `i32 | str` narrows it to `i32`, `case str() | bytes()` on an
+    // `i32 | str | bytes` binds its capture as a `str | bytes`), the class of the pattern
+    // otherwise
+    TypeExpr* narrowed_pattern_type(MatchClass* pattern, int depth);
+
+    // the members of a union subject a pattern can match (all of them when the pattern does not
+    // narrow it, none when it can match none of them)
+    Array<TypeExpr*> narrowed_members(Pattern* pattern, TypeExpr* subject, int depth);
+
+    // the type the class pattern narrows the subject to: a class of the program, or a builtin
+    // type of the stub (`case int(x)` narrows the subject to an int)
+    TypeExpr* class_pattern_type(MatchClass* pattern, int depth);
+
+    // the types a pattern narrows the subject to: the types of the values it matches
+    // (`case 1:`, `case int:`, `case None:`), the class of a class pattern, the union of the
+    // ones of its members. Empty: a pattern that narrows nothing (`case _:`) or that sema cannot
+    // type
+    Array<TypeExpr*> pattern_types(Pattern* pattern, int depth);
+
+    // the type the pattern narrows the subject to (the members of a union it can match, the
+    // class of a class pattern), nullptr when the pattern does not narrow it
+    TypeExpr* narrow_type(Pattern* pattern, TypeExpr* subject, int depth);
+
     Array<String>                         namespaces;
     Dict<StringRef, bool>                 flags;
     ImportLib*                            importsys = nullptr;
@@ -714,8 +766,11 @@ struct SemanticAnalyser: public BaseVisitor<SemanticAnalyser, false, SemaVisitor
     int lazy_values = 0;
 
     // binds the type parameters of a generic in the current scope (the bounds are checked
-    // lazily), returns the index of the first one
-    int bind_type_params(Array<TypeParam> const& params, int depth);
+    // lazily), returns the index of the first one. `params` is the list of the parameters of a
+    // definition, `cache` is its `param_types` (the type variable of each parameter, made once
+    // and kept on the definition: two analyses of the same module share them)
+    int bind_type_params(Array<TypeParam> const& params, Array<TypeVarType*>& cache, StmtNode* def,
+                         int depth);
 
     // in a class body, an annotation scope cannot contain a lambda or a comprehension
     // (python 3.12)
@@ -829,12 +884,37 @@ struct SemanticAnalyser: public BaseVisitor<SemanticAnalyser, false, SemaVisitor
     // `__dict__`, `vars(o)`), the attributes of its classes are not checked at all
     Array<StringRef> stored_attributes;
     bool             dynamic_attributes = false;
+    // the attributes stored on a class of the module (`C.x = 1`, `setattr(C, "x", 1)`, where the
+    // undecorated `class C:` statement is the one binding of `C` in the module; every class of the
+    // module is a key). They exist on the classes related to C by inheritance, not on the other
+    // classes. `stored_attributes` keeps the names of the other stores (`self.x = 1`, `it.x = 1`)
+    Dict<ClassDef*, Array<StringRef>> stored_on_class;
+    // the functions whose defaults or code object the module reassigns (`f.__defaults__ = ()`,
+    // `f.__code__ = ...`): the checks of the missing arguments are relaxed for them only
+    Dict<FunctionDef*, bool> reassigned_defaults;
+    // the module reassigns the defaults of a function sema cannot name (`g = f; g.__defaults__ = ()`,
+    // `def set(fn): fn.__defaults__ = ()`): the missing argument checks of every user function of
+    // the module are relaxed then
+    bool any_defaults_reassigned = false;
     // the module binds names sema cannot see (exec, globals()[...] = v, builtins.x = v,
     // `from m import *` of a module sema cannot read): an unknown name is not a NameError
     bool             dynamic_names = false;
     // the module changes the importer (sys.modules, sys.meta_path, sys.path_hooks, sys.path):
     // a module sema does not find can exist, ModuleNotFoundError is not reported
     bool             dynamic_imports = false;
+    // the flags of the module the analyser analysed last, kept when the module is done: the
+    // `RestoreAttributes` guard of `module()` clears `dynamic_names` / `dynamic_attributes` /
+    // `dynamic_imports` when it leaves the module (an imported module must not mark the module
+    // that imported it), so a caller that reads the flags after `exec` cannot tell whether the
+    // module wrote a name it could not see. `module_flags` is the copy of them made when the
+    // module is analysed, before the bodies of its functions are deferred and before they are
+    // cleared (src/tooling/module.cpp reads it)
+    struct ModuleFlags {
+        bool dynamic_names      = false;
+        bool dynamic_attributes = false;
+        bool dynamic_imports    = false;
+    };
+    ModuleFlags module_flags;
     // the default values of the methods, evaluated by the class body (their types)
     Dict<ExprNode*, TypeExpr*> class_defaults;
     // the class of the methods (the private parameter names are mangled)
@@ -867,7 +947,13 @@ struct SemanticAnalyser: public BaseVisitor<SemanticAnalyser, false, SemaVisitor
     bool unresolved_type(ExprNode* type, int depth);
     void             check_debug_binding(Node* node, StringRef debug);
     void             collect_stored_attributes(Node* root, int depth = 0);
-    bool             attribute_may_exist(StringRef name) const;
+    // does the attribute `name` of a value typed `cls` (an instance of the class or of one of
+    // its subclasses) exist? `cls == nullptr` asks about a value of unknown type: only the
+    // module wide rules answer then
+    bool             attribute_may_exist(ClassDef* cls, StringRef name);
+    // does the module reassign the defaults of the function `def` (`f.__defaults__ = ()`,
+    // `f.__code__ = ...`)? A missing argument might have one at runtime then
+    bool             defaults_reassigned(FunctionDef* def) const;
     // an exception class of builtins.pyi (BaseException and its subclasses)
     bool             builtin_exception(ClassDef* cls, int depth = 0);
     Array<StringRef> global_names;  // the names of the `global` declarations of the module
@@ -932,7 +1018,10 @@ struct SemanticAnalyser: public BaseVisitor<SemanticAnalyser, false, SemaVisitor
         AugAssign,
         AnnAssign,
     };
-    // `last`: an Assign target followed by an operand (`f() = 1`: python suggests `==`)
+    // `last`: an Assign target followed by an operand (`f() = 1`, `f() = 1 if c else 2`,
+    // `(a if b else c) = 1`: python suggests `==`). As a target only an atom is an operand, so
+    // an unparenthesized `a if b else c = 1` has none; the AST does not keep the parentheses of
+    // a target list, so `(f(), g()) = x` is treated as a single target and gets none either
     bool check_target(ExprNode* target, TargetUse use, bool last = true);
     void check_unique_arguments(Arguments const& args, Node* n);
     void check_unique_type_params(Array<TypeParam> const& params, Node* n);

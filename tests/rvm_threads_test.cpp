@@ -1,6 +1,7 @@
 #include <catch2/catch_all.hpp>
 
 #include "logging/logging.h"
+#include "libtest.h"
 #include "revision_data.h"
 #include "rvm/loop.h"
 #include "rvm/vm.h"
@@ -133,9 +134,11 @@ void run_parts(std::size_t nthreads, std::size_t gc_stress) {
     REQUIRE(program_parts.size() == 5);
     for (std::size_t part = 0; part < program_parts.size(); part++) {
         SECTION("part" + std::to_string(part)) {
+            require_section("part" + std::to_string(part));
             run_concurrently(nthreads, gc_stress, load_programs(program_parts[part]));
         }
     }
+    require_a_section_ran();
 }
 
 }  // namespace
@@ -241,6 +244,45 @@ TEST_CASE("RVM_threads_captured_output") {
     INFO(result.error);
     REQUIRE(result.ok);
     REQUIRE(vm.captured_stdout() == "before\nin thread 21\n42\n");
+}
+
+// a thread compiles its own code, so it takes the optimize level of the VM that started it
+// (ThreadJob::optimize, VM::set_optimize): under -O its asserts are stripped and `__debug__` is
+// false, exactly as in the parent
+TEST_CASE("RVM_threads_optimize", "[threads]") {
+    outlog().disable_all();
+    std::string const source = "import threads\n"
+                               "t = threads.Thread('main', source='''\n"
+                               "import sys\n"
+                               "def main():\n"
+                               "    assert False, 'never'\n"
+                               "    if __debug__:\n"
+                               "        print('debug block')\n"
+                               "    print('in thread', __debug__, sys.flags.optimize)\n"
+                               "''')\n"
+                               "print(t.start().join())\n";
+
+    // without -O: the thread evaluates its failing assert and join() raises it in the parent
+    // (the output the thread printed is dropped when the thread fails, the parent only writes it
+    // back on a successful join)
+    {
+        rvm::VM vm(rvm::Capabilities::comptime().with(rvm::Capability::Threads));
+        rvm::RunResult result = vm.run_source(source, "<string>");
+        INFO(result.error);
+        REQUIRE(!result.ok);
+        REQUIRE(result.error.find("AssertionError: never") != std::string::npos);
+        REQUIRE(vm.captured_stdout().empty());
+    }
+
+    // -O: the assert of the thread is gone, `__debug__` is false in it and the flags say the level
+    {
+        rvm::VM vm(rvm::Capabilities::comptime().with(rvm::Capability::Threads));
+        vm.set_optimize(1);
+        rvm::RunResult result = vm.run_source(source, "<string>");
+        INFO(result.error);
+        REQUIRE(result.ok);
+        REQUIRE(vm.captured_stdout() == "in thread False 1\nNone\n");
+    }
 }
 
 // many threads exchanging values through one channel while their VMs collect often
