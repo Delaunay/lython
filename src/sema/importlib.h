@@ -124,6 +124,15 @@ public:
     // answer a file its caller was never allowed to read. True by default, the python rule
     bool search_cwd = true;
 
+    // the directories the imports are confined to. Empty (the python rule): every file the import
+    // paths hold may be read. Set by an embedding that confines its reads to a root (the MCP
+    // server): a module the lookup found is read only when its canonical path -- the links of the
+    // file and of every directory it sits in resolved -- sits under one of these directories, so a
+    // symbolic link inside the root that points out of it answers nothing outside the root. The
+    // directories are compared after `weakly_canonical` too, so a root reached through a link is
+    // the one the modules are looked up in
+    Array<std::string> confined_to;
+
     // the file `modulepath` was read from, empty when the cache did not read it from a file (a
     // module of the runtime, a module that was not found, a module that was added). The file is
     // the one recorded when the module was read (ImportedLib::file), so the paths of the cache do
@@ -148,6 +157,11 @@ public:
     bool read_host_source = true;
 
 private:
+
+    // whether the cache may read the module the lookup found (see `confined_to`)
+    bool allows_file(String const& path) const;
+    // whether the cache may answer the directory as a namespace package (the same rule)
+    bool allows_directory(String const& path) const;
 
     String lookup_module(StringRef const& module_path, Array<String> const& paths);
 

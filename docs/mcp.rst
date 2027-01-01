@@ -202,9 +202,13 @@ and an import of a file of the root is answered by the module of the root, never
 name the process runs beside.
 
 A symbolic link inside the root that points out of it is refused like any other path that leaves
-the root, and the index does not read the file the link points to: the module an import of it names
-is looked up under the path inside the root, so the answer names that path and the file outside is
-never parsed.
+the root. The imports are confined to the root too (``ImportLib::confined_to``, set by the server
+on the cache of the process and on the import library of every index): a module the lookup found is
+read only when its canonical path -- the links of the file and of every directory it sits in
+resolved -- sits under the root, so neither a link to a file outside nor a link to a directory
+outside is read, and the import is a ``ModuleNotFoundError`` of the analysis of the file that
+imports it. The same rule answers the directories of the imports as namespace packages: a directory
+of the root that is a link out of it is not a package of the root.
 
 What is not implemented
 -----------------------

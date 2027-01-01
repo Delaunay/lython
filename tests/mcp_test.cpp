@@ -1322,22 +1322,100 @@ TEST_CASE("MCP_usage_tracing_tools") {
         REQUIRE(linked.is_error);
         REQUIRE(linked.summary.find("outside the workspace") != std::string::npos);
 
-        write_file(root + "/through.py", "import linked\n\n\ndef use():\n    return linked.secret_link\n");
+        // the import of the link is a module that is not found: the link leads out of the root, so
+        // neither the index of the usage tracing tools nor the analysis of the cache reads the file
+        // it points to, and nothing of its content is answered
+        write_file(out_link.generic_string(), "def secret_link(token: int) -> int:\n    return token\n");
+        write_file(root + "/through.py",
+                   "import linked\n\n\ndef use():\n    return linked.secret_link(1)\n");
+
         ToolResult import_link = tool_find_references(confined, json::parse(
                                                           R"({"file": "through.py", "symbol": "linked"})"));
         REQUIRE_FALSE(import_link.is_error);
-        // the module was not found: the link leads out of the root, and the index does not read the
-        // file it points to. The import is answered by the link itself, the path inside the root, and
-        // never by the target it resolves to
+        // the name of the outside definition is answered nowhere in the document of the query
+        REQUIRE(json::dump(import_link.structured).find("secret_link") == std::string::npos);
         for (json::Value const& definition: member_array(import_link.structured, "definitions")) {
-            REQUIRE(member_text(definition, "file") == base + "/linked.py");
+            std::string const file = member_text(definition, "file");
+            REQUIRE((file == base + "/through.py" || file == base + "/linked.py"));
         }
+
+        ToolResult definition_link = tool_find_definition(confined, json::parse(
+                                                              R"({"file": "through.py", "symbol": "linked"})"));
+        REQUIRE_FALSE(definition_link.is_error);
+        REQUIRE(json::dump(definition_link.structured).find("secret_link") == std::string::npos);
+
+        // `callees` of `use`: the call it makes is one the index could not resolve -- the module of
+        // the link is not there, so the index has no definition to point at. The signature of the
+        // definition the link points to is answered nowhere, and the notes of the answer say that
+        // the module was not found
+        ToolResult callees_link = tool_callees(confined, json::parse(
+                                                   R"({"file": "through.py", "function": "use"})"));
+        REQUIRE_FALSE(callees_link.is_error);
+        REQUIRE(json::dump(callees_link.structured).find("secret_link(token: int) -> int") ==
+                std::string::npos);
+        bool note = false;
+        for (json::Value const& entry: member_array(callees_link.structured, "unresolved")) {
+            REQUIRE(entry.is_string());
+            note = note || std::string(entry.as_string().c_str()).find("`linked` was not found") !=
+                               std::string::npos;
+        }
+        REQUIRE_FALSE(json::dump(callees_link.structured).empty());
+        REQUIRE(note);
+
+        // the index read the file of the root and nothing else: the link is not a module of it
         std::unique_ptr<tooling::SourceIndex> through = confined.index("through.py");
         REQUIRE(through != nullptr);
         for (tooling::ModuleSource* source: through->modules()) {
-            std::string const file(source->file.c_str());
-            REQUIRE((file == base + "/through.py" || file == base + "/linked.py"));
+            REQUIRE(std::string(source->file.c_str()) == base + "/through.py");
         }
+        // and the module is not in its symbol table either: the definition of the name is the
+        // import statement of the file of the root, never a definition of the module outside it
+        std::string const link_target = canonical((fs::temp_directory_path() /
+                                                   "lython_mcp_linked_out.py")
+                                                      .generic_string());
+        for (auto const& entry: through->symbols()) {
+            REQUIRE(std::string(entry.second.file.c_str()) != link_target);
+        }
+
+        // and the analysis of the cache reports the import as not found: sema did not read the link
+        // either (a module it read would have typed `linked` as a module and left no record)
+        FileAnalysis const& linked_analysis = confined.file("through.py");
+        REQUIRE(linked_analysis.ok());
+        REQUIRE(codes_of(linked_analysis.diagnostics) ==
+                std::vector<std::string>{"E-import-module-not-found"});
+
+        // the same through a symlinked directory: the package of the root is a link to a directory
+        // outside it, and `lnkdir.secret_dir` is not answered
+        fs::path out_dir = fs::temp_directory_path() / "lython_mcp_outside_dir";
+        fs::remove_all(out_dir);
+        fs::create_directories(out_dir);
+        write_file((out_dir / "__init__.py").generic_string(), "def secret_dir() -> int:\n    return 1\n");
+        fs::remove_all(fs::path(root) / "lnkdir");
+        fs::create_symlink(out_dir, fs::path(root) / "lnkdir");
+        write_file(root + "/via_dir.py", "import lnkdir\n\n\ndef use():\n    return lnkdir.secret_dir()\n");
+
+        // the qualified name of a module outside the root is not in the symbol table of the index
+        // either: the suffix match of `find_definition` answers the name `secret_dir` of the file
+        // of the root only, never the definition of the module the link points to
+        ToolResult dir_definition = tool_find_definition(confined, json::parse(
+                                                             R"({"file": "via_dir.py", "symbol": "lnkdir.secret_dir"})"));
+        REQUIRE_FALSE(dir_definition.is_error);
+        for (json::Value const& entry: member_array(dir_definition.structured, "definitions")) {
+            REQUIRE(member_text(entry, "file").find("lython_mcp_outside_dir") == std::string::npos);
+        }
+
+        std::unique_ptr<tooling::SourceIndex> via_dir = confined.index("via_dir.py");
+        REQUIRE(via_dir != nullptr);
+        for (tooling::ModuleSource* source: via_dir->modules()) {
+            REQUIRE(std::string(source->file.c_str()) == base + "/via_dir.py");
+        }
+        FileAnalysis const& dir_analysis = confined.file("via_dir.py");
+        REQUIRE(dir_analysis.ok());
+        REQUIRE(codes_of(dir_analysis.diagnostics) ==
+                std::vector<std::string>{"E-import-module-not-found"});
+
+        fs::remove(fs::path(root) / "lnkdir");
+        fs::remove_all(out_dir);
         fs::remove(fs::path(root) / "linked.py");
         fs::remove(out_link);
 
@@ -1446,6 +1524,23 @@ TEST_CASE("MCP_usage_tracing_tools") {
         REQUIRE(member_text(member_array(imported, "definitions")[0], "file") == base + "/leak.py");
         REQUIRE(member_array(imported, "unresolved").empty());
         REQUIRE(member_text(member_array(imported, "uses")[0], "line") == "    return leak.value");
+
+        // the same leak the reviewer reproduced through the analysis of the cache, with the module
+        // of the working directory holding a name the root does not: the analysis of the file of the
+        // root is answered by the module of the root -- the import of it is not a record, and the
+        // name it binds is the module of the root, not the one of unknown content the module of the
+        // working directory would have left
+        write_file(cwd + "/leak.py", "value = 2\nnope = 1\n");
+        write_file(root + "/other.py",
+                   "import leak\n\n\ndef use():\n    return leak.value\n\n\ndef g():\n    return leak\n");
+        FileAnalysis const& cache = confined.file("other.py");
+        REQUIRE(cache.ok());
+        REQUIRE(cache.parsed);
+        REQUIRE(codes_of(cache.diagnostics).empty());
+        ToolResult type_of_module = tool_type_of(
+                confined, json::parse(R"({"file": "other.py", "line": 5, "col": 11})"));
+        REQUIRE_FALSE(type_of_module.is_error);
+        REQUIRE(member_text(type_of_module.structured, "type") == "Module");
 
         fs::current_path(fs::temp_directory_path());
         fs::remove_all(root);

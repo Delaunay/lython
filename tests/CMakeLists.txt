@@ -452,7 +452,8 @@ SET_TESTS_PROPERTIES(lython_lsp PROPERTIES
 # The server runs on the fixture of tests/mcp/proj (`--root`): the tools/list reply is the table of
 # the tools and the tools/call replies are the diagnostics of that fixture (five files: one clean,
 # one that does not parse, one importing a module that is not there, one package module and one
-# line of 311 characters).
+# line of 311 code points -- `long_line.py`, the fixture of the bound of the source lines the tools
+# answer).
 #
 # Every reply is checked, not one of a list: CMake passes a test when its output matches ANY
 # pattern of a PASS_REGULAR_EXPRESSION list, so a list of patterns would let a missing or a wrong

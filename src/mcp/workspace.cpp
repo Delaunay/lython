@@ -60,17 +60,16 @@ Workspace::Workspace(std::string root): root_dir(std::move(root)) {
     // read here, not the parameter: the parameter was moved into it above
     ImportLib::instance()->add_to_path(String(root_dir.c_str()));
     // the server confines its reads to the root, so it confines its imports to it too: the working
-    // directory of the process is not an import path here, and an import of a file of the root is
-    // not answered by a file the root does not hold (the same paths are given to the index of the
-    // usage tracing tools, Workspace::index)
+    // directory of the process is not an import path here, and no import of a file of the root is
+    // answered by a file the root does not hold -- not by one of the directory the process runs in,
+    // and not by the file a symbolic link of the root points to outside it
     ImportLib::instance()->search_cwd = false;
+    ImportLib::instance()->confined_to.push_back(canonical_root());
     // the modules of the register VM have no source sema can read: an import of one binds it as a
     // module of unknown content (as `lython lint --path`, src/cli/commands/linter.cpp)
     ImportLib::instance()->runtime_module = [](String const& name) {
         return rvm::provides_module(std::string(name.c_str()));
     };
-    // the root is given to the cache once, here, and `ImportLib::search_cwd` is left false: the
-    // server confines its imports to the root whatever the directory the process runs in
 }
 
 // the canonical root: the root as the disk sees it, so a root reached through a link is looked up
@@ -365,15 +364,18 @@ std::unique_ptr<tooling::SourceIndex> Workspace::index(std::string const& path) 
         return rvm::provides_module(std::string(name.c_str()));
     };
     // the imports of the index are looked up in the root and in the `--path` values and nowhere
-    // else: the working directory of the process is not an import path here, so an import of a
-    // file of the root cannot reach out of it (`search_cwd` was set to false by the constructor of
-    // the workspace, once, on this same cache)
+    // else, and the index reads only what sits under the root: this is the import library of the
+    // index, a different one from the cache the constructor of the workspace confined, so it is
+    // given the same rule here
+    built->imports().search_cwd = false;
+    built->imports().confined_to.push_back(canonical_root());
     for (std::string const& dir: import_search()) {
         built->imports().add_to_path(String(dir.c_str()));
     }
     // the process wide cache of the analyses (the one `Workspace::file` reads through) holds the
     // same paths: the confinement of the imports is the confinement of the server, whatever the
-    // analysis reads them through
+    // analysis reads them through. Its `search_cwd` and its `confined_to` were set by the
+    // constructor of the workspace, once
     for (std::string const& dir: import_search()) {
         ImportLib::instance()->add_to_path(String(dir.c_str()));
     }

@@ -231,6 +231,11 @@ struct SourceIndex {
     // the LSP) sets its `runtime_module` hook on it and gives it its own paths
     ImportLib& imports() const { return *imports_; }
 
+    // the directories the modules of the index are confined to (`ImportLib::confined_to`, set by
+    // the embedding): a module the lookup found outside them is not read, and the import is a
+    // ModuleNotFoundError of the analysis of the module that imports it
+    Array<std::string> const& confined_roots() const { return imports_->confined_to; }
+
     // the diagnostics of the parser and of sema of every module (not reported, see above)
     Array<Diagnostic> const& diagnostics() const { return diagnostics_; }
 

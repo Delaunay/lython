@@ -332,7 +332,10 @@ TEST_CASE("Tooling_Imports") {
     REQUIRE(mod->kind == TargetKind::Import);
     REQUIRE_FALSE(mod->native);
 
-    // sema has no search path: it did not bind `mod`, the index loaded it from its own file
+    // the name is bound to the module the index loaded from its own file. `mod` is bound to it
+    // here because sema read the same file for itself (the import library of the index is given
+    // the directory of the fixture): a name is bound to the module of the table only, never to one
+    // sema read out of a file the index never loaded
     auto loaded = index.module_bound_to("mod");
     REQUIRE(loaded != nullptr);
     REQUIRE(loaded->file == fixture("mod.py"));
@@ -385,7 +388,9 @@ TEST_CASE("Tooling_Multiple_Modules") {
     REQUIRE(own->file == fixture("shadow.py"));
     REQUIRE(other->file == fixture("shadowed.py"));
 
-    // `import shadowed` and `import shadowed as sh` bind the same module, under two names
+    // `import shadowed` and `import shadowed as sh` bind the same module, under two names: the
+    // module the index loaded, the one of the table. sema did not read `shadowed` for itself (its
+    // analyser has no search path here), so the name is not bound to a module of its own
     REQUIRE(index.module_bound_to("shadowed") != nullptr);
     REQUIRE(index.module_bound_to("sh") != nullptr);
     REQUIRE(index.module_bound_to("sh")->file == fixture("shadowed.py"));
