@@ -1064,19 +1064,36 @@ TypeExpr* SemanticAnalyser::class_call(Call* n, ClassDef* cls, CallArgs const& a
         // the constructor can be set from outside the class body (`C.__init__ = init`,
         // `setattr(C, "__init__", init)`, an `__init_subclass__` of a base, ...): python and the
         // register VM accept the call, the report is skipped
-        bool stored_ctor = attribute_may_exist(StringRef("__init__")) ||
-                           attribute_may_exist(StringRef("__new__"));
-        // the binding of the name is the last definition of the module, which is not the class the
-        // call gets at runtime when the name is bound more than once (a class of an if/else, a
-        // redefinition): the class checked is not the one the call builds
-        bool last_definition = true;
-        if (!stored_ctor && last_definition &&
+        bool stored_ctor = attribute_may_exist(cls, StringRef("__init__")) ||
+                           attribute_may_exist(cls, StringRef("__new__"));
+        // the class is bound more than once in the scope of the call (the forward reference of
+        // SemanticAnalyser::bind_forward_names is the binding of the definition itself, it is not
+        // a second binding): the binding the call sees is the last definition of the module, which
+        // is not necessarily this class (a class of an `if` / `else`, a redefinition), so the class
+        // checked is not the one the call builds
+        bool last_definition = bindings.bindings.size() > 0 &&
+                               bindings.bindings[bindings.bindings.size() - 1].value == cls;
+        // python reports the keywords of the call before its number of arguments, and a starred
+        // argument makes the number unknown
+        if (!stored_ctor && last_definition && !args.star && !args.kwstar &&
             (!args.positional.empty() || !args.keywords.empty())) {
             sema_error<TypeError>(n,
                                   LOC,
                                   fmtstr("TypeError: {}() takes no arguments", str(cls->name)).c_str(),
                                   "E-type-arity");
             return nullptr;
+        }
+        // a keyword the class does not declare is unexpected whatever the constructor is
+        if (!args.keywords.empty() && !args.kwstar) {
+            for (CallArg const& kw: args.keywords) {
+                if (cls->get_attribute(kw.name) == -1) {
+                    sema_error<TypeError>(kw.node,
+                                          LOC,
+                                          fmtstr("TypeError: {}() got an unexpected keyword argument '{}'",
+                                                 str(cls->name), str(kw.name)).c_str(),
+                                          "E-type-arity");
+                }
+            }
         }
         return result;
     }

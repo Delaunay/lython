@@ -237,6 +237,17 @@ c = C(1)
 # >> error:: TypeError: C() takes no arguments
 # > 
 # >> code
+class Point:
+    x: i32
+    y: i32
+
+p = Point(0, 1)
+q = Point(x=0, y=1)
+# <<
+
+# >> error:: TypeError: Point() takes no arguments
+# > 
+# >> code
 class C:
     x: i32
 
@@ -262,9 +273,10 @@ else:
     class C:
         x: i32
 
-c = C(1)
-d = c.x
+c = C(1, 2)
 # <<
+
+# >> error:: TypeError: C() takes no arguments
 
 # > 
 # >> code
