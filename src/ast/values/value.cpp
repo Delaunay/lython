@@ -12,13 +12,34 @@ bool Value::operator==(Value const& val) const {
     case meta::ValueTypes::name: return value.name == val.value.name;
             KIWI_VALUE_TYPES(CASE)
 #undef CASE
+        // the types of the registry are not in the enum above: they are compared through the
+        // operator of their type, the ones the AST holds (an imaginary, bytes, an ellipsis, a
+        // BigInt) included. Without this a value of such a type is never equal to another one of
+        // the same type: the tree walks that compare the values of the constants report a
+        // difference between two trees that hold the same literal
+        default: {
+            if (tag == meta::type_id<Imaginary>()) {
+                return as<Imaginary>() == val.as<Imaginary>();
+            }
+            if (tag == meta::type_id<Bytes>()) {
+                return as<Bytes>() == val.as<Bytes>();
+            }
+            if (tag == meta::type_id<_Ellipsis>()) {
+                return as<_Ellipsis>() == val.as<_Ellipsis>();
+            }
+            if (tag == meta::type_id<BigInt>()) {
+                return as<BigInt>() == val.as<BigInt>();
+            }
+            if (tag == meta::type_id<String>()) {
+                // a String is held in the stack by its type (KIWI_VALUE_TYPES), so the switch
+                // above holds it too: this is the tag of the String the printer makes
+                return as<String>() == val.as<String>();
+            }
+            return false;
+        }
     case meta::ValueTypes::Max:
         return false;
         }
-
-        // To make it work  on arbitrary value we need to 
-        // fetch the comparison operator for a particular type id
-        // we could save the operator inside the type registry
     }
 
     return false;

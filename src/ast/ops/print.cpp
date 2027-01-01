@@ -1410,6 +1410,12 @@ ReturnType Printer::builtintype(BuiltinType const* self, int depth, std::ostream
     return false;
 }
 
+// a type variable (PEP 695): a leaf, printed as the name of the parameter it is
+ReturnType Printer::typevartype(TypeVarType const* self, int depth, std::ostream& out, int level) {
+    out << self->name;
+    return false;
+}
+
 // Literal part of a f-string, as written when it was parsed
 static String fstring_literal(Constant const* cst, char quote) {
     if (!cst->source.empty()) {

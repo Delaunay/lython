@@ -15,6 +15,7 @@ Contents:
    comptime
    stdlib
    testing
+   mcp
    coverage
    fuzzing
    jsonrpc

@@ -31,6 +31,7 @@ SET(TEST_LIBRARIES
 # generate-then-break tests link it too), the `fuzzer` command line alone in its own file
 ADD_LIBRARY(liblythonfuzz STATIC
   fuzzer/fuzz_harness.cpp
+  fuzzer/fuzz_mutate.cpp
   fuzzer/gr_expression.cpp
   fuzzer/gr_statement.cpp
   fuzzer/gr_pattern.cpp
@@ -55,6 +56,11 @@ TARGET_LINK_LIBRARIES(fuzzer liblythonfuzz ${TEST_LIBRARIES})
 # (two printer bugs the grammar writes hit on most seeds, reported to the project); it is tagged
 # `[!shouldfail]` in the source, so the binary exits 0 while it fails and this ctest turns red the
 # moment the printer is fixed -- that is when the tag comes off.
+#
+# The eight seeds of `module` round trip since the constants of a tree are compared by
+# Value::operator== (src/ast/values/value.cpp, src/ast/ops/equality.cpp): `equal` reads the values
+# of the types it did not know, and the two printer bugs above were the only difference left. The
+# tag is off in the source, as the note above says it would be.
 ADD_EXECUTABLE(fuzz_test main.cpp fuzz_test.cpp ${TEST_HEADERS})
 TARGET_LINK_LIBRARIES(fuzz_test liblythonfuzz ${TEST_LIBRARIES})
 ADD_DEPENDENCIES(fuzz_test liblython liblogging liblythonfuzz)
@@ -66,6 +72,29 @@ ADD_TEST(
   WORKING_DIRECTORY .
   COMMAND ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/fuzz_test)
 SET_TESTS_PROPERTIES(fuzz PROPERTIES TIMEOUT 120 LABELS fuzz)
+
+# the mutation sweep alone: FUZZ_mutations walks every mutation over every seeded program,
+# FUZZ_mutations_strict_cli runs the same mutants through the CLI contract and
+# FUZZ_mutations_corpus pins them on tests/fuzz/cases/mutation_base.py, so one of them can be
+# run by itself while `fuzz` keeps the whole binary. One ctest per case, so a failure names the
+# case that broke; a run that wants all three asks for them in one comma-separated case spec
+# (`fuzz_test "FUZZ_mutations,FUZZ_mutations_strict_cli,FUZZ_mutations_corpus"`), Catch2's `-c`
+# being the section filter, not the case selector
+ADD_TEST(
+  NAME fuzz.mutations
+  WORKING_DIRECTORY .
+  COMMAND ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/fuzz_test FUZZ_mutations)
+SET_TESTS_PROPERTIES(fuzz.mutations PROPERTIES TIMEOUT 120 LABELS fuzz)
+ADD_TEST(
+  NAME fuzz.mutations.strict_cli
+  WORKING_DIRECTORY .
+  COMMAND ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/fuzz_test FUZZ_mutations_strict_cli)
+SET_TESTS_PROPERTIES(fuzz.mutations.strict_cli PROPERTIES TIMEOUT 120 LABELS fuzz)
+ADD_TEST(
+  NAME fuzz.mutations.corpus
+  WORKING_DIRECTORY .
+  COMMAND ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/fuzz_test FUZZ_mutations_corpus)
+SET_TESTS_PROPERTIES(fuzz.mutations.corpus PROPERTIES TIMEOUT 120 LABELS fuzz)
  
 ADD_EXECUTABLE(garbage 
   garbage.cpp
@@ -256,6 +285,15 @@ IF(UNIX AND WITH_COVERAGE)
   ADD_DEPENDENCIES(coverage jsonrpc_test)
 ENDIF()
 ADD_TEST(NAME jsonrpc WORKING_DIRECTORY . COMMAND ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/jsonrpc_test)
+
+# The tooling queries: they need the index, the analyser that built it and the JSON of the
+# results the MCP tools return.
+ADD_EXECUTABLE(tooling_query_test tooling_query_test.cpp)
+TARGET_LINK_LIBRARIES(tooling_query_test liblythontooling liblogging Catch2::Catch2WithMain)
+add_test(NAME tooling_query COMMAND tooling_query_test)
+IF(UNIX AND WITH_COVERAGE)
+  ADD_DEPENDENCIES(coverage tooling_query_test)
+ENDIF()
 
 # the code query library alone (src/tooling): the modules, the symbol table, the call graph
 TEST_MACRO(tooling .)
@@ -501,6 +539,19 @@ SET_TESTS_PROPERTIES(lython_rvm_strict PROPERTIES
   PASS_REGULAR_EXPRESSION "^ran\ncaught\n[^\n]*strict.ly:3: NameError: name 'undefined_name' is not defined\n1 error")
 SET_TESTS_PROPERTIES(lython_rvm_strict PROPERTIES APPEND PROPERTY
   FAIL_REGULAR_EXPRESSION "ran\n[^\n]*ran")
+# --strict and the imports: a module the VM cannot import (no loader, no directory of the search
+# path, no native or frozen module has it) is a ModuleNotFoundError, reported even though its
+# content stays unknown; without --strict the program catches it and runs
+ADD_TEST(
+  NAME lython_rvm_strict_import
+  WORKING_DIRECTORY .
+  COMMAND sh -c "\"$0\" rvm --file \"$1\"; \"$0\" rvm --strict --file \"$1\"; echo status=$?"
+    ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/lython ${CMAKE_SOURCE_DIR}/tests/cli/strict_import.ly
+)
+SET_TESTS_PROPERTIES(lython_rvm_strict_import PROPERTIES
+  PASS_REGULAR_EXPRESSION "^caught\n[^\n]*strict_import.ly:2: ModuleNotFoundError: No module named 'no_such_module_xyz'\n1 error")
+SET_TESTS_PROPERTIES(lython_rvm_strict_import PROPERTIES APPEND PROPERTY
+  FAIL_REGULAR_EXPRESSION "caught\n[^\n]*caught")
 # the sandbox flags (rvm/limits.h): --sandbox refuses the modules that touch the OS and captures
 # the output, --allow grants exactly the capabilities it names, --deny takes names out of the whole
 # set, an unknown name is an error. One test per run: ctest matches a PASS_REGULAR_EXPRESSION
@@ -770,6 +821,19 @@ ADD_TEST(
   WORKING_DIRECTORY .
   COMMAND ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/lython lint -h
 )
+
+# the help of the MCP server: its two options, --root (the directory the tools read, the cwd by
+# default) and --path (an extra import path)
+ADD_TEST(
+  NAME lython_mcp_help
+  WORKING_DIRECTORY .
+  COMMAND ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/lython mcp -h
+)
+SET_TESTS_PROPERTIES(lython_mcp_help PROPERTIES
+  # the brackets of the error marker are escaped: an unescaped \[E\] is the character class of
+  # CMake, which would match any capital E of the output
+  PASS_REGULAR_EXPRESSION "--root[^\n]*the directory the server works in"
+  FAIL_REGULAR_EXPRESSION "\\[E\\]|Traceback")
 
 # the diagnostics of a module as a JSON document (the parser and sema emit one record: code,
 # severity, message, file, range), what the language server, the MCP server and the wasm bundle ship
@@ -1071,3 +1135,4 @@ SET_PROPERTY(TEST pool buffer meta rvm rvm_capabilities rvm_threads sema
   rvm_threads.RVM_concurrent_vms_gc_stress.part2 rvm_threads.RVM_concurrent_vms_gc_stress.part3
   rvm_threads.RVM_concurrent_vms_gc_stress.part4
   APPEND PROPERTY LABELS threads)
+

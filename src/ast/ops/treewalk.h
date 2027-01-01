@@ -488,6 +488,12 @@ struct TreeWalk: public BaseVisitor<TreeWalk<Implementation, isConst, VisitorTra
         cpy->name          = n->name;
         return cpy;
     }
+    virtual ExprRet typevartype(TypeVarType_t* n, int depth, Args... args) {
+        TypeVarType_st cpy = new_from(n, depth, args...);
+        cpy->name          = n->name;
+        cpy->def           = n->def;
+        return cpy;
+    }
     virtual ExprRet tupletype(TupleType_t* n, int depth, Args... args) {
         TupleType_st cpy = new_from(n, depth, args...);
         // tuple[T, ...]: a copy of the type is a tuple of any length too
