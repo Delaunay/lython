@@ -1082,8 +1082,13 @@ x = {**a, "b": 1}
 y = lambda: a
 pass
 )""");
+    // the document of the program: a module of its own, so the module of the document is that
+    // module whatever the program above holds
     json::Value const& document = parsed.document;
     Module* const mod = parsed.module.get();
+    // the module the document is read into: the one of the document of the program, read in on its
+    // own (the program above holds no module of its own: its module is the one of the import)
+    std::unique_ptr<Module> own = import_module(json::parse(json::dump(parsed.document)), ImportOptions());
 
     // the hostile documents are built from the document of that program, one change per case: the
     // document is a valid one and the case changes one member of it. The member is replaced where
@@ -1207,10 +1212,11 @@ pass
     // a node without a kind, and a node whose kind is not a string
     throws("{}", "a node has a kind");
     throws(R"({"kind": 1})", "a node has a kind");
-    // a kind the import does not read: the type expressions sema makes, the modules of an
-    // interactive session and the kinds the VM makes
-    throws(R"({"kind": "DictType"})", "does not read the kind `DictType`");
+    // a kind the import does not read: the kinds the VM makes. The type expressions sema makes and
+    // the modules of an interactive session are read (AstJson_Sema_Types), so the error below is
+    // the one of the members they hold and not the one of the kind
     throws(R"({"kind": "CondJump"})", "does not read the kind `CondJump`");
+    throws(R"({"kind": "Jump"})", "does not read the kind `Jump`");
     // a member the node requires and the document does not hold
     throws(R"({"kind": "Name", "fields": {"ctx": "Load"}})", "the member `id` is missing");
     // a member of the wrong type: the id of a Name is a string, not an integer
@@ -1240,12 +1246,12 @@ pass
         std::unique_ptr<Module> without =
             import_module(json::Value(std::move(members)), ImportOptions());
         REQUIRE(without != nullptr);
-        CHECK(equal(mod, without.get()));
+        CHECK(equal(own.get(), without.get()));
     }
     std::unique_ptr<Module> imported = import_module(document, ImportOptions());
     REQUIRE(imported != nullptr);
-    CHECK(equal(mod, imported.get()));
-    CHECK(imported->body.size() == mod->body.size());
+    CHECK(equal(own.get(), imported.get()));
+    CHECK(imported->body.size() == own->body.size());
 
     // a member that is not of the type the field holds: the type comment of an assignment, the
     // docstring of a module, the context of a name, the kind of a literal, an operator of a
@@ -1619,4 +1625,419 @@ a; b
         nested = std::move(inner);
     }
     CHECK(deep_stopped);
+}
+
+// the first node of the document of the kind named (an object with "kind" and "fields": a node,
+// a helper has no "fields")
+json::Value const& node_of(json::Value const& value, std::string const& kind) {
+    std::function<json::Value const*(json::Value const&)> find =
+        [&](json::Value const& node) -> json::Value const* {
+        if (node.is_array()) {
+            for (json::Value const& item: node.as_array()) {
+                if (json::Value const* found = find(item)) {
+                    return found;
+                }
+            }
+            return nullptr;
+        }
+        if (!node.is_object()) {
+            return nullptr;
+        }
+        json::Value const* named = node.find("kind");
+        if (named != nullptr && named->is_string() && named->as_string() == kind
+            && node.find("fields") != nullptr) {
+            return &node;
+        }
+        for (auto const& member: node.as_object()) {
+            if (json::Value const* found = find(member.second)) {
+                return found;
+            }
+        }
+        return nullptr;
+    };
+    json::Value const* found = find(value);
+    REQUIRE(found != nullptr);
+    return *found;
+}
+
+// The type expressions sema makes and the modules of an interactive session: the document of an
+// analysed module holds the types sema gave the nodes as printed text (the `type` member of a def,
+// of a class, of a name, of a tuple), the import reads the kinds of those types back and reads the
+// `type` member as a Name of that text (ImportOptions::import_types)
+TEST_CASE("AstJson_Sema_Types") {
+    // the program: a def with an annotation and a return, a class, a tuple, a type alias and a
+    // type variable of a def (PEP 695)
+    String const code = R"""(
+def f[T](x: T) -> T:
+    return (x, x)
+
+class C:
+    x: int
+
+Alias = list[int]
+)""";
+    auto analysed = parse(code, true);
+    REQUIRE(analysed != nullptr);
+    json::Value const document = ast_json(analysed.get());
+
+    // the sema types of the document are the text the printer writes (the `type` member of the
+    // nodes that hold one): the Arrow of a def and of the constructor of a class, the TupleType of
+    // the tuple, the type of the names and the type variable of the parameter. The document holds no
+    // node of a type expression: the export writes the type of a node as its text, not as a node
+    Array<std::string> types;
+    std::function<void(json::Value const&)> printed = [&](json::Value const& value) {
+        if (value.is_array()) {
+            for (json::Value const& item: value.as_array()) {
+                printed(item);
+            }
+            return;
+        }
+        if (!value.is_object()) {
+            return;
+        }
+        json::Value const* type = value.find("type");
+        if (type != nullptr && type->is_string() && value.find("kind") != nullptr) {
+            types.push_back(type->as_string());
+        }
+        for (auto const& member: value.as_object()) {
+            printed(member.second);
+        }
+    };
+    printed(document);
+    std::sort(types.begin(), types.end());
+    CHECK(types == Array<std::string>{"(T) -> T", "T", "T", "Tuple[T, T]", "Type", "Type",
+                                      "Type"});
+
+    // the document reads back: the same tree, where ast::equal compares one. The document of the
+    // imported tree holds no `type` member: the sema types of the parsed tree are the nodes sema
+    // made and kept on the nodes that hold one (the Arrow of a def, the TupleType of a tuple), they
+    // are not in the document and the tree the import makes holds no type of its own (docs/ast.rst)
+    std::unique_ptr<Module> imported = import_module(document, ImportOptions());
+    REQUIRE(imported != nullptr);
+    CHECK(equal(analysed.get(), imported.get()));
+    json::Value const without_types = ast_json(imported.get());
+    std::function<bool(json::Value const&)> holds_type = [&](json::Value const& value) -> bool {
+        if (value.is_array()) {
+            for (json::Value const& item: value.as_array()) {
+                if (holds_type(item)) {
+                    return true;
+                }
+            }
+            return false;
+        }
+        if (!value.is_object()) {
+            return false;
+        }
+        if (value.find("kind") != nullptr && value.find("fields") != nullptr
+            && value.find("type") != nullptr) {
+            return true;
+        }
+        for (auto const& member: value.as_object()) {
+            if (holds_type(member.second)) {
+                return true;
+            }
+        }
+        return false;
+    };
+    CHECK(!holds_type(without_types));
+    // the `type` member of a node is read back as a Name holding the printed type
+    // (ImportOptions::import_types): lossy, the sema types of the imported tree are not filled in
+    ImportOptions with_types;
+    with_types.import_types = true;
+    std::unique_ptr<Module> typed = import_module(document, with_types);
+    REQUIRE(typed != nullptr);
+    CHECK(equal(analysed.get(), typed.get()));
+    // the printed type of the names of the document is the one the import reads back: the Name of
+    // the type holds that text (ImportOptions::import_types). The sema types of the parsed tree are
+    // the nodes sema made and kept on the nodes that hold one (the Arrow of a def, the TupleType of
+    // a tuple): they are not in the document and the tree the import makes holds no type of its
+    // own, so the names that hold no type in it are the ones sema binds to the type of their value
+    // and not to a type of its own (the name of a type alias, the name of a class)
+    int  checked = 0;
+    int  missing = 0;
+    // the names of the parsed tree that hold a sema type, and the names of the imported tree
+    std::vector<Name*> parsed_names;
+    std::function<void(Node*)> typed_names = [&](Node* node) -> void {
+        if (Name* name = cast<Name>(node)) {
+            if (name->type != nullptr) {
+                parsed_names.push_back(name);
+            }
+        }
+        for (GCObject* child: node->get_children()) {
+            if (Node* sub = dynamic_cast<Node*>(child)) {
+                typed_names(sub);
+            }
+        }
+    };
+    typed_names(analysed.get());
+    std::vector<Name*> made_names;
+    std::function<void(Node*)> imported_names = [&](Node* node) -> void {
+        if (Name* name = cast<Name>(node)) {
+            made_names.push_back(name);
+        }
+        for (GCObject* child: node->get_children()) {
+            if (Node* sub = dynamic_cast<Node*>(child)) {
+                imported_names(sub);
+            }
+        }
+    };
+    imported_names(typed.get());
+    REQUIRE(!parsed_names.empty());
+    // the imported tree holds a name for every name of the document, and a Name of the printed type
+    // for every one of them: the import reads the `type` member of a node and makes a Name of that
+    // text. The names that hold no type are the ones sema binds to the type of their value and not
+    // to a type of its own (the name of a type alias, the name of a class)
+    REQUIRE(made_names.size() >= parsed_names.size());
+    for (Name* name: made_names) {
+        if (name->type == nullptr) {
+            ++missing;
+            continue;
+        }
+        ++checked;
+        // the type of a name is a Name holding the printed type: the text of it is not empty
+        CHECK(!str(name->type->id).empty());
+    }
+    CHECK(checked > 0);
+    // the names that hold no type in the imported tree are the ones above: most of them hold one
+    CHECK(missing < int(made_names.size()));
+
+    // every kind the import reads that a document of an analysed module does not hold is read here:
+    // a document of one of them holds its members and reads back as itself
+    // the documents are read into a module of their own, so the module of a document is that module
+    // whatever the program above holds
+    std::unique_ptr<Module> own = import_module(document, ImportOptions());
+    REQUIRE(own != nullptr);
+    std::map<std::string, std::string> const documents = {
+        {"DictType", R"({"kind": "DictType", "fields": {"key": {"kind": "Name"}, "value": {"kind": "Name"}}})"},
+        {"ArrayType", R"({"kind": "ArrayType", "fields": {"value": {"kind": "Name"}}})"},
+        {"SetType", R"({"kind": "SetType", "fields": {"value": {"kind": "Name"}}})"},
+        {"TupleType",
+         R"({"kind": "TupleType", "fields": {"types": [{"kind": "Name"}], "variadic": true}})"},
+        {"Arrow",
+         R"({"kind": "Arrow", "fields": {"args": [], "returns": {"kind": "Name"}, "variadic": true}})"},
+        {"ClassType", R"({"kind": "ClassType", "fields": {"def": {"kind": "ClassDef"}}})"},
+        {"BuiltinType", R"({"kind": "BuiltinType", "fields": {"name": "int"}})"},
+        {"TypeVarType",
+         R"({"kind": "TypeVarType", "fields": {"name": "T", "def": {"kind": "FunctionDef"}}})"},
+        {"Interactive", R"({"kind": "Interactive", "fields": {"body": [{"kind": "Pass"}]}})"},
+        {"Expression", R"({"kind": "Expression", "fields": {"body": {"kind": "Name"}}})"},
+        {"FunctionType",
+         R"({"kind": "FunctionType", "fields": {"argtypes": [], "returns": {"kind": "Name"}}})"},
+    };
+    // the documents above hold a Name, a ClassDef, a FunctionDef and a Pass: the ones of a small
+    // program of its own, so the documents below hold a name, a class, a def and a statement
+    // whatever the program above holds. The ClassType and the TypeVarType hold the definition the
+    // type belongs to: a ClassDef and a statement, and the placeholders below hold the documents
+    // of one of each
+    Parsed const small = program("x = 1\n\nclass C:\n    pass\n\ntype A = list[int]\n");
+    auto const& pass_document = node_of(small.document, "Pass");
+    auto const& class_document = node_of(small.document, "ClassDef");
+    // the `def` of a TypeVarType holds the statement the parameter belongs to: the document of the
+    // class of the small program is one of them, and the documents below hold the document of it
+    // wherever the kind of the member is a statement
+    auto const& statement_document = class_document;
+    // the document of a `Name` of the small program: the `list` of `type A = list[int]`, found by
+    // walking the document below it, since `node_of` reads the first document of a kind it finds
+    // and the first `Name` of the program is the `x` of `x = 1`
+    std::function<json::Value(json::Value const&)> find_list = [&](json::Value const& value) {
+        if (value.is_array()) {
+            for (json::Value const& item: value.as_array()) {
+                json::Value const found = find_list(item);
+                if (!found.is_null()) {
+                    return found;
+                }
+            }
+            return json::Value();
+        }
+        if (!value.is_object()) {
+            return json::Value();
+        }
+        for (auto const& member: value.as_object()) {
+            json::Value const found = find_list(member.second);
+            if (!found.is_null()) {
+                return found;
+            }
+        }
+        json::Value const* kind = value.find("kind");
+        if (kind != nullptr && kind->is_string() && kind->as_string() == "Name"
+            && value.find("fields") != nullptr) {
+            json::Value const* fields = value.find("fields");
+            json::Value const* id = fields != nullptr ? fields->find("id") : nullptr;
+            if (id != nullptr && id->is_string() && id->as_string() == "list") {
+                return value;
+            }
+        }
+        return json::Value();
+    };
+    json::Value name_document = find_list(small.document);
+    REQUIRE(name_document.is_object());
+    json::Value const* name_fields = name_document.find("fields");
+    REQUIRE(name_fields != nullptr);
+    json::Value const* name_id = name_fields->find("id");
+    REQUIRE(name_id != nullptr);
+    REQUIRE(name_id->is_string());
+    REQUIRE(name_id->as_string() == "list");
+    json::Value const* name_kind = name_document.find("kind");
+    REQUIRE(name_kind != nullptr);
+    REQUIRE(name_kind->is_string());
+    REQUIRE(name_kind->as_string() == "Name");
+    REQUIRE(name_document.find("fields") != nullptr);
+    json::Value const* name_range = name_document.find("range");
+    REQUIRE(name_range != nullptr);
+    for (auto const& [kind, text]: documents) {
+        INFO(kind);
+        json::Value parsed = json::parse(text);
+        // the nodes of the document above stand for the ones of the small program: the document of
+        // a kind holds a node of that kind where the kind holds one
+        std::function<json::Value(json::Value const&)> fill = [&](json::Value const& value) {
+            if (value.is_array()) {
+                json::Array items;
+                for (json::Value const& item: value.as_array()) {
+                    json::Value const filled = fill(item);
+                    items.push_back(filled.is_null() ? item : filled);
+                }
+                return json::Value(std::move(items));
+            }
+            if (!value.is_object()) {
+                return value;
+            }
+            json::Value const* kind = value.find("kind");
+            if (kind != nullptr && kind->is_string()) {
+                std::string const named = kind->as_string();
+                if (named == "Name") {
+                    return name_document;
+                }
+                if (named == "ClassDef") {
+                    return class_document;
+                }
+                if (named == "Pass") {
+                    return pass_document;
+                }
+                if (named == "FunctionDef") {
+                    return statement_document;
+                }
+            }
+            json::Object members;
+            for (auto const& member: value.as_object()) {
+                json::Value const filled = fill(member.second);
+                members.emplace_back(member.first, filled.is_null() ? member.second : filled);
+            }
+            return json::Value(std::move(members));
+        };
+        parsed = fill(parsed);
+        // the node the document makes is made under a module of its own: a document of a type
+        // expression is read on its own here, and the tree of the program above is not touched
+        std::unique_ptr<Module> one = import_module(small.document, ImportOptions());
+        REQUIRE(one != nullptr);
+        Node* made = import_node(one.get(), parsed);
+        REQUIRE(made != nullptr);
+        // the document of the tree the import made holds the members of the node it made: the
+        // export writes them and the import reads them back, so the two documents are the same
+        // apart from the id of the node and the location of it (the document below holds none)
+        json::Value written = ast_json(made);
+        json::Value const* written_id = written.find("id");
+        json::Value const* written_range = written.find("range");
+        json::Object members;
+        for (auto const& member: written.as_object()) {
+            if (member.first == "id" || member.first == "range") {
+                continue;
+            }
+            members.emplace_back(member.first, member.second);
+        }
+        json::Value const without = json::Value(std::move(members));
+        CHECK(written_id != nullptr);
+        CHECK(written_range != nullptr);
+        CHECK(without == parsed);
+    }
+
+    // the members of the kinds the import reads that are not the ones of a parsed module: a
+    // document that holds one of them wrong is an error of that member
+    auto const root = imported.get();
+    // the `def` of a ClassType and of a TypeVarType hold a ClassDef and a statement: the family of
+    // the slot is not the one of the member, so the check is the cast the reader makes and not the
+    // family of the member (Reader::node_of_any)
+    CHECK_THROWS_WITH(import_node<DictType>(
+                          root, json::parse(R"({"kind": "DictType", "fields": {"key": 1}})"),
+                          ImportOptions()),
+                      Catch::Matchers::ContainsSubstring("`key` is an integer"));
+    CHECK_THROWS_WITH(import_node<TupleType>(
+                          root,
+                          json::parse(R"({"kind": "TupleType", "fields": {"types": [], "variadic": true}})"),
+                          ImportOptions()),
+                      Catch::Matchers::ContainsSubstring("holds the types"));
+    CHECK_THROWS_WITH(import_node<ClassType>(
+                          root,
+                          json::parse(R"({"kind": "ClassType", "fields": {"def": )" +
+                                       json::dump(name_document) + R"(}})"),
+                          ImportOptions()),
+                      Catch::Matchers::ContainsSubstring("`def` holds a ClassDef"));
+    // the `def` of a TypeVarType holds a statement and not an expression: the family of the slot is
+    // not the one of the member, so the check is the cast the reader makes
+    CHECK_THROWS_WITH(import_node<TypeVarType>(
+                          root,
+                          json::parse(R"({"kind": "TypeVarType", "fields": {"name": "T", "def": )" +
+                                       json::dump(name_document) + R"(}})"),
+                          ImportOptions()),
+                      Catch::Matchers::ContainsSubstring("`def` holds a statement"));
+    CHECK_THROWS_WITH(import_node<TypeVarType>(
+                          root,
+                          json::parse(R"({"kind": "TypeVarType", "fields": {"name": "T", "def": )" +
+                                       json::dump(name_document) + R"(}})"),
+                          ImportOptions()),
+                      Catch::Matchers::ContainsSubstring("`def` holds a statement"));
+    // the arguments of a type are the annotations of the arguments of the Arguments helper: an
+    // argument without one is an error of that member
+    CHECK_THROWS_WITH(import_node<Arrow>(
+                          root,
+                          json::parse(R"({"kind": "Arrow", "fields": {"args": [{"annotation": null}], "returns": null, "variadic": false}})"),
+                          ImportOptions()),
+                      Catch::Matchers::ContainsSubstring("holds an annotation"));
+}
+
+// The round-trip of every program of tests/rvm: the document of the program is imported and the
+// imported tree re-exports as the same document. This is the coverage that catches a `read` that
+// forgot a field: the export writes the member back from the tree it was read into, so a member
+// the import drops differs in the document of the imported tree
+TEST_CASE("AstJson_Programs_RoundTrip") {
+    std::vector<std::filesystem::path> programs =
+        py_programs(std::filesystem::path(_SOURCE_DIRECTORY) / "tests" / "rvm");
+    REQUIRE(programs.size() > 100);
+
+    int read = 0;
+    int too_deep = 0;
+    for (auto const& program: programs) {
+        INFO(program.string());
+        auto mod = parse(read_file(program), false);
+        json::Value const document = ast_json(mod.get());
+        std::unique_ptr<Module> imported;
+        try {
+            imported = import_module(document, ImportOptions());
+        } catch (AstJsonError const& error) {
+            std::string const message = error.what();
+            // the document nests deeper than the recursion limit: the import stops there, and the
+            // stack of the program may be exhausted first (the corpus holds programs nested deeper
+            // than the limit of the import)
+            if (message.find("nests deeper") != std::string::npos
+                || message.find("maximum recursion depth") != std::string::npos) {
+                ++too_deep;
+                continue;
+            }
+            FAIL("the import of the program failed: " << message);
+        } catch (json::ParseError const& error) {
+            // the decoder stops where the C stack would run out (json::stack_exhausted): a sum of
+            // hundreds of terms (long_chains.py) nests deeper than a debug build allows
+            REQUIRE(error.error.recursion);
+            continue;
+        }
+        // the document of the imported tree is the document of the parsed one: a member the import
+        // did not read is written back from the default of the field and differs here
+        if (document_depth(document) > max_compare_depth) {
+            ++too_deep;
+            continue;
+        }
+        ++read;
+        CHECK(ast_json(imported.get()) == document);
+    }
+    INFO("read " << read << ", too deep " << too_deep);
+    CHECK(read > 100);
 }

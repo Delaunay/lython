@@ -22,10 +22,12 @@
 //
 // The kinds the import reads are the kinds a program of one module holds: the expressions, every
 // statement the parser makes (a def, a class, a loop, a `with`, a `try`, an `import`, a `match`,
-// an inline `a; b`, a `type X[T] = ...`), the patterns of a `match` and the helpers (an Arg, a
+// an inline `a; b`, a `type X[T] = ...`), the patterns of a `match`, the helpers (an Arg, a
 // Keyword, an Alias, a WithItem, an ExceptHandler, a MatchCase, a Decorator, a Docstring, a
-// TypeParam). The kinds that are left raise an AstJsonError naming the kind: the type expressions
-// sema makes, the modules of an interactive session and the kinds the VM make.
+// TypeParam), the type expressions sema makes (a DictType, an ArrayType, a SetType, a TupleType,
+// an Arrow, a ClassType, a BuiltinType, a TypeVarType) and the modules of an interactive session
+// (Interactive, Expression, FunctionType). The kinds that are left raise an AstJsonError naming
+// the kind: the kinds the VM makes.
 //
 // The patterns are read by the member that holds one (read_pattern): a document that holds a
 // pattern where no pattern is read is an AstJsonError naming the kind. import_node<T> makes the

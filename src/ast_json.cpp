@@ -558,14 +558,27 @@ void fields(Fields& f, XML const* n) {
 void fields(Fields& f, DictType const* n) { f("key", n->key)("value", n->value); }
 void fields(Fields& f, ArrayType const* n) { f("value", n->value); }
 void fields(Fields& f, SetType const* n) { f("value", n->value); }
-void fields(Fields& f, TupleType const* n) { f("types", n->types); }
-void fields(Fields& f, Arrow const* n) { f("args", n->args)("returns", n->returns); }
+// `tuple[T, ...]`: a tuple of any length, every element is types[0] (the number of elements is not
+// known: unpacking and indexing do not check it)
+void fields(Fields& f, TupleType const* n) {
+    f("types", n->types)("variadic", n->variadic);
+}
+// `Callable[..., R]`: any number of arguments of any type, the arguments are not known. The
+// arguments of an arrow sema built (`names`, `defaults`, `kwonly`) are not written: they are the
+// members only sema uses (docs/ast.rst)
+void fields(Fields& f, Arrow const* n) {
+    f("args", n->args)("returns", n->returns)("variadic", n->variadic);
+}
 void fields(Fields& f, ClassType const* n) {
-    f("name", n->def != nullptr ? n->def->name : StringRef());
+    // the class of the type: the document holds the class itself (the import reads the class the
+    // document holds, the name is the name of it)
+    f("def", n->def);
 }
 void fields(Fields& f, BuiltinType const* n) { f("name", n->name); }
 // a type variable (PEP 695): sema makes it, the parser does not
-void fields(Fields& f, TypeVarType const* n) { f("name", n->name); }
+// the definition the parameter belongs to: `def` is the FunctionDef / ClassDef / TypeAlias that
+// declared it, and equal() tells two type variables of the same name apart by that pointer
+void fields(Fields& f, TypeVarType const* n) { f("name", n->name)("def", n->def); }
 void fields(Fields&, Exported const*) {}
 
 void fields(Fields&, InvalidStatement const*) {}
@@ -876,7 +889,7 @@ struct Reader {
     // a comment of a container or of a statement: the slot holds a Comment* and nothing else
     Comment* comment_node(char const* name) {
         json::Value const* value = optional(name);
-        if (value == nullptr) {
+        if (value == nullptr || value->is_null()) {
             return nullptr;
         }
         Comment* comment = node_of_kind<Comment>(name, "a comment");
@@ -895,6 +908,18 @@ struct Reader {
         Node* child = import_any(root, *value, options, depth + 1, name);
         check_family(child, NodeFamily::Expression, name);
         return static_cast<ExprNode*>(child);
+    }
+
+    // a node a slot that holds one node of any family requires, of one kind the reader casts to
+    // (the `def` of a ClassType holds a ClassDef, the `def` of a TypeVarType a statement): the
+    // family of the slot is not the family of the member, so the check is the cast the reader makes
+    // and not check_family
+    Node* node_of_any(char const* name) {
+        json::Value const* value = optional(name);
+        if (value == nullptr) {
+            return nullptr;
+        }
+        return import_any(root, *value, options, depth + 1, name);
     }
 
     // a node a slot that holds one expression requires: the export always writes it, and a node
@@ -1254,9 +1279,10 @@ TypeParam::Kind type_param_kind(std::string const& name) {
 }
 
 // the kinds the import reads: one line per kind, the `read` of the kind next to the `fields` of
-// the same kind above. Every other kind of KW_FOREACH_AST raises an AstJsonError: the type
-// expressions sema makes (DictType, ArrayType, ...), the modules of an interactive session, the
-// kinds the VM makes and the patterns (LYTHON_IMPORT_PATTERNS, read by read_pattern).
+// the same kind above. Every other kind of KW_FOREACH_AST raises an AstJsonError: the kinds the VM
+// makes and the patterns (LYTHON_IMPORT_PATTERNS, read by read_pattern). The type expressions sema
+// makes (DictType, ArrayType, ...), the modules of an interactive session and the type variables
+// are read: a tool that reads the document of an analysed module reads the tree it is given.
 //
 // The list is the one the readers are generated from (LYTHON_FORWARD_READ below) and the one
 // import_any dispatches on: a kind that is here and not read is a kind the import drops.
@@ -1318,7 +1344,18 @@ TypeParam::Kind type_param_kind(std::string const& name) {
     X(Match, read)                      \
     X(Inline, read)                     \
     X(Break, read)                      \
-    X(Continue, read)
+    X(Continue, read)                   \
+    X(DictType, read)                   \
+    X(ArrayType, read)                  \
+    X(SetType, read)                    \
+    X(TupleType, read)                  \
+    X(Arrow, read)                      \
+    X(ClassType, read)                  \
+    X(BuiltinType, read)                \
+    X(TypeVarType, read)                \
+    X(Interactive, read)                \
+    X(Expression, read)                 \
+    X(FunctionType, read)
 
 // the kinds the import reads that are not in LYTHON_IMPORT_KINDS: the patterns of a `match`, read
 // by the member that holds one (read_pattern). A document that holds a pattern where no pattern is
@@ -1352,6 +1389,10 @@ NodeKind node_of_kind(std::string const& name) {
 Pattern*  read_pattern(Reader& reader, json::Value const& value);
 Arg       read_arg(Reader& reader, json::Value const& value);
 Arguments read_arguments(Reader& reader, json::Value const& value);
+// the arguments of a type: the `argtypes` of a FunctionType and the `args` of an Arrow are the
+// types of the arguments, read from the Arguments helper that holds them
+Array<ExprNode*> read_type_arguments(Reader& reader, json::Value const& value,
+                                     std::string const& kind);
 Keyword   read_keyword(Reader& reader, json::Value const& value);
 Alias     read_alias(Reader& reader, json::Value const& value);
 Comprehension read_comprehension(Reader& reader, json::Value const& value);
@@ -1421,6 +1462,31 @@ Arguments read_arguments(Reader& reader, json::Value const& value) {
     args.comments = fields.comments("comments");
     fields.finish();
     return args;
+}
+
+// the arguments of a type: the `argtypes` of a FunctionType and the `args` of an Arrow hold the
+// types of the arguments and not the arguments themselves, so the document holds an array of them
+// and the import reads one node per argument. An argument of a type holds the type of it and not
+// an Arg, so a document that holds an Arg there is an error of that member (docs/ast.rst)
+Array<ExprNode*> read_type_arguments(Reader& reader, json::Value const& value,
+                                     std::string const& kind) {
+    Array<ExprNode*> types;
+    for (json::Value const& item: value.as_array()) {
+        if (!item.is_object()) {
+            throw AstJsonError(fmtstr("{}: an argument of a type is an object", kind));
+        }
+        json::Value const* annotation = item.find("annotation");
+        if (annotation == nullptr || annotation->is_null()) {
+            throw AstJsonError(fmtstr("{}: an argument of a type holds an annotation", kind));
+        }
+        // the type of an argument of a type is an expression: import_any makes the node of the
+        // kind the document names and the family of the member is checked here
+        Node* child = import_any(reader.root, *annotation, reader.options, reader.depth + 1,
+                                 "an argument of a type");
+        reader.check_family(child, NodeFamily::Expression, "an argument of a type");
+        types.push_back(static_cast<ExprNode*>(child));
+    }
+    return types;
 }
 
 Keyword read_keyword(Reader& reader, json::Value const& value) {
@@ -1874,7 +1940,8 @@ void read(Reader& reader, XML* n) {
     }
     n->children = reader.expr_nodes("children");
     n->self_closing = reader.boolean("self_closing");
-    reader.finish();}
+    reader.finish();
+}
 void read(Reader& reader, Comment* n) {
     n->comment = reader.text("comment");
     n->element = reader.integer("element");
@@ -2071,6 +2138,87 @@ void read(Reader& reader, Inline* n) {
     n->body = reader.stmt_nodes("body");
     reader.finish();
 }
+void read(Reader& reader, FunctionType* n) {
+    // the arguments of a type: the Arguments helper that holds the types of its arguments
+    n->argtypes = read_type_arguments(reader, reader.array_of("argtypes"), "FunctionType");
+    n->returns = reader.node("returns");
+    reader.finish();
+}
+
+// the type expressions: sema makes them and the parser does not, so a document of a module that
+// was only parsed holds none of them. They are read here all the same: a tool that reads the
+// document of an analysed module (a hover over an annotation, a definition that crosses a module)
+// reads the tree it is given, and a kind the import refuses there is a kind it drops
+void read(Reader& reader, DictType* n) {
+    n->key = reader.required_node("key");
+    n->value = reader.required_node("value");
+    reader.finish();
+}
+void read(Reader& reader, ArrayType* n) {
+    n->value = reader.required_node("value");
+    reader.finish();
+}
+void read(Reader& reader, SetType* n) {
+    n->value = reader.required_node("value");
+    reader.finish();
+}
+void read(Reader& reader, TupleType* n) {
+    n->types = reader.expr_nodes("types");
+    if (n->types.empty()) {
+        throw AstJsonError("TupleType: a tuple type holds the types of its elements");
+    }
+    n->variadic = reader.boolean("variadic");
+    reader.finish();
+}
+void read(Reader& reader, Arrow* n) {
+    // the arguments of a type are the types of its arguments, held by the Arguments helper (the
+    // arguments of an arrow sema built -- names, defaults, kwonly -- are not in the document)
+    n->args = read_type_arguments(reader, reader.array_of("args"), "Arrow");
+    n->returns = reader.node("returns");
+    n->variadic = reader.boolean("variadic");
+    reader.finish();
+}
+void read(Reader& reader, ClassType* n) {
+    // the class of the type: the document holds the class itself (the name is the name of it).
+    // The member holds a ClassDef and not an expression, so the family of the slot is not the one
+    // of the member and the check is the cast below (Reader::node_of_any)
+    Node* definition = reader.node_of_any("def");
+    if (definition == nullptr || definition->kind != NodeKind::ClassDef) {
+        throw AstJsonError("ClassType: `def` holds a ClassDef and not another kind of node");
+    }
+    n->def = (ClassDef*)definition;
+    reader.finish();
+}
+void read(Reader& reader, BuiltinType* n) {
+    n->name = reader.identifier("name");
+    // the native macro of a builtin type is a function pointer: the document holds the name of the
+    // type and nothing else, so the imported type is the lookup of that name and not the one sema
+    // built (docs/ast.rst)
+    reader.finish();
+}
+void read(Reader& reader, TypeVarType* n) {
+    n->name = reader.identifier("name");
+    // the definition the parameter belongs to: two `def f[T]` hold two different T, and equal()
+    // tells them apart by that pointer. The member holds a statement and not an expression, so the
+    // family of the slot is not the one of the member and the check is the cast below
+    Node* definition = reader.node_of_any("def");
+    if (definition == nullptr || definition->family() != NodeFamily::Statement) {
+        throw AstJsonError("TypeVarType: `def` holds a statement and not another kind of node");
+    }
+    n->def = (StmtNode*)definition;
+    reader.finish();
+}
+
+// the modules of an interactive session and of a compile: the parser makes them (parse_interactive,
+// parse_expression) and a tool that reads the document of one of them reads it here
+void read(Reader& reader, Interactive* n) {
+    n->body = reader.stmt_nodes("body");
+    reader.finish();
+}
+void read(Reader& reader, Expression* n) {
+    n->body = reader.required_node("body");
+    reader.finish();
+}
 
 // the patterns of a `match`: one `read` per pattern, next to the `fields` of the same pattern
 void read(Reader& reader, MatchValue* n) {
@@ -2165,8 +2313,7 @@ void read(Reader& reader, MatchOr* n) {
     reader.finish();
 }
 
-// the kinds the import does not read: the statements with a body, the patterns, the type
-// expressions sema makes, the modules of an interactive session (see docs/ast.rst)
+// the kinds the import does not read: the kinds the VM makes (see docs/ast.rst)
 [[noreturn]] void import_unsupported(json::Value const& value) {
     json::Value const* kind = value.find("kind");
     throw AstJsonError(fmtstr("the import does not read the kind `{}`",
@@ -2333,7 +2480,7 @@ T* import_into(Node* root, T* existing, json::Value const& value, ImportOptions 
     read_type(node, reader);
     // the members of the node: the reader of the kind reads them, the members it never read are
     // an error (Reader::finish)
-    Reader fields(root, reader.object_of("fields"), options, name);
+    Reader fields(root, reader.object_of("fields"), options, name, name);
     fields.depth = depth;
     // the comment at the end of the line of a statement: the export writes it as a member of the
     // fields of every statement, so the reader of the fields reads it whatever the kind is. It is
@@ -2342,15 +2489,19 @@ T* import_into(Node* root, T* existing, json::Value const& value, ImportOptions 
     // (the export writes one for every statement), so it is read here and not by the reader of a
     // member: the member of a statement holds one node, and that node is a Comment
     json::Value const* comment = fields.optional("comment");
-    if (comment != nullptr && !comment->is_null()) {
+    if (comment != nullptr && !comment->is_null() && node->Node::kind != NodeKind::Comment) {
         // the export writes the comment of a statement as a member of its fields whatever the kind
         // of the statement is, and the import reads it whatever the kind is too. A comment the
         // document holds as null is no comment (the export writes the ones a statement has not as
         // null), and a statement of another family (an expression of the body of a module) holds
         // no comment
+        Comment* text = fields.node_of_kind<Comment>("comment", "a comment");
         if (node->family() == NodeFamily::Statement) {
-            Comment* text = fields.node_of_kind<Comment>("comment", "a comment");
             ((StmtNode*)node)->comment = text;
+        } else {
+            // a node of another family (a Comment is an expression): the member is read and the
+            // node keeps no comment of its own
+            (void)text;
         }
     }
     fields.mark("comment");
@@ -2378,8 +2529,7 @@ Node* import_any(Node* root, json::Value const& value, ImportOptions const& opti
     std::string const name = kind->as_string();
     reader.kind = name;
     NodeKind const found = node_of_kind(name);
-    // the kinds the import does not read: the type expressions sema makes, the modules of an
-    // interactive session and the kinds the VM makes (docs/ast.rst). They are not in
+    // the kinds the import does not read: the kinds the VM makes (docs/ast.rst). They are not in
     // LYTHON_IMPORT_KINDS and not in LYTHON_IMPORT_PATTERNS, so the message names the kind
     if (found == NodeKind::Invalid) {
         throw AstJsonError(fmtstr("the import does not read the kind `{}`", name));
