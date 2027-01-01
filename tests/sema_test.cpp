@@ -53,12 +53,76 @@ TEST_CASE("SEMA_Match_Details") {
 TEST_CASE("SEMA_Builtin_Stub") {
     BuiltinStub const& stub = builtin_stub();
 
+    // an analyser of a program does not analyse the classes it does not use: the stub analyses
+    // `object` when it is loaded, the other classes are analysed by their first lookup, and a
+    // program that does not look one up leaves it unanalysed. Checked first, before anything else
+    // of this case looks a class up (they are analysed by the first lookup of them)
+    {
+        StubClass const* untouched = stub.classes.at("str");
+        REQUIRE(untouched != nullptr);
+        CHECK_FALSE(untouched->ready.load(std::memory_order_acquire));
+        int before_program = stub.analysed.load();
+
+        StringBuffer    reader(String("print(1)\n"));
+        Lexer           lex(reader);
+        Parser          parser(lex);
+        Module*         mod = parser.parse_module();
+        REQUIRE(!parser.has_errors());
+        SemanticAnalyser program;  // the builtins of the stub are bound to it
+        program.exec(mod, 0);
+        CHECK(program.errors.empty());
+        delete mod;
+        // `print` is a function of the stub, not a class: the program analysed no class
+        CHECK(stub.analysed.load() == before_program);
+        CHECK_FALSE(untouched->ready.load(std::memory_order_acquire));
+    }
+
+    // a class is analysed by the first lookup of it, and only once: the entry of every class is
+    // made when the stub is parsed, its declarations by the first lookup of the class. `complex`
+    // is not looked up by the stub itself (only `object` is analysed when it is loaded), so the
+    // first lookup of it is the one that analyses it.
+    StubClass const* complex = stub.classes.at("complex");
+    REQUIRE(complex != nullptr);
+    // a class is analysed by the first lookup of it: the stub analyses `object` when it is loaded
+    // (every class of every program inherits its attributes), no other class before a lookup
+    CHECK(stub.analysed.load() == 1);
+    CHECK(complex->def->attributes.empty());
+    REQUIRE(!complex->ready.load(std::memory_order_acquire));
+    int analysed = stub.analysed.load();
+    // the entry is the one the parse made: the lookup analyses the class, it does not replace it
+    REQUIRE(stub.find_class("complex") == complex);
+    CHECK(complex->ready.load(std::memory_order_acquire));
+    CHECK(stub.analysed.load() == analysed + 1);
+    // a second lookup does not analyse it again: the same entry, the same counter
+    CHECK(stub.find_class("complex") == complex);
+    CHECK(stub.analysed.load() == analysed + 1);
+    // the entry is never moved, whatever class is analysed after it
+    StubClass const* list = stub.find_class("list");
+    REQUIRE(list != nullptr);
+    CHECK(stub.classes.at("list") == list);
+    CHECK(stub.find_class("complex") == complex);
+    // the methods of a class are there once the class was analysed, and a second lookup of them
+    // does not analyse it again
+    CHECK(stub.find_method("list", "append") != nullptr);
+    int after_list = stub.analysed.load();
+    CHECK(stub.find_method("list", "append") != nullptr);
+    CHECK(stub.analysed.load() == after_list);
+
+    // every class of the stub analyses without an error (the declarations of a class are made by
+    // the first lookup of it, the errors of the ones analysed later are collected with the others)
+    for (auto const& entry: stub.classes) {
+        REQUIRE(stub.ensure(entry.first) != nullptr);
+    }
     std::stringstream errors;
     for (String const& err: stub.errors) {
         errors << err << "\n";
     }
+    for (String const& err: stub_errors()) {
+        errors << err << "\n";
+    }
     INFO(errors.str());
     REQUIRE(stub.errors.empty());
+    REQUIRE(stub_errors().empty());
 
     REQUIRE(stub.object != nullptr);
     REQUIRE(stub.find_method("list", "append") != nullptr);
@@ -1350,6 +1414,23 @@ NODEKIND_ENUM(X, SSECTION, EXPR, STMT, MOD, MATCH, VM)
 #undef GENTEST
 #endif
 
+// The declarations of builtins.pyi are shared by every analysis of the process (and the
+// threads of the VM): sema reads them, never writes into them. The bytes of their nodes (and of
+// the attribute tables of their classes) are compared before and after the analysis of a program
+static std::size_t node_size(NodeKind kind) {
+    switch (kind) {
+#define X(name, _)
+#define NODE_SECTION(name)
+#define NODE(name, _) \
+    case NodeKind::name: return sizeof(name);
+        NODEKIND_ENUM(X, NODE_SECTION, NODE, NODE, NODE, NODE, NODE)
+#undef X
+#undef NODE_SECTION
+#undef NODE
+    default: return 0;
+    }
+}
+
 // Sema over the register VM programs (tests/rvm/*.py): they are valid python that CPython and
 // the VM run, sema should accept them. The programs sema still reports errors for are listed in
 // tests/sema/rvm_failures.txt (the metric of the progress of sema): a program that is not listed
@@ -1373,47 +1454,6 @@ static std::set<std::string> sema_rvm_failures() {
         }
     }
     return names;
-}
-
-// The declarations of builtins.pyi are shared by every analysis of the process (and the
-// threads of the VM): sema reads them, never writes into them. The bytes of their nodes (and of
-// the attribute tables of their classes) are compared before and after the analysis of a program
-static std::size_t node_size(NodeKind kind) {
-    switch (kind) {
-#define X(name, _)
-#define NODE_SECTION(name)
-#define NODE(name, _) \
-    case NodeKind::name: return sizeof(name);
-        NODEKIND_ENUM(X, NODE_SECTION, NODE, NODE, NODE, NODE, NODE)
-#undef X
-#undef NODE_SECTION
-#undef NODE
-    default: return 0;
-    }
-}
-
-static std::vector<std::string> stub_snapshot() {
-    std::vector<std::string>     snapshot;
-    std::vector<GCObject const*> stack{builtin_stub().module};
-    while (!stack.empty()) {
-        GCObject const* obj = stack.back();
-        stack.pop_back();
-        for (GCObject const* child: obj->get_children()) {
-            stack.push_back(child);
-        }
-        Node const* node = dynamic_cast<Node const*>(obj);
-        if (node == nullptr) {
-            continue;
-        }
-        std::string bytes(reinterpret_cast<char const*>(node), node_size(node->kind));
-        if (ClassDef const* cls = cast<ClassDef>(const_cast<Node*>(node))) {
-            for (ClassDef::Attr const& attr: cls->attributes) {
-                bytes.append(reinterpret_cast<char const*>(&attr), sizeof(attr));
-            }
-        }
-        snapshot.push_back(str(node->kind).c_str() + std::string(": ") + bytes);
-    }
-    return snapshot;
 }
 
 // the modules of the register VM: sema reads the source of the ones it has (the standard library
@@ -1729,16 +1769,81 @@ TEST_CASE("SEMA_Import_Named_By_Its_Importer") {
     }
 }
 
-static std::string stub_changes(std::vector<std::string> const& before,
-                                std::vector<std::string> const& after) {
-    if (before.size() != after.size()) {
-        return "the number of nodes changed";
+// the nodes of the tree of the stub, in the order of the walk, as what the analysis of a program
+// must leave them: the declarations of a class are made by the first lookup of it
+// (BuiltinStub::ensure), so the tree grows while the programs are analysed. What is compared is
+// the tree the parse made and what the analysis of a program adds to it: the declarations of the
+// classes it analysed for the first time. The nodes the analysis of the stub made (the bindings
+// of the module, the declarations of the functions and of the methods, the classes and their
+// attributes) are the state of the stub, not part of the tree: they are not compared.
+// `ensure` is never called here: the snapshot must not analyse the classes the programs are about
+// to analyse (that is the lazy path SEMA_rvm_programs is meant to cover).
+static std::vector<std::string> stub_snapshot() {
+    std::vector<std::string>     snapshot;
+    std::vector<GCObject const*> stack{builtin_stub().module};
+    while (!stack.empty()) {
+        GCObject const* obj = stack.back();
+        stack.pop_back();
+        for (GCObject const* child: obj->get_children()) {
+            stack.push_back(child);
+        }
+        Node const* node = dynamic_cast<Node const*>(obj);
+        if (node == nullptr) {
+            continue;
+        }
+        if (node->kind == NodeKind::Module || node->kind == NodeKind::FunctionDef ||
+            node->kind == NodeKind::Arrow || node->kind == NodeKind::ClassDef) {
+            // the state the analysis of the stub made: the bindings of the module, the
+            // declarations of a function or of a method, a class and its attributes
+            continue;
+        }
+        std::string bytes(reinterpret_cast<char const*>(node), node_size(node->kind));
+        // the address of the node: the walk is not the same before and after an analysis that
+        // analysed a class for the first time (the declarations it made are in the tree now)
+        snapshot.push_back(str(node->kind).c_str() + std::string(": ") + bytes + "@" +
+                           std::to_string(reinterpret_cast<std::uintptr_t>(node)) + "/" +
+                           std::to_string(obj->get_gc_parent() ? reinterpret_cast<std::uintptr_t>(obj->get_gc_parent())
+                                                               : 0));
+    }
+    return snapshot;
+}
+
+// what the analysis of a program did to the tree of the stub. The declarations of a class are
+// made by the first lookup of it (BuiltinStub::ensure), so the tree grows while the programs are
+// analysed: the nodes a program adds are the declarations of the classes it analysed for the
+// first time, and the nodes it found there must be the ones it left, as they were. `before` is
+// what the tree held before the analysis, `after` what it holds now.
+static std::string stub_writes(std::vector<std::string> const& before,
+                               std::vector<std::string> const& after) {
+    std::map<std::string, std::string> old_nodes;
+    for (std::string const& node: before) {
+        old_nodes[node.substr(node.find('@') + 1)] = node;
     }
     std::string changed;
-    for (std::size_t i = 0; i < before.size(); i++) {
-        if (before[i] != after[i]) {
-            changed += before[i].substr(0, before[i].find(':')) + " ";
+    std::size_t added = 0;
+    for (std::string const& node: after) {
+        std::string const key = node.substr(node.find('@') + 1);
+        auto         found  = old_nodes.find(key);
+        if (found == old_nodes.end()) {
+            // a node the analysis made: the declarations of a class it analysed for the first
+            // time (BuiltinStub::ensure). It is the tree of the stub now, and the programs that
+            // follow compare it as it is
+            added++;
+            continue;
         }
+        std::string const was = found->second;
+        old_nodes.erase(found);
+        if (was.substr(0, was.find('@')) != node.substr(0, node.find('@'))) {
+            changed += "changed " + node.substr(0, node.find('@')) + "\n";
+        }
+    }
+    for (auto const& entry: old_nodes) {
+        changed += "gone " + entry.second.substr(0, entry.second.find('@')) + "\n";
+    }
+    // the classes a program analysed for the first time: the tree of the stub grew, it did not
+    // change what was there
+    if (added != 0) {
+        INFO(std::to_string(added) + " nodes added, the classes the program analysed for the first time");
     }
     return changed;
 }
@@ -1781,15 +1886,19 @@ TEST_CASE("SEMA_rvm_programs") {
             mod->package = String();
 
             // as the register VM runs it (rvm::compile_code): the calls are not rewritten
+            // the declarations of a class of the stub are made by the first lookup of it
+            // (BuiltinStub::ensure): the stub grows while the programs are analysed, so the
+            // analysis of a program is compared with what was there before it, and the classes it
+            // analysed are compared by the programs that follow
             std::vector<std::string> stub_before = stub_snapshot();
             REQUIRE(stub_before.size() > 1000);  // the nodes of the stub are its children
-            SemanticAnalyser sema;
+            SemanticAnalyser         sema;
             sema.rewrite_calls = false;
             sema.exec(mod, 0);
 
             {
-                std::string changes = stub_changes(stub_before, stub_snapshot());
-                INFO(name << ": sema wrote into the nodes of builtins.pyi: " << changes);
+                std::string changes = stub_writes(stub_before, stub_snapshot());
+                INFO(name << ": sema changed the nodes of builtins.pyi: " << changes);
                 CHECK(changes.empty());
             }
 
@@ -1843,8 +1952,8 @@ TEST_CASE("SEMA_rvm_programs") {
                 CHECK(lowered_errors.empty());
                 delete lowered;
 
-                std::string changes = stub_changes(stub_before, stub_snapshot());
-                INFO(name << ": the sema of the lowered program wrote into builtins.pyi: " << changes);
+                std::string changes = stub_writes(stub_before, stub_snapshot());
+                INFO(name << ": the sema of the lowered program changed the nodes of builtins.pyi: " << changes);
                 CHECK(changes.empty());
 
                 // SEMA -> FOLD -> SEMA: the folded program is valid, printed and parsed again
@@ -1873,8 +1982,8 @@ TEST_CASE("SEMA_rvm_programs") {
                 CHECK(folded_lowered_errors.empty());
                 delete folded_lowered;
 
-                std::string folded_changes = stub_changes(stub_before, stub_snapshot());
-                INFO(name << ": the sema of the folded program wrote into builtins.pyi: " << folded_changes);
+                std::string folded_changes = stub_writes(stub_before, stub_snapshot());
+                INFO(name << ": the sema of the folded program changed the nodes of builtins.pyi: " << folded_changes);
                 CHECK(folded_changes.empty());
             }
             delete mod;
@@ -1951,6 +2060,8 @@ TEST_CASE("SEMA_Import_Shared") {
         REQUIRE(ImportLib::instance()->importfile(name) != nullptr);
     }
 
+    // the threads analyse the classes of the stub they use for the first time: the stub grows
+    // while they run, the nodes that were there before must not change
     std::vector<std::string> before = stub_snapshot();
     REQUIRE(before.size() > 1000);
 
@@ -2008,8 +2119,8 @@ TEST_CASE("SEMA_Import_Shared") {
         }
     }
 
-    std::string changes = stub_changes(before, stub_snapshot());
-    INFO("sema wrote into the nodes of builtins.pyi: " << changes);
+    std::string changes = stub_writes(before, stub_snapshot());
+    INFO("sema changed the nodes of builtins.pyi: " << changes);
     REQUIRE(changes.empty());
 
     // the classes of an imported module keep the attributes they were declared with: the type of

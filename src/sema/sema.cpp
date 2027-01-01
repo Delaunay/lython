@@ -1427,6 +1427,25 @@ bool SemanticAnalyser::is_type(TypeExpr* type, int depth, lython::CodeLocation c
                      loc);
 }
 
+// the same, the errors are dropped: an annotation that sema cannot resolve is an unknown type,
+// not an error (see the comment of `is_type` above)
+bool SemanticAnalyser::is_type_quiet(TypeExpr* node, int depth, lython::CodeLocation const& loc) {
+    std::size_t before = errors.size();
+    bool        result = is_type(node, depth, loc);
+    errors.resize(before);
+    return result;
+}
+
+// the same, for the annotations of the declarations of builtins.pyi: the classes of the stub are
+// analysed one at a time, by the first lookup of each, so a name of a class that is not analysed
+// yet (`class Exception(BaseException)`) is an unknown type, not an error
+TypeExpr* SemanticAnalyser::resolve_type_quiet(ExprNode* annotation, int depth) {
+    std::size_t before = errors.size();
+    TypeExpr*   type   = resolve_type(annotation, depth);
+    errors.resize(before);
+    return type;
+}
+
 Tuple<ClassDef*, FunctionDef*>
 SemanticAnalyser::find_method(TypeExpr* class_type, String const& methodname, int depth) {
     ClassDef* cls = get_class(class_type, depth);
@@ -1434,6 +1453,10 @@ SemanticAnalyser::find_method(TypeExpr* class_type, String const& methodname, in
     if (cls == nullptr) {
         return std::make_tuple(nullptr, nullptr);
     }
+
+    // a class of builtins.pyi: its attributes are analysed by the first lookup of it, the type of
+    // its methods is only there once it was analysed
+    builtin_stub().ensure(cls);
 
     TypeExpr* op_type = nullptr;
 
@@ -5875,6 +5898,9 @@ TypeExpr* SemanticAnalyser::classdef(ClassDef* n, int depth) {
                                join(", ", names)));
     }
     for (std::size_t i = 1; i < mro.size(); i++) {
+        // a class of builtins.pyi (class E(Exception)): its attributes are analysed by the first
+        // lookup of it, the ones it inherits are only there once it was analysed
+        builtin_stub().ensure(mro[i]);
         n->inherit(mro[i]);
     }
     // every class derives from object
