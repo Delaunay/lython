@@ -34,7 +34,9 @@ member     what it is
 ========== ==================================================================================
 
 Every node of a kind has the same fields. A statement also has a ``comment`` field (the comment
-at the end of its line). The members only the passes use (sema's resolved operators, the lowering's
+at the end of its line); the export writes it for every statement, so a ``Comment`` holds it too
+(a ``Comment`` is an expression and holds the text of the comment in its own ``comment`` member,
+not a node there). The members only the passes use (sema's resolved operators, the lowering's
 names) are not written.
 
 The members that are not nodes (``Arg``, ``Arguments``, ``Keyword``, ``Alias``,
@@ -101,15 +103,56 @@ member              what it is
                     ``false``: the member is ignored.
 =================== ========================================================================
 
+The round-trip of every program of ``tests/rvm`` (``AstJson_Programs_RoundTrip`` in
+``tests/ast_json_test.cpp``) is the coverage that catches a ``read`` that forgot a field: the
+export writes a member back from the tree it was read into, so a member the import drops differs
+in the document of the imported tree. A program that nests deeper than the recursion limit is
+skipped (the import stops there, and the decoder of the document may stop first).
+
 The kinds the import reads are the kinds a program of one module holds: the expressions, every
 statement the parser makes (a def, a class, a loop, a ``with``, a ``try``, an ``import``, a
-``match``, an ``inline`` ``a; b``, a ``type X[T] = ...``), the patterns of a ``match`` and the
-helpers (an ``Arg``, a ``Keyword``, an ``Alias``, a ``WithItem``, an ``ExceptHandler``, a
-``MatchCase``, a ``Decorator``, a ``Docstring``, a ``TypeParam``, a ``JoinedStr::Part``). What is
-left raises an ``AstJsonError`` naming the kind: the type expressions sema makes
-(``DictType``, ``ArrayType``, ``SetType``, ``TupleType``, ``Arrow``, ``ClassType``,
-``BuiltinType``, ``TypeVarType``), the modules of an interactive session (``Interactive``,
-``Expression``, ``FunctionType``) and the kinds the VM makes.
+``match``, an ``inline`` ``a; b``, a ``type X[T] = ...``), the patterns of a ``match``, the helpers
+(an ``Arg``, a ``Keyword``, an ``Alias``, a ``WithItem``, an ``ExceptHandler``, a ``MatchCase``, a
+``Decorator``, a ``Docstring``, a ``TypeParam``, a ``JoinedStr::Part``), the type expressions sema
+makes (``DictType``, ``ArrayType``, ``SetType``, ``TupleType``, ``Arrow``, ``ClassType``,
+``BuiltinType``, ``TypeVarType``) and the modules of an interactive session (``Interactive``,
+``Expression``, ``FunctionType``). What is left raises an ``AstJsonError`` naming the kind: the
+kinds the VM makes (``CondJump``, ``Jump``, ``VMStmt``, ``VMNativeFunction``).
+
+The ownership: the caller owns the tree. ``import_node`` makes every node of the document under the
+root it was given (``Node::new_object``), so the nodes live as long as that tree does and the caller
+owns it. ``import_module`` makes the module with ``new``, like ``Parser::parse_module``: the caller
+owns that module and deletes it, and its children go with it. A document the import does not read
+throws and the module it made is freed with the partial tree under it: nothing leaks.
+
+The members the import does not read back
+-----------------------------------------
+
+The export writes the members the parser fills. The members only the passes use are not written and
+so are not read back: the sema types of the nodes (the ``Arrow`` of a ``FunctionDef``, the
+``ctor_t`` of a ``ClassDef``, the ``type`` of a ``Name`` and of a ``TupleExpr``, the
+``param_types`` of a def and of a class, the resolved operators of a ``BinOp``), the lowering
+members (the ``display_name`` and the ``store_as`` of a function, the ``annotation_scope`` flags),
+the ``native`` of a ``FunctionDef`` and the ``native_macro`` of a ``BuiltinType``, and the
+arguments an ``Arrow`` sema built (``names``, ``defaults``, ``kwonly``: the document holds the
+``args`` of the type, the types of its arguments, and ``variadic``).
+
+The lossy members
+-----------------
+
+=================== ========================================================================
+member              what the import reads back
+=================== ========================================================================
+``type``            a ``Name`` holding the printed type (``ImportOptions::import_types``). A
+                    printed type is not a type expression: the sema types of the imported tree are
+                    not filled in, and only the type of a ``Name`` can hold one
+``BuiltinType``     the name of the type; its ``native_macro`` is the lookup of that name and not
+                    the one sema built
+``ClassType``       the class the document holds (``def``); the name of the type is the name of it
+``TypeVarType``     the name of the parameter and the definition it belongs to (``def``)
+``Arrow``           the types of its arguments and ``variadic``; the arguments sema built are not
+                    in the document
+=================== ========================================================================
 
 The patterns are read by the member that holds one (``read_pattern``): a document that holds a
 pattern where no pattern is read is an ``AstJsonError`` naming the kind. ``import_node<T>`` makes
