@@ -17,8 +17,10 @@
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#include <iostream>
 #include <memory>
 #include <sstream>
+#include <vector>
 
 //
 // The seeded differential tests of the grammar fuzzer
@@ -51,6 +53,12 @@
 // program is written next to the binary (fuzz_failures/, LY_FUZZ_DIR moves it) so
 // `fuzzer <rule> -r <name>.path` gives it back.
 //
+// The sweep of every case starts at the seed of `--seed-base` (default 0) and walks `--count`
+// seeds of it (default: the fixed set of the case). The ctest `fuzz` runs the binary with no
+// argument, so CI always gets the same programs; the long sweep is a target of its own
+// (`make fuzz-long`, tests/CMakeLists.txt `fuzz-long`) and never a ctest, so the CI stays
+// deterministic. See docs/fuzzing.rst, "The seeds, the ctests and the long sweep".
+//
 using namespace lython;
 namespace fuzz = lython::fuzz;
 // the harness types (its `Program`, `Outcome` live in lython::fuzz)
@@ -62,19 +70,14 @@ using fuzz::MutationSource;
 
 namespace {
 
-// the seeds and the generation limits of the typed programs: the same for every run, a failure
-// is a seed and nothing else
-constexpr int TYPED_COUNT   = 101;  // seeds 0..100
+// the seeds and the generation limits of the typed programs: the same for every run and for
+// every seed, a failure is a seed and nothing else
+constexpr int TYPED_SEEDS    = 101;  // seeds 0..100 with no argument
 constexpr int TYPED_DEPTH   = 4;
 constexpr int TYPED_BUDGET  = 120;
 
-// the fixed seeds of the untyped rules
-constexpr int MODULE_SEEDS[] = {0, 1, 2, 3, 4, 5, 6, 7};
-
-// the seeds FUZZ_round_trip walks over: the eight seeds of `module` (MODULE_SEEDS)
-constexpr int ROUND_TRIP_SEEDS[] = {0, 1, 2, 3, 4, 5, 6, 7};
-
-// the untyped rules FUZZ_no_crash walks over, and how many seeds each takes
+// the untyped rules FUZZ_no_crash walks over, and how many seeds each takes. The counts are the
+// ones of the CI set (`--count` scales them, `--seed-base` moves them)
 struct RuleSeeds {
     char const* rule;
     int         count;
@@ -90,6 +93,130 @@ RuleSeeds const NO_CRASH_RULES[] = {
     {"classdef", 5},
     {"pattern", 5},
 };
+// the untyped rules whose seeds FUZZ_module_parses and FUZZ_round_trip walk over (the eight
+// seeds 0..7 with no argument)
+constexpr int MODULE_COUNT = 8;
+
+//
+// `--seed-base` / `--count`
+//
+// Catch2 does not parse them: tests/main.cpp asks the binary for the command line Catch2 must
+// be given (the hook `lython_catch_arguments`, below) and the sweep of every case starts at the
+// seed they name. With no argument the binary is the seeded CI set: the seeds 0..100 of
+// `typed_program`, the eight seeds of `module`, the 60 programs of the nine untyped rules of
+// FUZZ_no_crash, and the sixteen seeds of the mutation sweep -- a few hundred programs, 1.4 s
+// in a Debug build. `--count N` takes the first N seeds of each sweep (0 takes all of them)
+// and `--seed-base B` moves the start, so the long sweep of `make fuzz-long` walks seeds
+// 100000..101999 without repeating what CI already walked. The mutation sweep walks the fixed
+// seeds of `MUTATION_SEEDS` moved by the base, not `base + i`: they are the seeds the sweep was
+// chosen on.
+//
+unsigned g_seed_base = 0;
+int      g_count     = 0;  // 0: the whole fixed set of the case
+
+// the seeds of a sweep: `count` seeds starting at `base`, or all of them when count is 0
+std::vector<unsigned> sweep_seeds(unsigned base, int count) {
+    std::vector<unsigned> seeds;
+    if (count <= 0) {
+        return seeds;  // the caller walks its whole fixed set
+    }
+    for (int i = 0; i < count; i++) {
+        seeds.push_back(base + unsigned(i));
+    }
+    return seeds;
+}
+
+// how many seeds of a fixed set the run takes: `count` of them, all of them when count is 0
+int sweep_count(int fixed) {
+    return g_count > 0 ? (g_count < fixed ? g_count : fixed) : fixed;
+}
+
+// the seeds of a sweep of `fixed` programs
+std::vector<unsigned> sweep(int fixed) {
+    return sweep_seeds(g_seed_base, sweep_count(fixed));
+}
+
+// the seeds of a rule sweep: `count` seeds of each of the rules of `rules`, from `--seed-base`
+std::vector<std::pair<RuleSeeds const*, unsigned>> rule_sweep(RuleSeeds const* rules,
+                                                             std::size_t size) {
+    std::vector<std::pair<RuleSeeds const*, unsigned>> out;
+    for (std::size_t i = 0; i < size; i++) {
+        for (unsigned seed: sweep_seeds(g_seed_base, sweep_count(rules[i].count))) {
+            out.emplace_back(&rules[i], seed);
+        }
+    }
+    return out;
+}
+
+// the seed of the sweep (`--seed-base <n>`)
+void set_seed_base(std::string const& value) {
+    char* end = nullptr;
+    long  number = std::strtol(value.c_str(), &end, 10);
+    if (value.empty() || end == nullptr || end == value.c_str() || end[0] != '\0') {
+        std::cerr << "fuzz_test: --seed-base takes a number, not '" << value << "'\n";
+        std::exit(2);
+    }
+    if (number < 0 || number > 4000000000L) {
+        std::cerr << "fuzz_test: --seed-base must be a seed between 0 and 4000000000\n";
+        std::exit(2);
+    }
+    g_seed_base = unsigned(number);
+}
+
+// how many seeds of each sweep (`--count <n>`)
+void set_count(std::string const& value) {
+    char* end = nullptr;
+    long  number = std::strtol(value.c_str(), &end, 10);
+    if (value.empty() || end == nullptr || end == value.c_str() || end[0] != '\0') {
+        std::cerr << "fuzz_test: --count takes a number, not '" << value << "'\n";
+        std::exit(2);
+    }
+    if (number < 0) {
+        std::cerr << "fuzz_test: --count must not be negative (0 walks the whole set)\n";
+        std::exit(2);
+    }
+    g_count = int(number);
+}
+
+// the command line Catch2 is given: the two sweep options are read and taken out of it,
+// wherever they are on it (`fuzz_test --seed-base 100000 --count 2000 FUZZ_mutations` and
+// `fuzz_test FUZZ_mutations --count 20` both work), and every other argument is left for Catch2
+static std::vector<char*> sweep_catch_arguments(int argc, char* argv[]) {
+    std::vector<char*> rest;
+    rest.reserve(size_t(argc));
+    rest.push_back(argv[0]);
+    for (int i = 1; i < argc; i++) {
+        std::string option(argv[i]);
+        std::string value;
+        if (option == "--seed-base" || option == "--count") {
+            if (i + 1 >= argc) {
+                std::cerr << "fuzz_test: " << option << " needs a value\n";
+                std::exit(2);
+            }
+            value = argv[++i];
+        } else if (option.compare(0, 12, "--seed-base=") == 0) {
+            value = option.substr(12);
+        } else if (option.compare(0, 8, "--count=") == 0) {
+            value = option.substr(8);
+        } else {
+            rest.push_back(argv[i]);
+            continue;
+        }
+        // `--seed-base` and `--count`, with a space or an `=` between the two
+        if (option.compare(0, 11, "--seed-base") == 0) {
+            set_seed_base(value);
+        } else {
+            set_count(value);
+        }
+    }
+    return rest;
+}
+
+// the hook tests/main.cpp calls (the weak function it looks up: every other test binary defines
+// none and is given its arguments as they are)
+extern "C" std::vector<char*> lython_catch_arguments(int argc, char* argv[]) {
+    return sweep_catch_arguments(argc, argv);
+}
 
 // where a failing program is written (the build directory by default, LY_FUZZ_DIR to move it)
 std::string failure_dir() {
@@ -127,7 +254,11 @@ void info(Program const& program, String const& note) {
     std::error_code ec;
     std::string     dir = failure_dir();
     std::filesystem::create_directories(dir, ec);
-    String name = String(program.rule.c_str()) + String("_") + to_string(int(program.seed));
+    // the seed of the sweep the program came from: with `--seed-base` two runs over two seed
+    // ranges name the same rule and seed differently, and a failure of one must not overwrite
+    // the file of the other
+    String name = String(program.rule.c_str()) + String("_") + to_string(int(program.seed))
+                  + String("_") + to_string(int(g_seed_base));
     fuzz::save_failure(String(dir.c_str()), name, program, note);
     INFO("written to " + String(dir.c_str()) + "/" + name + ".py, replay with: fuzzer "
           + String(program.rule.c_str()) + " -r " + name + ".path");
@@ -214,7 +345,7 @@ TEST_CASE("FUZZ_typed_programs", "[fuzz]") {
     // the differential step against CPython: off by default, never in CI (it needs python3)
     bool const with_python = with_cpython();
 
-    for (unsigned seed = 0; seed < TYPED_COUNT; seed++) {
+    for (unsigned seed: sweep(TYPED_SEEDS)) {
         Program program = fuzz::generate_program(String("typed_program"), seed, TYPED_DEPTH, TYPED_BUDGET);
 
         DYNAMIC_SECTION("typed_program seed " << seed) {
@@ -264,7 +395,7 @@ TEST_CASE("FUZZ_typed_programs", "[fuzz]") {
 }
 
 TEST_CASE("FUZZ_module_parses", "[fuzz]") {
-    for (unsigned seed: MODULE_SEEDS) {
+    for (unsigned seed: sweep(MODULE_COUNT)) {
         Program program = fuzz::generate_program(String("module"), seed, 10, 250);
 
         DYNAMIC_SECTION("module seed " << seed) {
@@ -300,7 +431,7 @@ TEST_CASE("FUZZ_module_parses", "[fuzz]") {
 // constants, all eight seeds round trip and the tag is off, as tests/CMakeLists.txt says it would
 // be. The printer is still not idempotent: the comparison simply does not see it any more.
 TEST_CASE("FUZZ_round_trip", "[fuzz]") {
-    for (unsigned seed: ROUND_TRIP_SEEDS) {
+    for (unsigned seed: sweep(MODULE_COUNT)) {
         Program program = fuzz::generate_program(String("module"), seed, 10, 250);
 
         DYNAMIC_SECTION("module seed " << seed) {
@@ -319,16 +450,31 @@ TEST_CASE("FUZZ_round_trip", "[fuzz]") {
     }
 }
 
-// the seeds of the mutation sweep: sixteen seeds of `typed_program`, every one of them a clean
-// base (FUZZ_typed_programs walks 0..100) and every one of them of the shape `drop_bracket` has.
-// A program without the shape of a mutation is a skip, not a failure, so the set is only about
-// the breadth of the sweep: the corpus pins the semantics of all seven mutations on one program
-// whatever the generator does. What the generator writes is narrow -- the sweep skips
-// `call_arity` on every seed (a typed program of the generator never calls a user function with
-// two arguments) and `return_outside` / `break_outside` on all of them (a generated typed
-// program has no `return` or `break` inside a block) -- and the counts the sweep reports say so
-// per seed
+// the seeds of the mutation sweep: the sixteen seeds of the CI set below, every one of them a
+// clean base (FUZZ_typed_programs walks 0..100) and every one of them of the shape
+// `drop_bracket` has. A program without the shape of a mutation is a skip, not a failure, so
+// the set is only about the breadth of the sweep: the corpus pins the semantics of all seven
+// mutations on one program whatever the generator does. What the generator writes is narrow --
+// the sweep skips `call_arity` on every seed (a typed program of the generator never calls a
+// user function with two arguments) and `return_outside` / `break_outside` on all of them (a
+// generated typed program has no `return` or `break` inside a block) -- and the counts the
+// sweep reports say so per seed.
+//
+// `--seed-base` walks the same sweep over other seeds (`make fuzz-long` walks 100000..101999)
+// and `--count` takes that many of them; the checked-in corpus is read whatever they say, it is
+// the pin of the semantics and does not depend on the generator
 constexpr int MUTATION_SEEDS[] = {0, 1, 2, 4, 5, 6, 7, 8, 9, 12, 13, 15, 16, 17, 18, 19};
+
+// the seeds of a mutation sweep: the sixteen of the CI set moved by `--seed-base`, or the
+// first `--count` of them
+std::vector<unsigned> mutation_seeds() {
+    std::vector<unsigned> seeds;
+    int const             count = sweep_count(int(sizeof(MUTATION_SEEDS) / sizeof(MUTATION_SEEDS[0])));
+    for (int i = 0; i < count; i++) {
+        seeds.push_back(g_seed_base + unsigned(MUTATION_SEEDS[i]));
+    }
+    return seeds;
+}
 
 // what the CLI contract checks: the mutant is refused by `rvm::VM` with `strict_sema` and a
 // file name that is not a `<...>` pseudo file (the `--strict` path of `report_strict`,
@@ -424,8 +570,10 @@ void info_mutant(Mutant const& mutant, Program const& base, String const& note) 
     std::string     dir = failure_dir();
     std::filesystem::create_directories(dir, ec);
 
+    // the seed of the sweep the program came from is in the name, as it is in the name of a
+    // generated program: two runs over two seed ranges must not overwrite each other
     String name = String(mutant.kind.c_str()) + String("_") + String(base.rule.c_str()) + String("_")
-                   + to_string(int(base.seed));
+                   + to_string(int(base.seed)) + String("_") + to_string(int(g_seed_base));
     Program saved;
     saved.code      = mutant.code;
     saved.path      = base.path;
@@ -493,20 +641,20 @@ void check_strict_report(Mutant const& mutant, Program const& base, Outcome cons
 }
 
 TEST_CASE("FUZZ_no_crash", "[fuzz]") {
-    for (RuleSeeds const& rs: NO_CRASH_RULES) {
-        for (unsigned seed = 0; seed < unsigned(rs.count); seed++) {
-            Program program = fuzz::generate_program(String(rs.rule), seed, 10, 250);
+    for (auto const& rs: rule_sweep(NO_CRASH_RULES, sizeof(NO_CRASH_RULES) / sizeof(NO_CRASH_RULES[0]))) {
+        RuleSeeds const& rule = *rs.first;
+        unsigned const   seed = rs.second;
+        Program program = fuzz::generate_program(String(rule.rule), seed, 10, 250);
 
-            DYNAMIC_SECTION(String(rs.rule) + " seed " << seed) {
-                // the whole pipeline, every diagnostic acceptable, a crash is not
-                Outcome o = fuzz::analyse(program);
-                INFO("parsed: " + String(o.parsed ? "yes" : "no") + ", " + first_diagnostic(o));
+        DYNAMIC_SECTION(String(rule.rule) + " seed " << seed) {
+            // the whole pipeline, every diagnostic acceptable, a crash is not
+            Outcome o = fuzz::analyse(program);
+            INFO("parsed: " + String(o.parsed ? "yes" : "no") + ", " + first_diagnostic(o));
 
-                Outcome r = fuzz::run(program);
-                INFO("ran: " + String(r.ran ? "yes" : "no") + "\nerror:\n" + r.error);
-                // no assert, no crash: the program either ran or reported an error
-                CHECK((r.ran || !r.error.empty()));
-            }
+            Outcome r = fuzz::run(program);
+            INFO("ran: " + String(r.ran ? "yes" : "no") + "\nerror:\n" + r.error);
+            // no assert, no crash: the program either ran or reported an error
+            CHECK((r.ran || !r.error.empty()));
         }
     }
 }
@@ -520,8 +668,7 @@ TEST_CASE("FUZZ_mutations", "[fuzz]") {
     std::size_t checked = 0;
     std::size_t skipped = 0;
 
-    for (std::size_t n = 0; n < sizeof(MUTATION_SEEDS) / sizeof(MUTATION_SEEDS[0]); n++) {
-        unsigned seed = MUTATION_SEEDS[n];
+    for (unsigned seed: mutation_seeds()) {
         Program base = fuzz::generate_program(String("typed_program"), seed, TYPED_DEPTH, TYPED_BUDGET);
 
         DYNAMIC_SECTION("typed_program seed " << seed) {
@@ -837,7 +984,7 @@ TEST_CASE("FUZZ_mutations_strict_cli", "[fuzz]") {
     }
 
     // ---- the seeded sweep: the breadth ------------------------------------------------------
-    for (unsigned seed: MUTATION_SEEDS) {
+    for (unsigned seed: mutation_seeds()) {
         Program base = fuzz::generate_program(String("typed_program"), seed, TYPED_DEPTH, TYPED_BUDGET);
 
         DYNAMIC_SECTION("typed_program seed " << seed) {

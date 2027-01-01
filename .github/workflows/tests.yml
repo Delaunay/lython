@@ -15,6 +15,14 @@ on:
 # Speed: every linux job compiles through ccache and links with mold (multi-threaded; linking the
 # debug binaries is most of a rebuild), the tests run 4 at a time (the runners have 4 cores),
 # the suite split in 4 jobs of every 4th test (ctest -I <shard>,,4).
+#
+# Nothing to add for the grammar fuzzer: its ctests (`fuzz`, `fuzz.mutations`,
+# `fuzz.mutations.strict_cli`, `fuzz.mutations.corpus`, label `fuzz`) are ordinary ctests and
+# `ctest` runs them. They walk a fixed set of seeds (1.4 s in a Debug build, well inside the
+# --timeout 60 of the tests job and the --timeout 600 of the sanitizers job, which runs 2-5x
+# slower), and the long sweep is a target (`make fuzz-long`, 2000 seeds) that no CI job runs:
+# a ctest for it would make the suite depend on how long a machine takes.
+# See docs/fuzzing.rst, "The seeds, the ctests and the long sweep".
 
 permissions:
   contents: read

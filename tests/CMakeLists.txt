@@ -95,6 +95,23 @@ ADD_TEST(
   WORKING_DIRECTORY .
   COMMAND ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/fuzz_test FUZZ_mutations_corpus)
 SET_TESTS_PROPERTIES(fuzz.mutations.corpus PROPERTIES TIMEOUT 120 LABELS fuzz)
+
+# the long sweep: the same binary over 2000 seeds starting at 100000, so it walks seeds the CI
+# set (0..100, the sixteen of the mutation sweep) never touched. It is a CUSTOM TARGET and
+# never a ctest: a 2000 seed sweep takes minutes and would make the CI run depend on how long
+# a machine takes. `make fuzz-long` (the hand written Makefile at the root) runs the ctest
+# first and then this; see docs/fuzzing.rst, "The seeds, the ctests and the long sweep". The
+# failures land in <LY_FUZZ_DIR> (fuzz_failures/ next to the binary by default), each with its
+# `.path`, which is what a ticket about a crash carries. FUZZ_SEED_BASE / FUZZ_COUNT are cache
+# variables of their own (`cmake -B build/build/Debug -DFUZZ_COUNT=200`)
+SET(FUZZ_SEED_BASE "100000" CACHE STRING "the first seed of the fuzz-long sweep")
+SET(FUZZ_COUNT "2000" CACHE STRING "how many seeds of each sweep fuzz-long walks")
+ADD_CUSTOM_TARGET(fuzz-long
+  COMMAND ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/fuzz_test
+          --seed-base ${FUZZ_SEED_BASE} --count ${FUZZ_COUNT}
+  DEPENDS fuzz_test
+  WORKING_DIRECTORY ${CMAKE_BINARY_DIR}
+  COMMENT "the long fuzz sweep: ${FUZZ_COUNT} seeds from ${FUZZ_SEED_BASE} (not a ctest)")
  
 ADD_EXECUTABLE(garbage 
   garbage.cpp
