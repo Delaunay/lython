@@ -4,19 +4,25 @@
 
 #include <catch2/catch_all.hpp>
 
+#include "lexer/buffer.h"
+#include "lexer/lexer.h"
 #include "lsp/lsp.h"
+#include "parser/parser.h"
 
 #include "os/process.h"
-
 #include "utilities/names.h"
 #include "utilities/strings.h"
 
+#include <sema/importlib.h>
+
 #include <algorithm>
 #include <atomic>
+#include <cctype>
 #include <filesystem>
 #include <fstream>
 #include <iterator>
 #include <string>
+#include <vector>
 
 using namespace lython;
 
@@ -25,8 +31,46 @@ namespace {
 // the uri of the document of the tests
 std::string const URI = "file:///lsp_test.py";
 
+// the lines of a text, the newline of each of them kept
+std::vector<std::string> split_lines(std::string const& text) {
+    std::vector<std::string> lines;
+    std::size_t              at = 0;
+    while (at < text.size()) {
+        std::size_t const end = text.find('\n', at);
+        if (end == std::string::npos) {
+            lines.push_back(text.substr(at));
+            break;
+        }
+        lines.push_back(text.substr(at, end + 1 - at));
+        at = end + 1;
+    }
+    return lines;
+}
+
+// the column of the whole word `word` of the line `line`: the word is not found inside another one
+// (`greet` is not the `greet` of `greeter`)
+std::size_t whole_word(std::string const& line, std::string const& word) {
+    std::size_t at = line.find(word);
+    while (at != std::string::npos) {
+        bool const before = at != 0 && (isalnum(static_cast<unsigned char>(line[at - 1])) ||
+                                        line[at - 1] == '_');
+        std::size_t const after = at + word.size();
+        bool const after_word = after < line.size() &&
+                                (isalnum(static_cast<unsigned char>(line[after])) ||
+                                 line[after] == '_');
+        if (!before && !after_word) {
+            return at;
+        }
+        at = line.find(word, at + 1);
+    }
+    return std::string::npos;
+}
+
 // the value of the contents of a hover result, "" when there is none
 std::string hover_text(jsonrpc::Value const& result);
+
+// the hover of `line:character` of the document `uri` (the helpers below send URI)
+std::string hover_value(DocumentStore& store, String const& uri, int line, int character);
 
 // the value of the hover of `line:character`, "" when there is none
 std::string hover_value(DocumentStore& store, int line, int character) {
@@ -84,6 +128,17 @@ std::string hover_range(DocumentStore& store, int line, int character) {
     out += ":";
     out += std::to_string(end->find("character")->as_int());
     return out;
+}
+
+std::string hover_value(DocumentStore& store, String const& uri, int line, int character) {
+    jsonrpc::Object params;
+    params.emplace_back("textDocument",
+                        jsonrpc::Value(jsonrpc::Object{{"uri", jsonrpc::Value(std::string(uri))}}));
+    jsonrpc::Object position_object;
+    position_object.emplace_back("line", jsonrpc::Value(line));
+    position_object.emplace_back("character", jsonrpc::Value(character));
+    params.emplace_back("position", jsonrpc::Value(std::move(position_object)));
+    return hover_text(hover(store, jsonrpc::Value(std::move(params))));
 }
 
 }  // namespace
@@ -513,6 +568,93 @@ TEST_CASE("LSP_Hover_Builtin") {
     // a builtin function: its type
     std::string value = hover_value(store, 0, 5);
     REQUIRE(value.find("Callable") != std::string::npos);
+}
+
+TEST_CASE("LSP_Documents_Two_Documents") {
+    // two documents of a package in one store: the one that imports a name of the other one, and
+    // the hover of the name the import brings in.
+    //
+    // The package is written in a directory of its own under the temporary directory of the
+    // system (never in the working directory of the tests), given to the store as an import path
+    // with `DocumentStore::add_import_path`. The store reads it from there: `ImportLib::importfile`
+    // passes its own paths to `internal_importfile` -> `lookup_module`, which looks the module up
+    // in each of them (src/sema/importlib.cpp:323-332, :380-381), so the test depends on neither
+    // the working directory nor the PYTHONPATH of the process. The directory is removed at the end
+    // of the test, and by the guard below when a REQUIRE fails.
+    //
+    // a directory of its own: the process id makes it unique in the temporary directory, the
+    // counter the runs of the same test that follow
+    static int runs = 0;
+    std::filesystem::path folder = std::filesystem::temp_directory_path() /
+                                   ("lython-lsp-two-documents-" + std::to_string(os::pid()) + "-" +
+                                    std::to_string(++runs));
+    struct Remove {
+        std::filesystem::path path;
+        ~Remove() {
+            std::error_code err;
+            std::filesystem::remove_all(path, err);
+        }
+    } guard{folder};
+    std::filesystem::create_directories(folder / "pkg");
+
+    std::string const module_name = "lsp_two_documents_greeter";
+    std::string const package_text = "def greet(name: str) -> str:\n"
+                                     "    \"\"\"Say hello.\"\"\"\n"
+                                     "    return \"hello \" + name\n";
+    std::string const main_text    = "from pkg." + module_name + " import greet\n"
+                                     "\n"
+                                     "\n"
+                                     "def run() -> str:\n"
+                                     "    \"\"\"Use the greeter.\"\"\"\n"
+                                     "    return greet(\"lython\")\n";
+    String const package_uri((folder / "pkg" / (module_name + ".py")).string().c_str());
+    String const main_uri((folder / "main.py").string().c_str());
+    {
+        std::ofstream file(folder / "pkg" / (module_name + ".py"));
+        REQUIRE(file.is_open());
+        file << package_text;
+    }
+
+    std::string const signature = "```python\nCallable[[str], str]\n```\n\nSay hello.";
+
+    // the document of the package alone: the definition is there
+    DocumentStore package;
+    package.open(package_uri, std::string(package_text), 1);
+    REQUIRE(hover_value(package, package_uri, 0, 4) == signature);
+
+    DocumentStore store;
+    store.add_import_path(String(folder.string().c_str()));
+    store.open(main_uri, std::string(main_text), 1);
+
+    // the analysis of the importing document: the import is found in the import path of the store,
+    // no diagnostic
+    REQUIRE(store.diagnostics(main_uri).empty());
+
+    // The cursors come from the fixture lines themselves, the way tests/cli/lsp_cross_document.py
+    // computes them: each line is asserted, the word is looked for in that line as a whole word
+    // (so `greet` is not the `greet` of `greeter` of the import line), and the column is the
+    // column of that word in that line.
+    std::vector<std::string> const lines = split_lines(main_text);
+    REQUIRE(lines.size() == 6);
+
+    // `    return greet("lython")` is the line 5: its `greet` is the use of the imported name, and
+    // it is the function of the package
+    REQUIRE(lines[5] == "    return greet(\"lython\")\n");
+    std::size_t const used_column = whole_word(lines[5], "greet");
+    REQUIRE(used_column == 11);
+    REQUIRE(hover_value(store, main_uri, 5, static_cast<int>(used_column)) == signature);
+
+    // `def run() -> str:` is the line 3: its `run` is the name of the importing document itself,
+    // whose signature is its own, not the one of the package
+    REQUIRE(lines[3] == "def run() -> str:\n");
+    std::size_t const run_column = whole_word(lines[3], "run");
+    REQUIRE(run_column == 4);
+    REQUIRE(hover_value(store, main_uri, 3, static_cast<int>(run_column)) ==
+            "```python\nCallable[[], str]\n```\n\nUse the greeter.");
+
+    // the document of the package is answered in the same store
+    store.open(package_uri, std::string(package_text), 1);
+    REQUIRE(hover_value(store, package_uri, 0, 4) == signature);
 }
 
 // --------------------------------------------------------------------------------------------
