@@ -105,7 +105,7 @@ constexpr int MODULE_COUNT = 8;
 // the sweep of every case starts at the seed they name. With no argument the binary is the
 // seeded CI set: the seeds 0..100 of `typed_program`, the eight seeds of `module`, the 60
 // programs of the nine untyped rules of FUZZ_no_crash, and the sixteen seeds of the mutation
-// sweep -- a few hundred programs, 1.4 s in a Debug build. `--count N` walks the N seeds
+// sweep -- a few hundred programs, 1.1 s in a Debug build. `--count N` walks the N seeds
 // `base .. base + N - 1` of every sweep, whatever the size of its fixed set, and `--seed-base B`
 // moves the start: the long sweep of `make fuzz-long` walks seeds 100000..101999 of every rule
 // without repeating what CI already walked. `--count 0` keeps the fixed set of each case (moved
@@ -223,15 +223,29 @@ std::string failure_dir() {
     return std::string("fuzz_failures");
 }
 
+// the note of a failure on one line: every newline of it becomes a space, so the `.py` a failure
+// is written to holds the note as a `# ` comment and nothing else
+String one_line(String const& what) {
+    std::string text(what.data(), what.size());
+    for (char& c: text) {
+        if (c == '\n' || c == '\r') {
+            c = ' ';
+        }
+    }
+    return String(text.c_str());
+}
+
 String to_string(int n) {
     return String(std::to_string(n).c_str());
 }
 
 // the program of a failure: the note the test reports with (the program itself is written by
-// `info`, which every failing branch calls)
+// `info`, which every failing branch calls). The note is written to the `.py` after a `# `, so it
+// is ONE line: a note that held a newline would leave a line of it uncommented and the saved
+// file would not be the program a ticket about a crash carries as it is
 String save(Program const& program, String const& what) {
     std::stringstream ss;
-    ss << what << "\nreplay it with: fuzzer " << String(program.rule.c_str()) << " -s "
+    ss << one_line(what) << " -- replay it with: fuzzer " << String(program.rule.c_str()) << " -s "
        << to_string(int(program.seed)) << " -d " << to_string(program.max_depth) << " -b "
        << to_string(program.budget);
     return String(ss.str());
@@ -541,10 +555,7 @@ bool parser_record(String const& code) {
     return fuzz::parser_record(code);
 }
 
-// the note of a failing mutant: what was expected, what came, and how to give the mutant back.
-// On ONE line, because `save_failure` writes it after a `# `: a note that held a newline would
-// leave a line of it uncommented -- a program that does not parse, and not the program a ticket
-// about a crash can carry as it is
+// the note of a failing mutant: what was expected, what came, and how to give the mutant back
 String mutation_note(Mutant const& mutant, Outcome const& outcome, Program const& base) {
     std::stringstream ss;
     ss << "mutation " << String(mutant.kind.c_str()) << " on " << String(base.rule.c_str())
@@ -554,6 +565,7 @@ String mutation_note(Mutant const& mutant, Outcome const& outcome, Program const
        << first_diagnostic(outcome);
     return String(ss.str());
 }
+
 
 // the program a checked-in case is read from, as a `Program` (the case has no rule, seed or
 // limits: `info_mutant` reports what it has)
@@ -579,6 +591,9 @@ void info_mutant(Mutant const& mutant, Program const& base, String const& note) 
     // generated program: two runs over two seed ranges must not overwrite each other
     String name = String(mutant.kind.c_str()) + String("_") + String(base.rule.c_str()) + String("_")
                    + to_string(int(base.seed)) + String("_") + to_string(int(g_seed_base));
+    // the mutant is a program of its own: the note (`mutation_note`) is ONE line, so every
+    // header line of the saved file and the note are `#` comments and `lython lint` reads the
+    // file as it is, nothing stripped first -- which is what a ticket about a crash carries
     Program saved;
     saved.code      = mutant.code;
     saved.path      = base.path;
@@ -587,7 +602,8 @@ void info_mutant(Mutant const& mutant, Program const& base, String const& note) 
     saved.max_depth = base.max_depth;
     saved.budget    = base.budget;
     fuzz::save_failure(String(dir.c_str()), name, saved, note);
-
+    // the note is reported here: the program of a mutant is not the program of a seed, and the
+    // file below holds it
     INFO("mutant:");
     INFO(String(mutant.code.c_str()));
     INFO(note);
@@ -606,7 +622,7 @@ void check_strict_report(Mutant const& mutant, Program const& base, Outcome cons
     String note = mutation_note(mutant, o, base);
 
     if (!strict.refused) {
-        info_mutant(mutant, base, note + "\n`rvm --strict` accepted the mutant");
+        info_mutant(mutant, base, one_line(note + " `rvm --strict` accepted the mutant"));
     }
     REQUIRE(strict.refused);
 
@@ -615,7 +631,7 @@ void check_strict_report(Mutant const& mutant, Program const& base, Outcome cons
     std::string file = "fuzz_mutant.py:";
     if (report.find(file) == std::string::npos) {
         info_mutant(mutant, base,
-                    note + "\nthe report does not name the file:\n" + strict.formatted);
+                    one_line(note + " the report does not name the file: " + strict.formatted));
     }
     REQUIRE(report.find(file) != std::string::npos);
 
@@ -623,8 +639,9 @@ void check_strict_report(Mutant const& mutant, Program const& base, Outcome cons
     if (o.lineno > 0) {
         std::string where = file + std::to_string(o.lineno) + ": ";
         if (report.find(where) == std::string::npos) {
-            info_mutant(mutant, base, note + "\nthe report has no " + String(where.c_str())
-                                                    + " line:\n" + strict.formatted);
+            info_mutant(mutant, base,
+                        one_line(note + " the report has no " + String(where.c_str()) + " line: "
+                                   + strict.formatted));
         }
         REQUIRE(report.find(where) != std::string::npos);
     }
@@ -633,14 +650,15 @@ void check_strict_report(Mutant const& mutant, Program const& base, Outcome cons
     // nothing (a wrong parse must not pass silently)
     REQUIRE(strict.errors > 0);
     if (strict.errors != count_blocking(o.diagnostics)) {
-        info_mutant(mutant, base, note + "\nstrict report:\n" + strict.formatted);
+        info_mutant(mutant, base, one_line(note + " strict report: " + strict.formatted));
     }
     REQUIRE(strict.errors == count_blocking(o.diagnostics));
     // the report really ends with that count: the wording of `report_strict` is the contract
     std::string line = std::to_string(int(strict.errors)) + " error(s) (--strict)";
     if (report.find(line) == std::string::npos) {
-        info_mutant(mutant, base, note + "\nthe report has no " + String(line.c_str())
-                                            + " line:\n" + strict.formatted);
+        info_mutant(mutant, base,
+                    one_line(note + " the report has no " + String(line.c_str()) + " line: "
+                               + strict.formatted));
     }
     REQUIRE(report.find(line) != std::string::npos);
 }
@@ -737,7 +755,7 @@ TEST_CASE("FUZZ_mutations", "[fuzz]") {
 
                 // the mutant is refused: either it does not parse, or sema found an error
                 if (o.parsed && !has_blocking(o.diagnostics)) {
-                    info_mutant(mutant, base, note + "\nthe mutant is accepted");
+                    info_mutant(mutant, base, one_line(note + " the mutant is accepted"));
                 }
                 REQUIRE((!o.parsed || has_blocking(o.diagnostics)));
 
@@ -880,11 +898,11 @@ TEST_CASE("FUZZ_mutations_strict_cli", "[fuzz]") {
                 Outcome o = fuzz::analyse_text(mutant.code);
                 String  note = mutation_note(mutant, o, base);
                 if (!o.parsed) {
-                    info_mutant(mutant, base, note + "\nthe parser refuses the corpus mutant");
+                    info_mutant(mutant, base, one_line(note + " the parser refuses the corpus mutant"));
                 }
                 REQUIRE(o.parsed);
                 if (!has_blocking(o.diagnostics)) {
-                    info_mutant(mutant, base, note + "\nthe corpus mutant is accepted");
+                    info_mutant(mutant, base, one_line(note + " the corpus mutant is accepted"));
                 }
                 REQUIRE(has_blocking(o.diagnostics));
 
@@ -951,7 +969,7 @@ TEST_CASE("FUZZ_mutations_strict_cli", "[fuzz]") {
             Outcome o = fuzz::analyse_text(mutant.code);
             String  note = mutation_note(mutant, o, base);
             if (!has_blocking(o.diagnostics)) {
-                info_mutant(mutant, base, note + "\nthe pinned mutant is accepted");
+                info_mutant(mutant, base, one_line(note + " the pinned mutant is accepted"));
             }
             REQUIRE(has_blocking(o.diagnostics));
             // the record of the pinned mutant is the record the pin names
@@ -972,16 +990,18 @@ TEST_CASE("FUZZ_mutations_strict_cli", "[fuzz]") {
             std::string record = "fuzz_mutant.py:" + std::to_string(o.lineno) + ": "
                                + std::string(o.message.data(), o.message.size());
             if (record != std::string(pinned[0].data(), pinned[0].size())) {
-                info_mutant(mutant, base, note + "\nthe report line is not the pinned one:\n"
-                                            + String(record.c_str()) + "\npinned:\n" + pinned[0]);
+                info_mutant(mutant, base,
+                            one_line(note + " the report line is not the pinned one: "
+                                           + String(record.c_str()) + " -- pinned: " + pinned[0]));
             }
             REQUIRE(record == std::string(pinned[0].data(), pinned[0].size()));
 
             std::string count_line = std::to_string(int(strict.errors)) + " error(s) (--strict)";
             if (count_line != std::string(pinned[1].data(), pinned[1].size())) {
                 info_mutant(mutant, base,
-                            note + "\nthe count line is not the pinned one:\n"
-                                         + String(count_line.c_str()) + "\npinned:\n" + pinned[1]);
+                            one_line(note + " the count line is not the pinned one: "
+                                           + String(count_line.c_str()) + " -- pinned: "
+                                           + pinned[1]));
             }
             REQUIRE(count_line == std::string(pinned[1].data(), pinned[1].size()));
             checked += 1;
@@ -1162,7 +1182,7 @@ TEST_CASE("FUZZ_mutations_corpus", "[fuzz]") {
                 info_mutant(mutant, base_of(source), note);
 
                 if (o.parsed && !has_blocking(o.diagnostics)) {
-                    info_mutant(mutant, base_of(source), note + "\nthe mutant is accepted");
+                    info_mutant(mutant, base_of(source), one_line(note + " the mutant is accepted"));
                 }
                 REQUIRE((!o.parsed || has_blocking(o.diagnostics)));
                 if (o.code != code) {

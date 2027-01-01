@@ -204,7 +204,7 @@ sweep`_, and how a failure is reproduced is in `Reproducing a failure`_.
   ``assign``, ``for_``, ``if_``, ``functiondef``, ``classdef``, ``pattern``): the whole pipeline
   (``analyse`` then ``run``), no crash, no hang, no assert; every diagnostic is acceptable
 
-The whole binary takes 1.4 s in a Debug build (``time ./bin/fuzz_test``), so the ctest keeps the
+The whole binary takes 1.1 s in a Debug build (``time ./bin/fuzz_test``), so the ctest keeps the
 120 s timeout and is not split into sections.
 
 The mutation tests
@@ -254,8 +254,9 @@ Four ctests run these, all with the label ``fuzz``: ``fuzz`` runs the whole ``fu
 and ``fuzz.mutations.corpus`` run the other two. Reproducing a failure is the same as for a
 generated program: the case names the rule, the seed and the limits, and writes the mutant to
 ``fuzz_failures/`` next to the binary (``LY_FUZZ_DIR=<dir>`` moves it). The mutant itself is
-``fuzz_failures/<mutation>_<rule>_<seed>.py`` -- ``lython lint`` on that file shows the diagnostic
-that was expected or not. Its ``.path`` is the decision path of the *program it came from*, so
+``fuzz_failures/<mutation>_<rule>_<seed>_<seed-base>.py`` -- ``lython lint`` on that file shows
+the diagnostic that was expected or not (the file is a program as it is, see `Reproducing a
+failure`_). Its ``.path`` is the decision path of the *program it came from*, so
 both ways of getting that program back give the source, not the mutant: ``fuzzer <rule> -s <seed>
 -d <depth> -b <budget>``, or ``fuzzer <rule> -r <name>.path`` with the limits the mutant was made
 with read back from the file.
@@ -277,7 +278,7 @@ nothing else. With no argument ``fuzz_test`` is the CI set:
 Four ctests run them, all with the label ``fuzz``: ``fuzz`` runs the whole binary, and
 ``fuzz.mutations``, ``fuzz.mutations.strict_cli`` and ``fuzz.mutations.corpus`` one case each.
 ``ctest -R '^fuzz'`` runs the four (``ctest -R fuzz`` also matches ``lython_fmt_fuzz``, whose
-name only holds the word); ``ctest -L fuzz`` runs them by label. The whole binary takes 1.4 s
+name only holds the word); ``ctest -L fuzz`` runs them by label. The whole binary takes 1.1 s
 in a Debug build (``time ./bin/fuzz_test``), so every one of them keeps the 120 s timeout and
 none is split into sections: the tests job of CI runs ctest with ``--timeout 60`` and the
 sanitizers job with ``--timeout 600``, and the sweep is well inside both (the sanitized build
@@ -323,9 +324,11 @@ of their own, so a shorter sweep does not need the Makefile::
 The sweep is red on seeds it has never walked before, which is what it is for: the
 ``delete_definition`` mutants of the seeds 100006 and 100007 are accepted by lython, and both
 are written to ``fuzz_failures/`` with their decision path -- that is the program a ticket about
-them carries (filed as a ticket of its own, a gap of the analysis and not of this wiring). A
-sweep that found nothing at all would be a sweep that checked nothing, and the cases say so
-(``FUZZ_mutations`` fails when every mutant of its seeds was skipped).
+them carries. The same happens on seeds the CI set already holds (``typed_program`` seeds 10 and
+14: ``FUZZ_mutations`` and ``FUZZ_mutations_strict_cli`` are red on them), so the red is the
+mutation engine's and not the sweep's; the gap is a ticket of its own. A sweep that found nothing
+at all would be a sweep that checked nothing, and the cases say so (``FUZZ_mutations`` fails when
+every mutant of its seeds was skipped).
 
 Reproducing a failure
 ---------------------
@@ -336,10 +339,17 @@ moves it) and prints the command that gives it back:
 ::
 
    $ ctest -R '^fuzz.mutations$' --output-on-failure
-   ... seed: 100006
-   ... mutation delete_definition: expected E-name-undefined line -1, got (none)
-   ... written to fuzz_failures/delete_definition_typed_program_100006_100000.py,
-       replay with: fuzzer typed_program -r delete_definition_typed_program_100006_100000.path
+   FUZZ_mutations
+     typed_program seed 10
+   ../../../tests/fuzz_test.cpp:760: FAILED:
+     REQUIRE( (!o.parsed || has_blocking(o.diagnostics)) )
+   with message:
+     mutation delete_definition: expected E-name-undefined line -1, got (none)
+
+The ``INFO`` of the failure (the rule, the seed, the limits, the decision path, the program and
+the file it was written to) is printed when the run is verbose enough to show it:
+``./bin/fuzz_test FUZZ_mutations -s``. It is the same information the file holds, and the file is
+what a ticket carries.
 
 * ``<rule>_<seed>_<seed-base>.py`` — a generated program (``FUZZ_typed_programs``,
   ``FUZZ_module_parses``, ``FUZZ_no_crash``): the program with its ``# rule / seed / depth /
@@ -350,23 +360,41 @@ moves it) and prints the command that gives it back:
 
 The seed base is in the name so two runs over two seed ranges do not overwrite each other. Two
 ways to get the source back -- **always with the rule**: a path holds no rule of its own, and
-without one ``fuzzer -r`` replays it as ``module``, which writes a different program:
+without one ``fuzzer -r`` replays it as ``module``, which writes a different program. Both give
+the *program the seed generated*, never the mutant (the ``.path`` of a mutant is the decision path
+of the program it came from):
 
 ::
 
-   fuzzer typed_program -s 100006 -d 4 -b 120                       # the seed and the limits
-   fuzzer typed_program -r fuzz_failures/<name>.path                # the path, limits read back
+   fuzzer typed_program -s 10 -d 4 -b 120
+   # rule: typed_program seed: 10
+   # path: 1,1,0,4,1,2,...
+   i0: int = 0
+   i1: int = 1
+   ...
 
-Both give the *program the seed generated*, never the mutant: the ``.path`` of a mutant is the
-decision path of the program it came from.
+   fuzzer typed_program -r fuzz_failures/delete_definition_typed_program_10_0.path
+   # rule: typed_program (replayed)
+   # path: 1,1,0,4,1,2,...
+   i0: int = 0
+   i1: int = 1
+   ...
 
 The mutant itself is read with the linter, which is the same analysis the case ran. The saved
 file is a program as it is: every header line and the note of the failure are ``#`` comments, so
-nothing has to be stripped first:
+nothing has to be stripped first (the note is one line, and what the check adds to it is folded
+onto it):
 
 ::
 
-   lython lint fuzz_failures/delete_definition_typed_program_100006_100000.py
+   $ lython lint fuzz_failures/delete_definition_typed_program_10_0.py
+   (no output: the mutant parses and sema finds nothing -- that is the gap, ticket 0884198f)
+
+   $ head -5 fuzz_failures/delete_definition_typed_program_10_0.py
+   # rule: typed_program seed: 10
+   # depth: 4 budget: 120
+   # path: 1,1,0,4,1,2,...
+   # mutation delete_definition on typed_program seed 10 (line 1: i0: int = 0) -- expected E-name-undefined line -1, got (none) the mutant is accepted
 
 A crash found is its own ticket, with the minimized program attached: the ``.py`` in
 ``fuzz_failures/`` is exactly that program, and the ``.path`` is what makes it reproducible
