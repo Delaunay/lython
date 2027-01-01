@@ -320,6 +320,7 @@ static std::string format_int(VM& vm, int64_t value, FormatSpec const& s) {
         digits = "0";
     }
     while (magnitude > 0) {
+        vm.tick_native();
         digits += chars[magnitude % uint64_t(base)];
         magnitude /= uint64_t(base);
     }
@@ -350,6 +351,8 @@ static std::string format_big(VM& vm, lython::BigInt const& value, FormatSpec co
     }
 
     std::string digits = value.abs().to_string(base);
+    // the decimal digits of a big int: the conversion divides the value again and again
+    vm.tick_bytes(digits.size());
     if (s.type == 'X') {
         std::transform(digits.begin(), digits.end(), digits.begin(), ::toupper);
     }
@@ -557,6 +560,7 @@ std::string percent_format(VM& vm, std::string const& fmt, TValue args, PercentH
         return int(v.as_int());
     };
     for (std::size_t i = 0; i < fmt.size(); i++) {
+        vm.tick_native();
         char c = fmt[i];
         if (c != '%') {
             out += c;
@@ -731,6 +735,7 @@ std::string str_format(VM& vm, std::string const& fmt, CallArgs const& args, int
     int         auto_index = 0;
 
     for (std::size_t i = 0; i < fmt.size(); i++) {
+        vm.tick_native();
         char c = fmt[i];
         if (c == '}') {
             if (i + 1 < fmt.size() && fmt[i + 1] == '}') {
@@ -859,6 +864,7 @@ static TValue parse_int(VM& vm, std::string const& text, int base) {
     std::string digits;
     bool        valid = !s.empty() && s.front() != '_' && s.back() != '_';
     for (std::size_t i = 0; i < s.size() && valid; i++) {
+        vm.tick_native();
         char c = s[i];
         if (c == '_') {
             valid = s[i + 1] != '_';
@@ -3637,6 +3643,7 @@ METHOD(str_join) {
             vm.raise(vm.b.TypeError, "sequence item " + std::to_string(index) + ": expected str instance, " +
                                          vm.type_name(item) + " found");
         }
+        vm.tick_native();
         index += 1;
         if (!first) {
             out += sep;
@@ -3671,6 +3678,7 @@ METHOD(str_split) {
             while (j < s.size() && whitespace.find(s[j]) == std::string::npos) {
                 j++;
             }
+            vm.tick_native();
             parts.push_back(vm.str(s.substr(i, j - i)));
             i = j;
         }
@@ -3690,6 +3698,7 @@ METHOD(str_split) {
         if (pos == std::string::npos) {
             break;
         }
+        vm.tick_native();
         parts.push_back(vm.str(s.substr(start, pos - start)));
         start = pos + d.size();
     }
@@ -3725,6 +3734,7 @@ METHOD(str_rsplit) {
             while (i > 0 && !space(s[i - 1])) {
                 i--;
             }
+            vm.tick_native();
             parts.push_back(s.substr(i, j - i));
             j = i;
         }
@@ -3745,6 +3755,7 @@ METHOD(str_rsplit) {
         if (pos == std::string::npos) {
             break;
         }
+        vm.tick_native();
         parts.push_back(s.substr(pos + d.size(), end - pos - d.size()));
         end = pos;
     }
@@ -3777,6 +3788,7 @@ METHOD(str_splitlines) {
             width = 3;
         }
         if (width > 0) {
+            vm.tick_native();
             lines.push_back(vm.str(s.substr(start, i - start + (keepends ? width : 0))));
             i += width - 1;
             start = i + 1;
@@ -3814,6 +3826,7 @@ METHOD(str_replace) {
         // insert between every character
         auto chars = utf8_chars(s);
         for (auto c: chars) {
+            vm.tick_native();
             if (count < 0 || done < count) {
                 out += with;
                 done++;
@@ -3830,6 +3843,7 @@ METHOD(str_replace) {
         if (pos == std::string::npos) {
             break;
         }
+        vm.tick_native();
         out += s.substr(start, pos - start) + with;
         start = pos + old.size();
         done++;
@@ -3935,7 +3949,13 @@ static int64_t str_search(VM& vm, TValue bound, CallArgs const& args, const char
         return -1;
     }
     std::string_view view(s->data.data() + lo, hi - lo);
-    std::size_t      pos = reverse ? view.rfind(sub) : view.find(sub);
+    // the search itself is C++, no safe point runs during it. Charge it per 256 bytes scanned
+    // (a scan of a megabyte is microseconds), plus one step per byte of the input: that bounds
+    // the bytes of a search that never scans the whole input, a quadratic one, without making
+    // the search of a small input of a folded program cost anything
+    vm.tick_native(view.size() / 256);
+    vm.tick_native(view.size());
+    std::size_t pos = reverse ? view.rfind(sub) : view.find(sub);
     return pos == std::string::npos ? -1 : char_index(s, lo + pos);
 }
 
@@ -3970,9 +3990,13 @@ METHOD(str_count) {
     if (sub.empty()) {
         return TValue::integer(char_index(s, hi) - char_index(s, lo) + 1);
     }
+    // quadratic on a repeated character (a find per occurrence): charge the bytes scanned and
+    // every occurrence found, so a compile time VM / a sandbox stops it
+    vm.tick_native(view.size());
     int64_t     n   = 0;
     std::size_t pos = 0;
     while ((pos = view.find(sub, pos)) != std::string::npos) {
+        vm.tick_native();
         n++;
         pos += sub.size();
     }
@@ -4261,6 +4285,7 @@ METHOD(str_expandtabs) {
     std::string out;
     int64_t     column = 0;
     for (auto c: utf8_chars(str_arg(vm, p.self, "expandtabs")->data)) {
+        vm.tick_native();
         if (c == "\t") {
             if (tabsize > 0) {
                 int64_t spaces = tabsize - column % tabsize;
@@ -4290,6 +4315,7 @@ METHOD(str_translate) {
     TValue      table = p[0];
     std::string out;
     for (auto c: utf8_chars(str_arg(vm, p.self, "translate")->data)) {
+        vm.tick_native();
         TValue key = TValue::integer(int64_t(utf8_decode(c)));
         TValue value;
         if (table.is<Dict>() && table.as<Dict>()->subclass == nullptr) {
@@ -5518,6 +5544,8 @@ METHOD(int_to_bytes) {
     std::string out(n, '\0');
     BigInt      mask(0xff);
     for (std::size_t i = 0; i < n; i++) {
+        // one shift of a value that grows: quadratic in n
+        vm.tick_native();
         char byte = char((value & mask).to_int64());
         out[little ? i : n - 1 - i] = byte;
         value                       = value.shr(8);
@@ -5554,6 +5582,8 @@ METHOD(int_from_bytes) {
     std::size_t        n      = bytes.size();
     BigInt             value(0);
     for (std::size_t i = 0; i < n; i++) {
+        // one shift of a value that grows: quadratic in n
+        vm.tick_native();
         unsigned char byte = (unsigned char)(bytes[little ? n - 1 - i : i]);
         value              = value.shl(8) + BigInt(int64_t(byte));
     }

@@ -137,8 +137,15 @@ output), so an evaluation only depends on the program text. The limits:
 =====================  ============  ======================================================
 limit                  default       checked by
 =====================  ============  ======================================================
-steps per evaluation   100000        each safe point (call, backward jump) uses a step:
-steps per module       2000000       ``VM::step_limited`` / ``step_budget``, deterministic
+steps per evaluation   100000        each safe point (call, backward jump) uses a step,
+steps per module       2000000       ``VM::step_limited`` / ``step_budget``, deterministic;
+                                     the natives too: a call of a native uses a step and the
+                                     ones whose work is not bounded by the size of their
+                                     inputs charge ``VM::tick_native`` in their loop
+                                     (``str.count``, ``str.find``, ``str.replace``, ``str.split``,
+                                     ``join``, ``translate``, ``format``, ``int()``,
+                                     ``int.to_bytes`` / ``from_bytes``, the decimal digits of a
+                                     big int)
 object size            1 MiB         ``VM::max_object_size``: repetition, ``**``, ``<<``,
                                      padding, format widths, ``range``, ``bytes(n)``,
                                      strings and ints made (a MemoryError)
@@ -148,8 +155,10 @@ constants in the tree  see above     ``ConstantLimits``
 
 An evaluation over a limit fails like one that raises: the expression is left to the program.
 The steps are counted, not timed, so the same program always folds the same way. The natives
-are not interrupted, their work is bounded by the size of their inputs.
-
+are counted too now: a call of a native uses a step, and the ones whose work is not bounded by
+the size of their inputs (a find per occurrence, a shift per byte) charge ``VM::tick_native``
+in their loop, so a quadratic native on inputs below the size limit is interrupted as well.
+The charge is nothing for a VM without a step budget, so a program runs as before.
 
 Testing
 -------

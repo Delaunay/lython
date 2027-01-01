@@ -352,6 +352,33 @@ TEST_CASE("COMPTIME_vm_limits") {
     rvm::RunResult r = vm.run_source("x = 'a' * 1000\nfor i in range(1000): pass\n");
     vm.step_limited  = false;
     REQUIRE(r.ok);
+
+    // the natives are interrupted too: a native whose work is not bounded by the size of its
+    // input (a find per occurrence of str.count, a shift per byte of int.from_bytes) would run to
+    // the end of its loop otherwise, the size limit does not stop it
+    vm.max_object_size = 1 << 20;
+    raises("x = ('a' * (1 << 20)).count('a')", "step budget");
+    raises("x = ('a' * (1 << 20)).replace('a', 'bb')", "step budget");
+    raises("x = ('a' * (1 << 20)).split('a')", "step budget");
+    raises("x = ','.join(['a'] * (1 << 20))", "step budget");
+    raises("x = ('a' * (1 << 20)).translate({97: 98})", "step budget");
+    raises("x = int('9' * (1 << 20))", "step budget");
+    raises("x = int.from_bytes(b'a' * (1 << 20))", "step budget");
+    // the loop of to_bytes is quadratic in the length: the value must fit in it
+    raises("x = int.from_bytes(b'a' * (1 << 17)).to_bytes(1 << 17, 'little')", "step budget");
+    vm.max_object_size = 1 << 16;
+
+    // a small input of the same natives still runs: the charge is one step per 256 bytes
+    vm.step_limited = true;
+    vm.step_budget  = 10000;
+    rvm::RunResult small = vm.run_source("x = ('a' * 10000).count('a')\n"
+                                         "y = int('9' * 1000)\n"
+                                         "z = int.from_bytes(b'a' * 1000)\n"
+                                         "w = str(10 ** 1000)\n"
+                                         "print(x, y, z, w)\n");
+    vm.step_limited = false;
+    INFO(small.error);
+    REQUIRE(small.ok);
 }
 
 TEST_CASE("COMPTIME_fold") {

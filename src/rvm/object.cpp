@@ -1239,7 +1239,12 @@ std::string VM::repr(TValue v) {
     case ObjType::MemoryView:
         return std::string(v.as<MemoryView>()->view.released() ? "<released memory at " : "<memory at ") +
                address(v.o) + ">";
-    case ObjType::Long: return v.as<Long>()->value.to_string();
+    case ObjType::Long: {
+        // the decimal digits of a big int: the conversion divides the value again and again
+        std::string digits = v.as<Long>()->value.to_string();
+        tick_bytes(digits.size());
+        return digits;
+    }
     case ObjType::BoxedFloat: return float_repr(v.as<BoxedFloat>()->value);
     case ObjType::Ellipsis: return "Ellipsis";
     case ObjType::Member:
