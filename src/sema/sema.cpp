@@ -121,18 +121,22 @@ bool SemanticAnalyser::add_name(ExprNode* expr, ExprNode* value, ExprNode* type)
 
     // global x; x = value: the module variable is assigned, its type must match
     if (name != nullptr) {
-        if (BindingEntry* entry = declared_binding(name->id)) {
-            name->ctx = ExprContext::Store;
-            // the declaration of the name (`global x`): the related location of the report of
-            // the rule when the name is bound again with another type
-            mark_first_declaration(name->id, name);
-            if (entry->type == nullptr) {
-                entry->type = type;
-            } else if (type != nullptr) {
-                typecheck(name, entry->type, value, type, LOC);
+        // a comprehension variable has its own scope (python 3): the `global x` of the enclosing
+        // function does not reach it, `[x for x in ...]` binds a name of the comprehension
+        if (comprehension_targets == 0) {
+            if (BindingEntry* entry = declared_binding(name->id)) {
+                name->ctx = ExprContext::Store;
+                // the declaration of the name (`global x`): the related location of the report of
+                // the rule when the name is bound again with another type
+                mark_first_declaration(name->id, name);
+                if (entry->type == nullptr) {
+                    entry->type = type;
+                } else if (type != nullptr) {
+                    typecheck(name, entry->type, value, type, LOC);
+                }
+                name->type = entry->type;
+                return true;
             }
-            name->type = entry->type;
-            return true;
         }
     }
 
@@ -551,10 +555,6 @@ BindingEntry const* SemanticAnalyser::scope_binding(StringRef name) {
         return nullptr;
     }
     int start = function_scopes.empty() ? module_start : function_scopes[function_scopes.size() - 1];
-    // a `global` name of the module the analysis does not own is not a binding of this scope
-    if (start < module_start) {
-        start = module_start;
-    }
     for (int i = int(bindings.bindings.size()) - 1; i >= start && i >= 0; i--) {
         if (bindings.bindings[i].name == name) {
             return &bindings.bindings[i];
@@ -6013,14 +6013,7 @@ TypeExpr* SemanticAnalyser::deletestmt(Delete* n, int depth) {
         // del type: the name is unbound, the next lookup can find a builtin (or a NameError):
         // the name is unknown afterwards
         if (Name* name = cast<Name>(target)) {
-            // `global x` / `nonlocal x`: the binding of the name is the one of the scope it is
-            // declared for, it is unbound there (the next read of it is a NameError), a local
-            // binding of it would only hide that binding
-            if (BindingEntry* entry = declared_binding(name->id)) {
-                entry->type = nullptr;
-            } else {
-                bindings.add(name->id, nullptr, nullptr);
-            }
+            bindings.add(name->id, nullptr, nullptr);
         }
     }
     return nullptr;

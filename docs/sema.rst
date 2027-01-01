@@ -265,8 +265,13 @@ like the forward references, so every function of the module sees the same bindi
 one of them is the type of its first binding (the first function that assigns it), the other
 functions use that type (``global counter`` + ``counter = 0`` in one function makes ``counter`` an
 ``i32`` in the others), and the "one name, one type" rule reports a later binding of another type
-where that binding is. A name the module binds with a ``def`` or a ``class`` keeps that binding, a
-module level assignment made after the functions keeps its own type.
+where that binding is. A name the module binds with a ``def`` or a ``class`` keeps that binding.
+A module level assignment of one of them is a binding like any other: the first binding in
+analysis order gives the name its type (the bodies of the functions are analysed after the module
+body, so a function that assigns it first types it) and a later binding of another type is
+reported where it is (``def k(): global x; x = 1`` then a module level ``x = "s"`` reports the
+module level one). The variable of a comprehension is its own name: ``[x for x in ...]`` inside a
+function that declares ``global x`` binds the comprehension variable, not the module one.
 
 The objects python creates without a name for their class (``range``, ``generator[T]``,
 ``coroutine[T]``, ``dict_keys[T]`` / ``dict_values[T]`` / ``dict_items[T]``, ``ellipsis``) are

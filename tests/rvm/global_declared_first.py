@@ -51,3 +51,12 @@ class Holder:
 
 
 print(outer(), Holder().set(), held)
+
+# the variable of a comprehension is its own name, not the module variable of the same name
+def shadow():
+    global picked
+    picked = 7
+    return [picked for picked in ["a", "b"]]
+
+
+print(shadow(), picked)
