@@ -1465,6 +1465,56 @@ TEST_CASE("Parser_NodeIds") {
     REQUIRE(third == ids);
 }
 
+// An edit of a module keeps the ids of the nodes it did not touch: the module is kept (the ids
+// are not recomputed from the source) and every node that was there before is still there with
+// its id. The nodes the edit makes are not numbered: the sequence of the module is closed when
+// the parse is done (id 0, like the nodes sema and the lowering make)
+TEST_CASE("Parser_NodeIds_Edit") {
+    String       code = "x = 1\ny = 2\n";
+    StringBuffer reader(code);
+    Lexer        lex(reader);
+    Parser       parser(lex);
+    auto         mod = Unique<Module>(parser.parse_module());
+    REQUIRE(!parser.has_errors());
+
+    Array<Node*> nodes;
+    collect_nodes(mod.get(), nodes);
+    Array<uint32> before = node_ids(nodes);
+    REQUIRE(before.size() > 4);
+    REQUIRE(before[0] == 1);
+
+    // the ids of the nodes the edit does not touch, read before it is made
+    std::map<uint32, Node*> kept;
+    for (Node* node: nodes) {
+        kept.emplace(node->node_id(), node);
+    }
+
+    // the way a consumer edits a module in place: a new statement is made under the module and
+    // appended to its body, nothing is deleted
+    Assign* added = mod->new_object<Assign>();
+    Name* target  = mod->new_object<Name>();
+    target->id    = StringRef("z");
+    target->ctx   = ExprContext::Store;
+    added->targets.push_back(target);
+    added->value = mod->new_object<Constant>(int32(3));
+    mod->body.push_back(added);
+
+    // every node that was there before is still there, with its id: an edit does not renumber
+    // the module it edits
+    for (auto const& [id, node]: kept) {
+        INFO(id);
+        REQUIRE(node->node_id() == id);
+    }
+    // the module of the edit is the one that was parsed: its id did not change
+    REQUIRE(mod->node_id() == 1);
+
+    // the nodes the edit made are not numbered: the sequence of the module was closed with the
+    // parse, so they hold id 0 and cannot collide with the ids of the module
+    REQUIRE(added->node_id() == 0);
+    REQUIRE(target->node_id() == 0);
+    REQUIRE(cast<Constant>(added->value)->node_id() == 0);
+}
+
 // the module is the first node of its module, its statements follow in source order
 TEST_CASE("Parser_NodeIds_Order") {
     String       code = "def f(xs):\n    total: i32 = xs + 1\n    return [x for x in xs if x]\n";
@@ -1635,6 +1685,8 @@ TEST_CASE("Parser_NodeIds_Programs") {
 // The ids are numbered per thread: two threads parsing at the same time each number their own
 // module from 1, the ids never depend on what another thread does
 TEST_CASE("Parser_NodeIds_Threads") {
+    // the sequence of ids is per thread: the ids of a module do not depend on the modules the
+    // other threads parse at the same time (a process wide counter would interleave them)
     String code = "def f(xs):\n    total: i32 = xs + 1\n    return [x for x in xs if x], {k: v}\n";
 
     // the ids of one parse of `code`, empty when it does not parse. It captures `code` by

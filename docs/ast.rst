@@ -74,7 +74,11 @@ module) up (``NodeIds``, ``src/utilities/object.h``). What "stable" means:
 
 - an id is unique among the nodes of its module and the node keeps it for as long as it lives:
   moving it, copying its location or merging a display into another one does not change it;
-- the same source parsed again gives the same ids;
+- the same source parsed again gives the same ids. The sequence is per thread (one counter per
+  thread, no lock and no atomic in the allocation path), so the ids of one source never depend on
+  what another thread of the process parses at the same time;
+- an id is module-local: it is not a position, it is not unique across modules and it says nothing
+  about the code. Two modules parsed one after the other hold the same ids;
 - an edit of the source parsed again renumbers the nodes made after the edit (the ids are not
   positions, and not a hash of the code): a tool keeps the module to keep its ids;
 - id 0 is a node that does not come from the source: one made after the parse (sema, the
