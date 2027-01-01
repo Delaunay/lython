@@ -31,13 +31,17 @@ struct Pnt {
     Pnt add(Pnt* a) { return Pnt(x + a->x, y + a->y); }
 };
 
-// a member of a native class whose C++ type sema does not know (not a builtin type)
+// a member of a native class whose C++ type sema does not know: not a scalar of the metadata
+// (the switch of SemanticAnalyser::native_attribute maps i8..i64, u8..u64, f32, f64, bool), so
+// the attribute is of unknown type
 struct Tint {
     int r;
     int g;
     int b;
+    // a member of a type sema does not know (not a builtin scalar type)
+    Pnt c;
 
-    Tint(int r = 0, int g = 0, int b = 0): r(r), g(g), b(b) {}
+    Tint(int r = 0, int g = 0, int b = 0, Pnt c = Pnt(0, 0)): r(r), g(g), b(b), c(c) {}
 };
 
 template <>
@@ -46,6 +50,7 @@ struct lython::meta::ReflectionTrait<Tint> {
         lython::meta::register_member<&Tint::r>("r");
         lython::meta::register_member<&Tint::g>("g");
         lython::meta::register_member<&Tint::b>("b");
+        lython::meta::register_member<&Tint::c>("c");
         return 1;
     }
 };
@@ -465,7 +470,7 @@ TEST_CASE("NativeModule_UnknownType") {
     NativeModuleBuilder nativemodule("unknown_native_module", *imported);
     nativemodule
         .klass<Tint>("Tint")
-            .constructor<int, int, int>({"r", "g", "b"})
+            .constructor<int, int, int, Pnt>({"r", "g", "b", "c"})
         .end();
     REQUIRE(imported->add_module("unknown_native_module", nativemodule.get_module()));
 
@@ -501,11 +506,15 @@ TEST_CASE("NativeModule_UnknownType") {
     };
 
     String const program("from unknown_native_module import Tint\n"
-                         "t = Tint(1, 2, 3)\n");
+                         "t = Tint(1, 2, 3, None)\n");
 
     // the class has the member `r`, sema does not know the type of it: no error, and no type
     analyse(program + "v = t.r\n", {});
     analyse(program + "v: i32 = t.r\n", {});
+    // `c` is a member of a type sema does not know (a Pnt): the attribute is of unknown type, it
+    // is not an AttributeError and its type is not the one of the annotation
+    analyse(program + "v = t.c\n", {});
+    analyse(program + "v: i32 = t.c\n", {});
     // the attribute the class does not have is still an AttributeError
     analyse(program + "v = t.nope\n", {"AttributeError: 'Tint' has no attribute 'nope'"});
 

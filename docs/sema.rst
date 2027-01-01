@@ -287,11 +287,12 @@ over a C++ class: its attributes are the members of the metadata of that class (
 ReflectionTrait<T>::register_members``, the ``register_member<&T::x>`` of the fields, and the
 methods the builder declares with ``.def<&T::m>``, which the builder registers as members too, so a
 native object answers them through ``getattr`` as well). The type of an attribute is the sema name of
-the C++ type of the member (``i32``, ``f64``, ``bool``, ``str``, ...), so ``p.x + 1`` is checked;
-a member of a type sema does not know is of unknown type, and an attribute the class does not have
-is an ``AttributeError`` (a C++ class has a fixed set of members). ``.attribute<T>("x")`` of the
-builder declares the type of a member it knows: the layout of the C++ class wins, the declaration
-only reports the members the class does not have.
+the C++ type of the member (``i32``, ``f64``, ``bool``, ...), so ``p.x + 1`` is checked; a member of
+a type sema does not know (a struct of the program, a ``str``) is of unknown type, and an attribute
+the class does not have is an ``AttributeError`` (a C++ class has a fixed set of members).
+``.attribute<T>("x")`` of the builder declares a member it knows: the declaration is ignored, the
+layout of the C++ class wins (a member the class does not declare is a warning of the log, not a
+diagnostic, and sema answers it with an ``AttributeError``).
 
 The classes sema does not model (``type``, ``super``, ``property``, ``staticmethod``,
 ``classmethod``, ``bytearray``, ``memoryview``, ``slice``) answer every attribute: their

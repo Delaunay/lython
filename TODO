@@ -109,7 +109,8 @@ for: only the intentional runtime errors and the annotation violations (python i
       (meta::ReflectionTrait / register_member), typed by sema with the sema name of the C++ type of
       the member (an attribute the class does not have is an AttributeError, a member of a type sema
       does not know is unknown); the methods (`.def<&T::m>`) are registered as members too, once.
-      `.attribute<T>("x")` declares a member the builder knows (the C++ layout wins)
+      `.attribute<T>("x")` is ignored: the C++ layout wins, a member the class does not declare is
+      a warning of the log
 * [ ] Native `__init__` gets a synthetic `self` argument for sema only, the VM calls the
       native constructor without it
 * [ ] Types built by sema can point into the AST of another module (the cached `ClassDef::ctor_t`
