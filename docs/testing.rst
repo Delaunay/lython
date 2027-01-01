@@ -165,7 +165,7 @@ A doctest that did not pass reports the file and the line of the example, its so
 unified diff of the expected and the actual output -- where a failed assert prints the values it
 compared::
 
-   F   tests/cli/tests/doctest_diff/test_doctest_diff.py[doctest]
+   F   tests/cli/tests/doctest_diff/test_doctest_diff.py::test_doctest_diff[doctest]
          File "tests/cli/tests/doctest_diff/test_doctest_diff.py", line 5
          1 + 1
          @@ -1,1 +1,1 @@

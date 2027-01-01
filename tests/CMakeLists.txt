@@ -1029,7 +1029,7 @@ ENDMACRO()
 LYTHON_TESTS(all_pass -v)
 SET_TESTS_PROPERTIES(lython_tests_all_pass PROPERTIES
   PASS_REGULAR_EXPRESSION "::test_passes PASSED.*::test_setup_module_once PASSED.*::TestStuff::test_method PASSED.*::TestStuff::test_another PASSED.*::TestStuff::test_class_teardown_runs PASSED.*all tests passed.*status=0"
-  FAIL_REGULAR_EXPRESSION "SETUP_MODULE|TEARDOWN_MODULE|NotATest|did not pass")
+  FAIL_REGULAR_EXPRESSION "SETUP_MODULE|TEARDOWN_MODULE|NotATest|\\[doctest\\]|did not pass")
 
 # the coverage of `lython tests` (src/rvm/coverage.h): every test file runs in its own VM and
 # they share one Coverage, so the report of the run holds the files of all of them. One test per
@@ -1058,7 +1058,7 @@ SET_TESTS_PROPERTIES(lython_tests_coverage_lcov PROPERTIES
 LYTHON_TESTS(failure)
 SET_TESTS_PROPERTIES(lython_tests_failure PROPERTIES
   PASS_REGULAR_EXPRESSION "F   .*::test_fails.*AssertionError.*did not pass.*status=1"
-  FAIL_REGULAR_EXPRESSION "KeyError")
+  FAIL_REGULAR_EXPRESSION "KeyError|\\[doctest\\]")
 # -O is refused by the runner: a test suite compiled with it tests nothing (the asserts are gone).
 # The flags are read by argparse, which reaches them after a positional too (`nargs(any)`)
 ADD_TEST(
@@ -1148,7 +1148,7 @@ SET_TESTS_PROPERTIES(lython_tests_empty PROPERTIES
 LYTHON_TESTS(keyword -k TestStuff -v)
 SET_TESTS_PROPERTIES(lython_tests_keyword PROPERTIES
   PASS_REGULAR_EXPRESSION "TestStuff::test_method PASSED.*TestStuff::test_another PASSED.*all tests passed.*status=0"
-  FAIL_REGULAR_EXPRESSION "test_passes|NotATest")
+  FAIL_REGULAR_EXPRESSION "test_passes|NotATest|\\[doctest\\]")
 
 LYTHON_TESTS(exitfirst -x -v)
 SET_TESTS_PROPERTIES(lython_tests_exitfirst PROPERTIES
@@ -1161,14 +1161,14 @@ SET_TESTS_PROPERTIES(lython_tests_exitfirst PROPERTIES
 # no example of ours)
 LYTHON_TESTS(doctest_pass -v)
 SET_TESTS_PROPERTIES(lython_tests_doctest_pass PROPERTIES
-  PASS_REGULAR_EXPRESSION "::test_add PASSED.*\\[doctest\\] PASSED.*::add\\[doctest\\] PASSED.*all tests passed.*status=0"
+  PASS_REGULAR_EXPRESSION "::test_add PASSED.*::test_doctest_pass\\[doctest\\] PASSED.*::test_doctest_pass.add\\[doctest\\] PASSED.*all tests passed.*status=0"
   FAIL_REGULAR_EXPRESSION "did not pass")
 
 # a wrong expected output: the file and the line of the example, its source, then the unified
 # diff of the expected and the actual output (`-` the expected lines, `+` the actual ones)
 LYTHON_TESTS(doctest_diff)
 SET_TESTS_PROPERTIES(lython_tests_doctest_diff PROPERTIES
-  PASS_REGULAR_EXPRESSION "F   .*test_doctest_diff.py\\[doctest\\].*File \"[^\"]*test_doctest_diff.py\", line 5.*1 \\+ 1.*@@ -1,1 \\+1,1 @@.*-3.*\\+2.*did not pass.*status=1"
+  PASS_REGULAR_EXPRESSION "F   .*test_doctest_diff.py::test_doctest_diff\\[doctest\\].*File \"[^\"]*test_doctest_diff.py\", line 5.*1 \\+ 1.*@@ -1,1 \\+1,1 @@.*-3.*\\+2.*did not pass.*status=1"
   FAIL_REGULAR_EXPRESSION "all tests passed")
 
 # a .rst document: its `>>>` block is a test, the document is not a module
@@ -1181,7 +1181,7 @@ SET_TESTS_PROPERTIES(lython_tests_doctest_rst PROPERTIES
 # when neither kind is found)
 LYTHON_TESTS(doctest_only_examples -v)
 SET_TESTS_PROPERTIES(lython_tests_doctest_only_examples PROPERTIES
-  PASS_REGULAR_EXPRESSION "only\\.py\\[doctest\\] PASSED.*all tests passed.*status=0"
+  PASS_REGULAR_EXPRESSION "only.py::only\\[doctest\\] PASSED.*all tests passed.*status=0"
   FAIL_REGULAR_EXPRESSION "no tests found")
 
 # -k matches the id of a doctest like any other: `-k doctest` runs the examples, and
@@ -1196,7 +1196,7 @@ ADD_TEST(
     ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/lython
 )
 SET_TESTS_PROPERTIES(lython_tests_doctest_keyword PROPERTIES
-  PASS_REGULAR_EXPRESSION "\\[doctest\\] PASSED.*all tests passed.*status=0.*no tests found.*status=5"
+  PASS_REGULAR_EXPRESSION "test_doctest_keyword\\[doctest\\] PASSED.*all tests passed.*status=0.*no tests found.*status=5"
   FAIL_REGULAR_EXPRESSION "did not pass")
 
 # the standard library is not doctested: a directory holding a copy of lib/heapq.py (a module
