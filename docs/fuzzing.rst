@@ -178,7 +178,9 @@ fixed set of seeded programs through the harness. The ctest is run alone with ``
 (the label); ``ctest -R fuzz`` also matches ``lython_fmt_fuzz``, whose name only holds the word,
 and ``ctest -R '^fuzz$'`` the new test alone. Every case is seeded, so a failure names the
 rule, the seed, the decision path and the program, and writes it to ``fuzz_failures/`` next to
-the binary (``LY_FUZZ_DIR=<dir>`` moves it) as ``<rule>_<seed>.py`` and its ``.path``.
+the binary (``LY_FUZZ_DIR=<dir>`` moves it) as ``<rule>_<seed>_<seed-base>.py`` and its
+``.path``. The seeds of the run and the long sweep are in `The seeds, the ctests and the long
+sweep`_, and how a failure is reproduced is in `Reproducing a failure`_.
 
 * ``FUZZ_typed_programs`` — seeds 0..100 of ``typed_program`` (``-d 4 -b 120``): the program
   must have no diagnostic at all (that is what ``lython rvm --strict`` would reject), must run,
@@ -202,8 +204,8 @@ the binary (``LY_FUZZ_DIR=<dir>`` moves it) as ``<rule>_<seed>.py`` and its ``.p
   ``assign``, ``for_``, ``if_``, ``functiondef``, ``classdef``, ``pattern``): the whole pipeline
   (``analyse`` then ``run``), no crash, no hang, no assert; every diagnostic is acceptable
 
-The whole binary takes 0.9 s in a Debug build (``time ./bin/fuzz_test``), so the ctest keeps the
-default 120 s timeout and is not split into sections.
+The whole binary takes 1.4 s in a Debug build (``time ./bin/fuzz_test``), so the ctest keeps the
+120 s timeout and is not split into sections.
 
 The mutation tests
 ------------------
@@ -257,6 +259,111 @@ that was expected or not. Its ``.path`` is the decision path of the *program it 
 both ways of getting that program back give the source, not the mutant: ``fuzzer <rule> -s <seed>
 -d <depth> -b <budget>``, or ``fuzzer <rule> -r <name>.path`` with the limits the mutant was made
 with read back from the file.
+
+The seeds, the ctests and the long sweep
+----------------------------------------
+
+Every case is seeded, so the set of programs a run walks is fixed and a failure is a seed and
+nothing else. With no argument ``fuzz_test`` is the CI set:
+
+* ``FUZZ_typed_programs`` — the seeds 0..100 of ``typed_program`` (``-d 4 -b 120``)
+* ``FUZZ_module_parses``, ``FUZZ_round_trip`` — the seeds 0..7 of ``module`` (``-d 10 -b 250``)
+* ``FUZZ_no_crash`` — 10 seeds of ``module``, 10 of ``statement``, 10 of ``expr`` and 5 each of
+  ``assign``, ``for_``, ``if_``, ``functiondef``, ``classdef``, ``pattern`` (60 programs)
+* ``FUZZ_mutations``, ``FUZZ_mutations_strict_cli`` — the 16 seeds 0, 1, 2, 4, 5, 6, 7, 8, 9,
+  12, 13, 15, 16, 17, 18, 19 of ``typed_program``
+* ``FUZZ_mutations_corpus`` — the checked-in corpus, no seed at all
+
+Four ctests run them, all with the label ``fuzz``: ``fuzz`` runs the whole binary, and
+``fuzz.mutations``, ``fuzz.mutations.strict_cli`` and ``fuzz.mutations.corpus`` one case each.
+``ctest -R '^fuzz'`` runs the four (``ctest -R fuzz`` also matches ``lython_fmt_fuzz``, whose
+name only holds the word); ``ctest -L fuzz`` runs them by label. The whole binary takes 1.4 s
+in a Debug build (``time ./bin/fuzz_test``), so every one of them keeps the 120 s timeout and
+none is split into sections: the tests job of CI runs ctest with ``--timeout 60`` and the
+sanitizers job with ``--timeout 600``, and the sweep is well inside both (the sanitized build
+runs it 2-5x slower and still under a minute).
+
+``fuzz_test`` takes two options, which Catch2 does not parse (``tests/main.cpp`` reads them off
+the command line and keeps them out of Catch2's way):
+
+* ``--seed-base <n>`` — the sweep starts at that seed instead of 0
+* ``--count <n>`` — that many seeds of each sweep instead of the fixed set (``0`` walks all of
+  them)
+
+::
+
+   ./bin/fuzz_test                                    # the CI set, what ctest runs
+   ./bin/fuzz_test --seed-base 100000 --count 2000    # the long sweep
+   ./bin/fuzz_test FUZZ_mutations --count 20          # one case, 20 seeds
+
+A value that is not a number, negative, or an option with no value is an error and stops the
+run: a sweep that walked the CI set while someone asked for another one would be a green run
+that checked nothing.
+
+The long sweep is a target, never a ctest — a 2000 seed sweep takes minutes and would make the
+CI depend on how long a machine takes:
+
+::
+
+   make fuzz-long            # ctest -R '^fuzz' first, then the binary over 2000 seeds
+   make fuzz-long FUZZ_COUNT=200 FUZZ_SEED_BASE=500000
+
+``make fuzz-long`` runs the seeded ctests first (the run CI makes, so a regression of the sweep
+is caught before the long one) and then ``fuzz_test --seed-base 100000 --count 2000``. The
+CMake custom target behind it is ``fuzz-long`` in ``tests/CMakeLists.txt``
+(``cmake --build build/build/Debug --target fuzz-long``); its two numbers are cache variables
+of their own, so a shorter sweep does not need the Makefile::
+
+   cmake -B build/build/Debug -DFUZZ_COUNT=200
+   cmake --build build/build/Debug --target fuzz-long
+
+The sweep is red on seeds it has never walked before, which is what it is for: the
+``delete_definition`` mutants of the seeds 100006 and 100007 (of the first 50) are accepted by
+lython, and both are written to ``fuzz_failures/`` with their decision path -- that is the
+program a ticket about them carries. A sweep that found nothing at all would be a sweep that
+checked nothing, and the cases say so (``FUZZ_mutations`` fails when every mutant of its seeds
+was skipped).
+
+Reproducing a failure
+---------------------
+
+A failing case writes the program to ``fuzz_failures/`` next to the binary (``LY_FUZZ_DIR=<dir>``
+moves it) and prints the command that gives it back:
+
+::
+
+   $ ctest -R '^fuzz.mutations$' --output-on-failure
+   ... seed: 100006
+   ... mutation delete_definition: expected E-name-undefined line -1, got (none)
+   ... written to fuzz_failures/delete_definition_typed_program_100006_100000.py,
+       replay with: fuzzer typed_program -r delete_definition_typed_program_100006_100000.path
+
+* ``<rule>_<seed>_<seed-base>.py`` — a generated program (``FUZZ_typed_programs``,
+  ``FUZZ_module_parses``, ``FUZZ_no_crash``): the program with its ``# rule / seed / depth /
+  budget / path`` header and the note of the failure
+* ``<mutation>_<rule>_<seed>_<seed-base>.py`` — a mutant (``FUZZ_mutations``,
+  ``FUZZ_mutations_strict_cli``): the mutated program, whose ``.path`` is the decision path of
+  the *program it came from*
+
+The seed base is in the name so two runs over two seed ranges do not overwrite each other. Two
+ways to get the source back:
+
+::
+
+   fuzzer typed_program -s 100006 -d 4 -b 120                       # the seed and the limits
+   fuzzer typed_program -r fuzz_failures/<name>.path                # the path, limits read back
+
+and the mutant itself is read with the linter, which is the same analysis the case ran:
+
+::
+
+   lython lint fuzz_failures/delete_definition_typed_program_100006_100000.py
+
+A crash found is its own ticket, with the minimized program attached: the ``.py`` in
+``fuzz_failures/`` is exactly that program, and the ``.path`` is what makes it reproducible
+without the seed. The ticket names the rule, the seed, the limits and the command above, and
+carries the file. A crash of the fuzzer itself (a signal, an abort, a hang) is the same: the
+last program it wrote is the one to attach, and ``fuzzer -r`` gives it back whatever the seed.
 
 The CPython oracle
 ------------------

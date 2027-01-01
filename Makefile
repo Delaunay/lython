@@ -64,3 +64,23 @@ build-emacscripten: build-wasm
 # source ./cmake-build-release/conanbuild.sh
 # cmake -S . -B cmake-build-release -DCMAKE_TOOLCHAIN_FILE=cmake-build-release/conan_toolchain.cmake -DCMAKE_BUILD_TYPE=Release
 # cmake --build cmake-build-release --config Release
+
+
+# the long fuzz sweep (docs/fuzzing.rst, "The seeds, the ctests and the long sweep"): the
+# seeded ctest first -- the run CI makes, so a regression of the sweep is caught before the
+# long one -- then the binary over 2000 seeds of `typed_program` starting at 100000, seeds no
+# ctest ever walks (`fuzz-long` is a custom target of tests/CMakeLists.txt and never a test,
+# a 2000 seed sweep would make the CI depend on how long a machine takes). A failure writes
+# its program and its decision path to $(FUZZ_BUILD)/fuzz_failures/; `fuzzer <rule> -r
+# <name>.path` gives the program back, and a crash found there is its own ticket with the
+# minimized program attached
+FUZZ_BUILD ?= build/build/Debug
+FUZZ_SEED_BASE ?= 100000
+FUZZ_COUNT ?= 2000
+
+fuzz-long:
+	test -x $(FUZZ_BUILD)/bin/fuzz_test || { echo "no $(FUZZ_BUILD)/bin/fuzz_test: build first (make build-development)"; exit 1; }
+	cd $(FUZZ_BUILD) && ctest -R '^fuzz' --output-on-failure --timeout 120
+	cd $(FUZZ_BUILD) && ./bin/fuzz_test --seed-base $(FUZZ_SEED_BASE) --count $(FUZZ_COUNT)
+
+.PHONY: fuzz-long
