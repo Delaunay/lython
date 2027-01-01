@@ -108,33 +108,36 @@ T* import_node(Node* root, json::Value const& value, ImportOptions const& option
 Node* import_node(Node* root, json::Value const& value, ImportOptions const& options = {},
                   Node* into = nullptr);
 
-// the module of the document, made with `new` like the module of Parser::parse_module: the
-// caller owns it and deletes it (its children go with it). A document the import does not read
-// throws and the module it made is freed with the partial tree under it: nothing leaks
+// the module of the document, made with `new` like the module of Parser::parse_module: the caller
+// owns it and deletes it (its children go with it). A document the import does not read throws and
+// the module it made is freed with the partial tree under it: nothing leaks
 //
-// `into` is a module of the tree the document is read into: the document is read into that module
-// and the module the caller gets is that one. It is for the documents that hold a reference to a
-// node of a tree (the `def` of a ClassType and of a TypeVarType is the name and the id of the
-// definition the type belongs to): the import looks the definition up in the tree of `into`, so
-// the type holds the definition of that tree and not a copy of it. Null: the module of the
-// document is made under the root and numbered, and a reference to a definition the document
-// holds no node of is an AstJsonError.
-//
-// The import takes no ownership of `into`: the caller owns that module and deletes it, as it owns
-// every tree. The unique_ptr the function hands back holds that module as it is, so a caller that
-// keeps it in one frees the tree twice: the pointer is the one to take (`.release()`, or compare
-// with `.get()` and let the unique_ptr go out of scope without deleting). The nodes the document
-// makes are read into it (its `body` is the body of the document), so the old body of `into` goes
-// with the tree when the caller deletes it
+// The module is made under the root the import owns, so the unique_ptr is the module itself and
+// deleting it frees the tree. To read a document into a module the caller already owns, use
+// import_module_into below: that one returns no unique_ptr
 std::unique_ptr<Module> import_module(json::Value const& value,
-                                     ImportOptions const& options = {},
-                                     Module* into = nullptr);
+                                     ImportOptions const& options = {});
+
+// the same, the document is read into a module of the tree the caller already owns: the module
+// `into` is the module of the document (its `body` is the body of the document) and the import
+// takes no ownership of it -- the caller keeps owning that module and deletes it, as it owns every
+// tree. The nodes the document makes are read into it, so the old body of `into` goes with the
+// tree when the caller deletes it.
+//
+// It is for the documents that hold a reference to a node of a tree (the `def` of a ClassType and
+// of a TypeVarType is the name and the id of the definition the type belongs to): the import looks
+// the definition up in the tree of `into`, so the type holds the definition of that tree and not a
+// copy of it. The pointer the function returns is `into`: it is not owned by the import and no
+// unique_ptr is handed back, so there is nothing to release and nothing to delete twice
+Module* import_module_into(json::Value const& value, Module* into,
+                           ImportOptions const& options = {});
 
 // the same, the document is the JSON text of it
 Node*                   import_json(Node* root, std::string_view text,
                                     ImportOptions const& options = {});
 std::unique_ptr<Module> import_module_json(std::string_view text,
-                                           ImportOptions const& options = {},
-                                           Module* into = nullptr);
+                                           ImportOptions const& options = {});
+Module*                 import_module_into_json(std::string_view text, Module* into,
+                                                ImportOptions const& options = {});
 
 }  // namespace lython

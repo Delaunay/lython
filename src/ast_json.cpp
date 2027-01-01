@@ -2788,33 +2788,9 @@ struct IdsOfTheDocument {
     }
 };
 
-// the module of the document, made under `root` and read into it. The nodes of the document are
-// made under `root` (Node::new_object), the reference the document holds for a definition of that
-// tree is looked up in it, and the module is not owned by the import: the caller owns the tree and
-// deletes it. Null: the module of the document is made with `new`, like the one of
-// Parser::parse_module, and the caller owns that module
-Module* import_into_module(Module* root, json::Value const& value,
-                           ImportOptions const& options) {
-    IdsOfTheDocument const ids(options);
-    // the nodes of the tree by the id the document gives them: a reference the document holds for
-    // a definition of that tree is looked up here, so the type holds the definition of that tree
-    // and not a copy of it
-    std::map<uint32, Node*> definitions = definition_ids(root);
-    import_guarded(
-        [&] { import_into<Module>(root, root, value, options, 0, "", &definitions); });
-    return root;
-}
-
 // the module of the document, made with `new` like the module of Parser::parse_module: the caller
-// owns it and deletes it. `into` is a module of the tree the document is read into: the document
-// is read into that module and the caller owns it and deletes it, as it owns every tree
-std::unique_ptr<Module> import_module(json::Value const& value, ImportOptions const& options,
-                                     Module* into) {
-    if (into != nullptr) {
-        return std::unique_ptr<Module>(import_into_module(into, value, options));
-    }
-
-    // the module is made with `new`, like the one of Parser::parse_module: the caller owns it
+// owns it and deletes it (its children go with it)
+std::unique_ptr<Module> import_module(json::Value const& value, ImportOptions const& options) {
     IdsOfTheDocument const ids(options);
 
     uint32 id = 0;
@@ -2848,9 +2824,28 @@ Node* import_json(Node* root, std::string_view text, ImportOptions const& option
     return import_node(root, json::parse(text), options);
 }
 
-std::unique_ptr<Module> import_module_json(std::string_view text, ImportOptions const& options,
-                                           Module* into) {
-    return import_module(json::parse(text), options, into);
+std::unique_ptr<Module> import_module_json(std::string_view text, ImportOptions const& options) {
+    return import_module(json::parse(text), options);
+}
+
+// the document is read into a module of the tree the caller already owns: the import takes no
+// ownership of it and returns that same module
+Module* import_module_into(json::Value const& value, Module* into, ImportOptions const& options) {
+    if (into == nullptr) {
+        throw AstJsonError("the import needs the module the document is read into");
+    }
+    IdsOfTheDocument const ids(options);
+    // the nodes of the tree by the id the document gives them: a reference the document holds for
+    // a definition of that tree is looked up here, so the type holds the definition of that tree
+    // and not a copy of it
+    std::map<uint32, Node*> definitions = definition_ids(into);
+    import_guarded([&] { import_into<Module>(into, into, value, options, 0, "", &definitions); });
+    return into;
+}
+
+Module* import_module_into_json(std::string_view text, Module* into,
+                                ImportOptions const& options) {
+    return import_module_into(json::parse(text), into, options);
 }
 
 }  // namespace lython

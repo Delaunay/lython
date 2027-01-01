@@ -70,10 +70,11 @@ the block) took an id that is not in it.
 The import
 ----------
 
-``import_node`` / ``import_module`` / ``import_json`` / ``import_module_json`` (``src/ast_json.h``)
-read a document back into a tree. Every node of the document is made under the root it was given
-(``Node::new_object``): the nodes live as long as the tree of that root. ``import_module`` makes
-the module with ``new``, like ``Parser::parse_module``, and the caller owns it.
+``import_node`` / ``import_module`` / ``import_json`` / ``import_module_json`` /
+``import_module_into`` / ``import_module_into_json`` (``src/ast_json.h``) read a document back into
+a tree. Every node of the document is made under the root it was given (``Node::new_object``): the
+nodes live as long as the tree of that root. ``import_module`` makes the module with ``new``, like
+``Parser::parse_module``, and the caller owns it.
 
 The module of the document is the module ``import_module`` returns, and it is read into: no second
 ``Module`` is made under it. A module made under the module would hold the ``body`` of the document
@@ -125,10 +126,10 @@ owns it. ``import_module`` makes the module with ``new``, like ``Parser::parse_m
 owns that module and deletes it, and its children go with it. A document the import does not read
 throws and the module it made is freed with the partial tree under it: nothing leaks.
 
-``import_module`` with ``into`` reads the document into a module of the tree the caller already
-owns: the import takes no ownership of it and hands that module back, so the caller keeps owning it
-(the unique_ptr the function returns holds it as it is: take the pointer, do not let the unique_ptr
-delete it). The nodes the document makes are read into that module (its ``body`` is the body of the
+``import_module_into`` reads the document into a module of the tree the caller already owns: the
+import takes no ownership of it and returns that same pointer, so the caller keeps owning it and
+deletes it. There is no unique_ptr on that path, so there is nothing to release and nothing to free
+twice. The nodes the document makes are read into that module (its ``body`` is the body of the
 document), so the old body of ``into`` goes with the tree when the caller deletes it.
 
 The members the import does not read back
@@ -158,9 +159,9 @@ member              what the import reads back
                     ``name`` and the ``id`` of the definition: the document holds the definition
                     itself nowhere, a self referential class would otherwise repeat it in every
                     type that names it). The import looks it up in the tree it is making
-                    (``import_node``/``import_module`` with ``into``), so the type holds the class
-                    of that tree and not a copy of it; a reference the tree holds no node of is an
-                    ``AstJsonError``
+                    (``import_node``/``import_module_into`` with ``into``), so the type holds
+                    the class of that tree and not a copy of it; a reference the tree holds no
+                    node of is an ``AstJsonError``
 ``TypeVarType``     the name of the parameter and the definition it belongs to (``def``), read the
                     same way: two type variables of the same name of the same ``def f[T]`` are the
                     same pointer in the imported tree, as they are in the parsed one. A type
