@@ -51,7 +51,7 @@ struct Outcome {
     // what print() wrote (after `run`)
     String output;
     // the diagnostics of the parser and of sema, in source order
-    std::vector<Diagnostic> diagnostics;
+    Array<Diagnostic> diagnostics;
     // the formatted failure of the VM: the traceback, or the SyntaxError of the compiler
     // (`return` outside a function, ...) which stops the program before it starts
     String error;
@@ -78,9 +78,17 @@ Program generate_program(String const& rule, unsigned seed, int max_depth = 10, 
 Program replay_program(String const& rule, std::vector<int> const& path,
                        int max_depth = 10, int budget = 250);
 
+// the program of a saved file: the header `save_failure` wrote (`# rule: <rule> <seed>`,
+// `# depth: <depth> <budget>`, `# path: <path>`) and the program itself, the comments of the
+// header skipped. An empty `rule` when the file has no header: the code is the file as it is
+Program read_program(String const& file);
+
 // lexer + parser + sema: the diagnostics of the program, the parser's first (the module is
 // not analysed when the parser found an error)
 Outcome analyse(Program const& program);
+
+// the same, on text that is not a generated program (a mutant, a checked-in case)
+Outcome analyse_text(String const& code);
 
 // the register VM: what the program printed and what it raised (the module of `analyse` is
 // parsed and analysed again by the VM, this is the program as the user runs it)

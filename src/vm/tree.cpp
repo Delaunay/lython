@@ -1508,6 +1508,8 @@ Value TreeEvaluator::builtintype(BuiltinType_t* n, int depth) {
     // return self because it also holds the native function to use
     return n;
 }
+// a type variable is a type sema makes, the tree evaluator never sees one
+Value TreeEvaluator::typevartype(TypeVarType_t* n, int depth) { return nullptr; }
 
 // Match
 // -----

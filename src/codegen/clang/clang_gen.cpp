@@ -168,6 +168,7 @@ ExprRet ClangGen::dicttype(DictType_t* n, int depth) { return ExprRet(); }
 ExprRet ClangGen::arraytype(ArrayType_t* n, int depth) { return ExprRet(); }
 ExprRet ClangGen::arrow(Arrow_t* n, int depth) { return ExprRet(); }
 ExprRet ClangGen::builtintype(BuiltinType_t* n, int depth) { return ExprRet(); }
+ExprRet ClangGen::typevartype(TypeVarType_t* n, int depth) { return ExprRet(); }
 ExprRet ClangGen::tupletype(TupleType_t* n, int depth) { return ExprRet(); }
 ExprRet ClangGen::settype(SetType_t* n, int depth) { return ExprRet(); }
 ExprRet ClangGen::classtype(ClassType_t* n, int depth) { return ExprRet(); }

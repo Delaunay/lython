@@ -89,6 +89,12 @@ resolved: a module the runtime provides (``sys``), a module that was not found, 
 a source line that could not be read. A tool prints them instead of failing: an index of a program
 whose imports are not all there is still the index of the part that is.
 
+The names the analysis of a module could not resolve are kept too (``ModuleSource::unresolved``,
+the names of the ``NameError`` -- ``E-name-undefined`` -- of the module, read out of its
+diagnostics and of the text of the line they are on). ``getattr(m, "f")()`` and ``obj.method()``
+are calls the index cannot resolve either, so the queries that read the call graph report them
+under ``unresolved`` instead of dropping them silently.
+
 Six things the analyser does that the index works around:
 
 * sema has no search path: ``import mod`` of a file next to the entry one is a
@@ -117,3 +123,112 @@ Six things the analyser does that the index works around:
 * the value of a binding of a scope is what the name holds (the ``Constant`` of ``x = 1``), not
   the node that binds it. The definition of a module variable is the ``Name`` of its target, so a
   go-to-definition lands on the name and not on its value.
+
+The queries
+-----------
+
+``src/tooling/query.h`` (``query.cpp``, the library ``liblythontooling``) is the layer a tool calls:
+one function per tool, each of them taking a ``SourceIndex const&`` and answering a ``json::Value``.
+Every answer ends with the same tail -- ``truncated``, ``total``, ``max_results`` and ``unresolved``
+-- built by ``bounded_result``, so the six queries cannot drift. ``unresolved`` holds the notes of
+the index (a module that could not be loaded, a call the index could not resolve) and the names the
+analysis of the module left unresolved: a note is never dropped silently. The notes are not entries
+of the answer, so an answer that holds every definition of a name is not ``truncated`` because of
+them.
+
+.. code-block:: cpp
+
+   json::Value find_definition(SourceIndex const&, String const& symbol,
+                               int line = -1, int col = -1, int max_results = MAX_RESULTS);
+   json::Value find_references(SourceIndex const&, String const& symbol,
+                               String const& kind = "all", int max_results = MAX_RESULTS);
+   json::Value callers(SourceIndex const&, String const& function,
+                       int depth = 1, int max_results = MAX_RESULTS);
+   json::Value callees(SourceIndex const&, String const& function,
+                       int depth = 1, int max_results = MAX_RESULTS);
+   json::Value call_paths(SourceIndex const&, String const& from, String const& to,
+                          int max_results = MAX_RESULTS);
+   json::Value unused(SourceIndex const&, String const& scope = "",
+                      int max_results = MAX_RESULTS);
+
+``MAX_RESULTS`` (50) is the default bound and ``HARD_CAP`` (500) the one a caller cannot go past;
+``MAX_DEPTH`` (5) caps a transitive query. ``tests/tooling_query_test.cpp`` runs them on
+``tests/tooling/queries.py`` (and on ``fanout.py``, ``exported.py``, ``alias.py``, ``methods.py``,
+``shadow.py``, ``sites.py``, the ``all_*.py`` fixtures of ``__all__`` and the ``dynamic_*.py``
+fixtures of the same directory).
+
+``find_definition``
+~~~~~~~~~~~~~~~~~~~
+
+By name it answers the definitions of that name in the symbol table (the entry module first, then
+the imported modules), each with its kind, its file, its range and its signature. By position --
+``line`` greater than 0, 1 based like the AST, ``col`` the 0 based column of the source -- it
+answers the ``Name`` / ``Attribute`` whose range holds the position and the definition it resolves
+to. A name that is not there, or a position with no name at it, answers a note.
+
+``find_references``
+~~~~~~~~~~~~~~~~~~~
+
+Every ``Use`` whose target is the definition of the symbol -- matched by node, not by name, so a
+local ``f`` is not a use of the module ``f`` -- filtered by ``kind`` (``read``, ``write``, ``call``
+or ``all``) and sorted by (file, lineno). The answer holds at most ``max_results`` uses, ``total``
+counts every use there is and ``truncated`` says the answer stopped before it had read them all (a
+name used two hundred and five times answers fifty uses with ``total: 205`` and
+``truncated: true``). A name the symbol table does not have (a parameter, a local, an attribute of
+an object) still answers the uses that were never resolved.
+
+``callers`` and ``callees``
+~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+The reverse and the forward edges of the call graph, grouped by the scope that holds them (the
+``enclosing`` of the call site: ``"C.m"``, ``"f"``, ``"<module>"``). ``callers`` lists, for every
+caller, its call sites **with the arguments as written** (``CallSite::arguments``, the source text
+of the call), and ``depth`` walks the graph backwards (default 1, cap ``MAX_DEPTH``) with cycle
+detection: a callee already on the current path stops the walk and the edge is marked
+``"cycle": true``. A recursive function is a caller of itself: the edge is kept and marked.
+``callees`` resolves every callee to a definition (``builtin`` / ``native`` come from the stub and
+from ``rvm::is_native_module``); the ones it could not resolve (``obj.method()``, ``getattr(m,
+"f")()``, a call of a parameter) are listed under ``unresolved``, never dropped.
+
+The bound of both is the one of ``max_results`` and it counts the **edges**: ``total`` is the
+number of call sites the traversal read, ``shown`` -- what the ``edges`` array holds -- the ones
+the answer reports and ``truncated`` says whether the answer stopped before it had read them all.
+A group is reported only when it holds an edge the answer reports, so a group is never listed
+without a site of its own. The traversal reads each neighbour once per level and each call site
+once, however many paths reach it, and its node budget is the bound the caller asked for
+(``max_results * 8`` call sites). An edge always reads from the caller to the callee (``callers("f",
+3)`` on ``main -> h -> g -> f`` has ``h -> g`` at depth 2). A depth cut is a truncation only when
+the level it leaves has edges of its own.
+
+The note of such a call names the callee as it was written (``CallSite::callee_text``: the name of
+a ``Name``, the attribute of an ``Attribute``, the source text of anything else), so
+``getattr(m, "f")(1)`` is reported as ``getattr``, not as an anonymous call. The names the analysis
+of the module left unresolved (the attribute of an ``AttributeError``, ``obj.method()``) are notes
+of the answer too, read from the module the query named.
+
+``call_paths``
+~~~~~~~~~~~~~~
+
+Breadth first search over the reverse graph from ``to`` up to ``from``, bounded by ``max_results``
+paths and by a node budget. The entry point is a module top level (``"<module>"``) or a function
+name. The answer is ``{"from": ..., "to": ..., "paths": [[...], ...]}``, ``truncated`` saying the
+search stopped before it had read all of it. A path is answered once, however many call sites
+each of its callers has.
+
+``unused``
+~~~~~~~~~~
+
+The definitions of a module (``scope``, ``""`` for the entry module) with no ``Use`` at all, minus
+the ones a tool must not report: the names of ``__all__`` (read out of the module's ``Assign`` to
+the ``Name`` ``__all__``, which sema does not read; a name of the module is read out of the
+``Constant`` of the module it is bound to, so ``__all__ = ("kept",)`` of the module ``alias``
+exports ``alias.kept`` and the query of the entry module asks for ``kept``), the dunder methods (a
+name between two ``__``), the names a decorator or a base class refers to, and everything of a
+module that writes a name the index cannot see (``exec``, ``eval``, ``globals``, ``locals``,
+``builtins.x = v``: the module binds a name sema did not resolve). A call the index could not
+resolve is not one of them: it is a note of the answer and the query still reports the names of the
+module that are unused. The answer holds at most ``max_results`` of them, ``total`` counts every
+unused definition of the module and ``truncated`` says the answer stopped before it had read them
+all. The answer is
+``{"functions": [...], "classes": [...], "methods": [...], "imports": [...], "variables": [...]}``
+with the usual tail.

@@ -10,6 +10,10 @@
 #   id 10 tools/call outline over the package module of the fixture: its classes, its methods, its
 #          functions and its variables, with their qualified names and their signatures
 #   id 11 tools/call show over one symbol of that module, asked for under its qualified name
+#   id 12 tools/call type_of over the name at a position of that module (the name of a call, a use
+#          so it has no qualified name), over one of its symbols, over the name passed to that call
+#          (a local, no qualified name either) and over a position outside every name (an isError
+#          result)
 #   id 7  tools/call diagnostics over a path outside the workspace: an isError result, not a
 #          protocol error
 #   id 9  tools/call without a name: a -32602 (the call is not a call of a tool)
@@ -29,6 +33,10 @@ printf '%s\n' \
   '{"jsonrpc":"2.0","id":8,"method":"tools/call","params":{"name":"diagnostics","arguments":{"file":"syntax.py"}}}' \
   '{"jsonrpc":"2.0","id":10,"method":"tools/call","params":{"name":"outline","arguments":{"file":"pkg/mod.py"}}}' \
   '{"jsonrpc":"2.0","id":11,"method":"tools/call","params":{"name":"show","arguments":{"symbol":"pkg.mod.C.m"}}}' \
+  '{"jsonrpc":"2.0","id":12,"method":"tools/call","params":{"name":"type_of","arguments":{"file":"pkg/mod.py","line":26,"col":4}}}' \
+  '{"jsonrpc":"2.0","id":13,"method":"tools/call","params":{"name":"type_of","arguments":{"symbol":"pkg.mod.C.x"}}}' \
+  '{"jsonrpc":"2.0","id":15,"method":"tools/call","params":{"name":"type_of","arguments":{"file":"pkg/mod.py","line":26,"col":8}}}' \
+  '{"jsonrpc":"2.0","id":14,"method":"tools/call","params":{"name":"type_of","arguments":{"file":"pkg/mod.py","line":1,"col":0}}}' \
   '{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"diagnostics","arguments":{"file":"/etc/passwd"}}}' \
   '{"jsonrpc":"2.0","id":9,"method":"tools/call","params":{}}' \
   'not json' \
