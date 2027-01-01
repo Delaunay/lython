@@ -679,6 +679,10 @@ struct UnaryOp: public ExprNode {
 struct Lambda: public ExprNode {
     Arguments args;
     ExprNode* body = nullptr;
+    // SEMA: the body has a `yield`, the lambda is a generator function
+    bool generator = false;
+    // SEMA: the arrow sema made from the arguments and the body
+    struct Arrow* type = nullptr;
 
     Lambda(): ExprNode(NodeKind::Lambda) {}
 };

@@ -25,7 +25,6 @@ def defined_after() -> i32:
     return 1
 # <<
 
-
 # > sema: duplicate argument of a lambda
 # >> code
 f = lambda a, a: 1

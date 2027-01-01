@@ -2246,6 +2246,27 @@ TEST_CASE("SEMA_Soundness") {
          "print(len(x for x in r))\n",
          {"AttributeError: 'range' object has no attribute 'nope'",
           "TypeError: object of type 'generator[int]' has no len()"}},
+        // a generator: `-> T` is what it yields, a call is generator[T]
+        {"generators",
+         "def gen(n: int) -> int:\n"
+         "    for i in range(n):\n"
+         "        yield i * i\n"
+         "g = gen(3)\n"
+         "print(next(g), list(g), g.gi_running)\n"
+         "f = lambda: (yield 1)\n"
+         "print(list(f()), type(f()).__name__)\n",
+         {}},
+        // the value of a `return` in a generator is the value of the StopIteration: the
+        // annotation says nothing about it
+        {"generator_return_value",
+         "def gen() -> int:\n"
+         "    yield 1\n"
+         "    return 's'\n"
+         "def main():\n"
+         "    r = yield from gen()\n"
+         "    yield r\n"
+         "print(list(main()))\n",
+         {}},
         // async functions return coroutines, await gives what they return
         {"coroutines",
          "async def inner() -> str:\n"
