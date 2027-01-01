@@ -978,9 +978,15 @@ TEST_CASE("RVM_sandbox_memory_grows_in_place") {
 
 // a wall-clock bound is only meaningful where the clock is comparable: under the sanitizers the
 // same run is 3-5x slower (measured on the CI runner, ASan+UBSan), so the bound is scaled there
-#define LY_SANITIZED (defined(__has_feature) && __has_feature(address_sanitizer)) || \
-    (defined(__SANITIZE_ADDRESS__) && __SANITIZE_ADDRESS__) || defined(__has_address_sanitizer)
-#if LY_SANITIZED
+#if defined(__has_feature)
+#  if __has_feature(address_sanitizer)
+#    define LY_SANITIZED 1
+#  endif
+#endif
+#if !defined(LY_SANITIZED) && defined(__SANITIZE_ADDRESS__)
+#  define LY_SANITIZED 1
+#endif
+#ifdef LY_SANITIZED
 constexpr double SANDBOX_TIME_SCALE = 5.0;
 #else
 constexpr double SANDBOX_TIME_SCALE = 1.0;
