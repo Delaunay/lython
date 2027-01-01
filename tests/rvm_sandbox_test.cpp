@@ -396,6 +396,21 @@ TEST_CASE("RVM_sandbox_limits") {
     INFO(native.error);
     REQUIRE(!native.ok);
     REQUIRE(slow->limits_hit > 0);
+    // the native charge comes off the same budget the interpreter counts: a native called again
+    // and again spends it once, it does not get an allowance of `steps` between two safe points
+    rvm::SandboxOptions       repeated;
+    repeated.caps             = Capabilities::comptime();
+    repeated.limits.steps     = 100000;
+    repeated.limits.max_object_size = 1 << 20;
+    std::unique_ptr<rvm::VM>  many = rvm::VM::sandbox(repeated);
+    rvm::RunResult            over = many->run_source("s = 'a' * 90000\n"
+                                                      "n = 0\n"
+                                                      "for i in range(30000):\n"
+                                                      "    n += s.count('a')\n"
+                                                      "print(n)\n");
+    INFO(over.error);
+    REQUIRE(!over.ok);
+    REQUIRE(many->limits_hit > 0);
 
     rvm::SandboxOptions       free_running;
     free_running.caps                 = Capabilities::comptime();

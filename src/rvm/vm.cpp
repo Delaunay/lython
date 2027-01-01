@@ -1173,10 +1173,10 @@ Frame* VM::prepare_call(TValue fn, CallArgs const& args, TValue& result, bool& d
         case ObjType::Native: {
             Native* native = fn.as<Native>();
             // a call of a native uses a step of the budget like any other call: the natives that
-            // can run long charge VM::tick_native() in their loop (see VM::native_work)
+            // can run long charge VM::tick_native() where their work is done (see VM::tick_native)
             if (step_limited) {
-                native_work += 1;
-                if (native_work > step_budget) {
+                step_budget -= 1;
+                if (step_budget < 0) {
                     budget_exhausted();
                 }
             }
@@ -2114,7 +2114,6 @@ VM::Status VM::run(std::size_t base) {
     if (step_limited && step_budget-- <= 0) {  \
         budget_exhausted();                    \
     }                                          \
-    native_work = 0;                           \
 
             for (;;) {
                 Instruction i = code[frame->pc++];
