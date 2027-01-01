@@ -60,7 +60,7 @@ struct Bindings {
     Array<int> forward_ids;
     void       drop_forward();
 
-    BindingEntry* find(StringRef const& name) const {
+    BindingEntry* find(StringRef const& name) {
         lyassert(bindings.size() > 0 , "");
         int last = int(bindings.size()) - 1;
 
@@ -69,11 +69,11 @@ struct Bindings {
                 i = hidden_begin;
                 continue;
             }
-            BindingEntry const& entry = bindings[i];
+            BindingEntry& entry = bindings[i];
             // the forward references are not bindings of this point: they are seen only from a
             // function or a method, through Bindings::forward
             if (!entry.forward && name == entry.name) {
-                return const_cast<BindingEntry*>(&entry);
+                return &entry;
             }
         }
 

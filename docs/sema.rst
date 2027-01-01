@@ -471,11 +471,9 @@ instance type of the class is unchanged, so ``p.x`` keeps the type of the field.
   ``setattr(C, "__init__", init)``, an ``__init_subclass__`` of a base, a dynamic
   ``setattr(C, name, init)``), or the module stores attributes anywhere (``__dict__``, ``getattr``,
   ``vars``, ...). ``C(1)`` is then accepted, as python and the register VM run it
-* the name of the class is bound more than once (a class of an ``if`` / ``else``, a redefinition):
-  the binding the call sees is the last definition of the module, which is not necessarily the
-  class sema checked, so the report is skipped. The forward reference of the module (the name of a
-  class defined below its use) is the binding of the definition itself, not a second binding:
-  ``Point(0, 1)`` is reported however the module refers to ``Point`` before its definition
+* the name of the class is bound more than once in the scope of the call (a class of an ``if`` /
+  ``else``, a redefinition): the class the call builds is not necessarily the one sema checked,
+  the report is skipped
 
 The errors do not cascade: the uses of a value of unknown type are not reported again. A name sema
 could not resolve (``undefined_name``: a ``NameError``; a module name of ``if TYPE_CHECKING:`` is

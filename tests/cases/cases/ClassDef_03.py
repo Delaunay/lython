@@ -246,6 +246,7 @@ q = Point(x=0, y=1)
 # <<
 
 # >> error:: TypeError: Point() takes no arguments
+# >> error:: TypeError: Point() takes no arguments
 # > 
 # >> code
 class C:
@@ -260,22 +261,62 @@ c = C(1)
 
 # > 
 # >> code
+if True:
+    class C:
+        def __init__(self, x):
+            self.x = x
+else:
+    class C:
+        x: int
+
+c = C(1)
+# <<
+
+# > 
+# >> code
 class C:
     x: i32
 
-init = lambda self, v: setattr(self, "x", v)
-
-if True:
-    class C:
-        def __init__(self, v: i32):
-            self.x = v
-else:
-    class C:
-        x: i32
-
-c = C(1, 2)
+y = 1
+c = C(1)
 # <<
 
+# >> error:: TypeError: C() takes no arguments
+# > 
+# >> code
+from comptime import splice
+import comptime as ct
+
+def init(names):
+    return names
+
+class P:
+    splice(init(["x"]))
+
+class Q:
+    ct.splice(init(["x"]))
+
+p = P(1)
+q = Q(1)
+# <<
+
+# >> error:: ModuleNotFoundError: No module named 'comptime'
+# >> error:: ModuleNotFoundError: No module named 'comptime'
+# > 
+# >> code
+from comptime import quote
+import other as ct
+
+class C:
+    x: i32
+    quote(1)
+    ct.splice(1)
+
+c = C(1)
+# <<
+
+# >> error:: ModuleNotFoundError: No module named 'comptime'
+# >> error:: ModuleNotFoundError: No module named 'other'
 # >> error:: TypeError: C() takes no arguments
 
 # > 

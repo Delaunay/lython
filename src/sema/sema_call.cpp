@@ -320,29 +320,35 @@ bool SemanticAnalyser::stub_binop(
 
 // `splice(code)` of the comptime module (docs/comptime.rst "Code builders"): the code it makes
 // replaces the statement when the module is compiled, so a class body holding one gets members
-// sema does not see. The names are the ones the module level imports of the comptime module bound
-// (`from comptime import splice`, `import comptime as ct`, `import comptime`), read the same way
-// the comptime pass reads them (src/comptime/fold.cpp `scan_imports` / `is_splice`): a `splice`
-// the program defines itself is not one
-static bool is_splice_call(Call* call, Bindings const& bindings) {
-    if (call == nullptr) {
+// sema does not see. The names are the ones the module level imports of the comptime module bind
+// (`from comptime import splice`, `import comptime as ct`), as src/comptime/fold.cpp `scan_imports`
+// reads them: a `splice` of the program or of another module is not one
+static bool is_splice_call(Call* call, Module* mod) {
+    Name*      name  = call != nullptr ? cast<Name>(call->func) : nullptr;
+    Attribute* attr  = call != nullptr ? cast<Attribute>(call->func) : nullptr;
+    Name*      owner = attr != nullptr && str(attr->attr) == "splice" ? cast<Name>(attr->value) : nullptr;
+    if (mod == nullptr || (name == nullptr && owner == nullptr)) {
         return false;
     }
-    if (Name* name = cast<Name>(call->func)) {
-        BindingEntry const* entry = bindings.find(name->id);
-        return entry != nullptr && entry->imported;
-    }
-    if (Attribute* attr = cast<Attribute>(call->func)) {
-        if (str(attr->attr) != "splice") {
-            return false;
+    for (StmtNode* stmt: mod->body) {
+        if (Import* imp = cast<Import>(stmt)) {
+            for (Alias& alias: imp->names) {
+                StringRef bound = alias.asname.has_value() ? alias.asname.value() : alias.name;
+                if (owner != nullptr && str(alias.name) == "comptime" && bound == owner->id) {
+                    return true;
+                }
+            }
         }
-        Name* owner = cast<Name>(attr->value);
-        if (owner == nullptr) {
-            return false;
+        ImportFrom* imp = cast<ImportFrom>(stmt);
+        if (name != nullptr && imp != nullptr && imp->module.has_value() &&
+            str(imp->module.value()) == "comptime" && !(imp->level.has_value() && imp->level.value() > 0)) {
+            for (Alias& alias: imp->names) {
+                StringRef bound = alias.asname.has_value() ? alias.asname.value() : alias.name;
+                if (str(alias.name) == "splice" && bound == name->id) {
+                    return true;
+                }
+            }
         }
-        // `ct.splice(...)`, `comptime.splice(...)`: the owner is bound by `import comptime`
-        BindingEntry const* entry = bindings.find(owner->id);
-        return entry != nullptr && entry->imported;
     }
     return false;
 }
@@ -381,7 +387,7 @@ bool SemanticAnalyser::open_class(ClassDef* cls, int depth) {
     // `class Point: splice(init(fields))`: the members of the body are made at compile time
     for (StmtNode* stmt: cls->body) {
         if (stmt != nullptr && stmt->kind == NodeKind::Expr &&
-            is_splice_call(cast<Call>(cast<Expr>(stmt)->value), bindings)) {
+            is_splice_call(cast<Call>(cast<Expr>(stmt)->value), own)) {
             return true;
         }
     }
@@ -1066,34 +1072,24 @@ TypeExpr* SemanticAnalyser::class_call(Call* n, ClassDef* cls, CallArgs const& a
         // register VM accept the call, the report is skipped
         bool stored_ctor = attribute_may_exist(cls, StringRef("__init__")) ||
                            attribute_may_exist(cls, StringRef("__new__"));
-        // the class is bound more than once in the scope of the call (the forward reference of
-        // SemanticAnalyser::bind_forward_names is the binding of the definition itself, it is not
-        // a second binding): the binding the call sees is the last definition of the module, which
-        // is not necessarily this class (a class of an `if` / `else`, a redefinition), so the class
-        // checked is not the one the call builds
-        bool last_definition = bindings.bindings.size() > 0 &&
-                               bindings.bindings[bindings.bindings.size() - 1].value == cls;
-        // python reports the keywords of the call before its number of arguments, and a starred
-        // argument makes the number unknown
-        if (!stored_ctor && last_definition && !args.star && !args.kwstar &&
-            (!args.positional.empty() || !args.keywords.empty())) {
+        // the name of the class is bound more than once (a class of an `if` / `else`, a
+        // redefinition): the class the call builds is not necessarily the one checked
+        int bound = 0;
+        for (int i = int(bindings.bindings.size()) - 1; i >= 0; i--) {
+            if (i < bindings.hidden_end && i >= bindings.hidden_begin) {
+                i = bindings.hidden_begin;
+                continue;
+            }
+            BindingEntry const& entry = bindings.bindings[i];
+            bound += !entry.forward && entry.name == cls->name;
+        }
+        // a starred argument that is empty is fine, any other argument is a TypeError
+        if (!stored_ctor && bound == 1 && (!args.positional.empty() || !args.keywords.empty())) {
             sema_error<TypeError>(n,
                                   LOC,
                                   fmtstr("TypeError: {}() takes no arguments", str(cls->name)).c_str(),
                                   "E-type-arity");
             return nullptr;
-        }
-        // a keyword the class does not declare is unexpected whatever the constructor is
-        if (!args.keywords.empty() && !args.kwstar) {
-            for (CallArg const& kw: args.keywords) {
-                if (cls->get_attribute(kw.name) == -1) {
-                    sema_error<TypeError>(kw.node,
-                                          LOC,
-                                          fmtstr("TypeError: {}() got an unexpected keyword argument '{}'",
-                                                 str(cls->name), str(kw.name)).c_str(),
-                                          "E-type-arity");
-                }
-            }
         }
         return result;
     }
