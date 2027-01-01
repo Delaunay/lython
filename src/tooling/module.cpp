@@ -926,7 +926,13 @@ Location Location::of(CommonAttributes const* node) {
 
 Location Location::of(Node const* node) { return of(DiagnosticRange::attributes(node)); }
 
-SourceIndex::SourceIndex(): imports_(std::make_unique<ImportLib>()) {}
+SourceIndex::SourceIndex(): imports_(std::make_unique<ImportLib>()) {
+    // the empty path of the import library is not a directory: `resolve_module` looks a module up
+    // in every path of the library, and an empty one would answer the file of the working directory
+    // of the process (`"" + "/" + "mod.py"`), the one place an index confined to a root must never
+    // look. An embedding that confines its reads gives the library its own paths
+    imports_->remove_path(String());
+}
 
 SourceIndex::~SourceIndex() {
     // the analysers first: they refer to the nodes of the modules
@@ -966,7 +972,12 @@ ModuleSource* SourceIndex::load(String file, String name) {
     for (Diagnostic const& diagnostic: parser.diagnostics()) {
         diagnostics_.push_back(diagnostic);
     }
-    source->error = source->mod == nullptr || !parser.get_errors().empty();
+    // the index is partial when the file did not parse: the parser stopped at its first error and
+    // kept the statements it had read before it, so the module is indexed and answered, and the
+    // answer says so. `parser.get_errors()` is not the list to read: it holds the records of the
+    // parse of a module the parser recovered from, and a file that parsed with an error carries one
+    // there whatever `diagnostics()` says
+    source->error = source->mod == nullptr || !parser.diagnostics().empty();
     // the text of every line of the file, read before the analysis: `Use::line` and
     // `CallSite::arguments` read it without lexing the file again, the arguments as written are the
     // source text of the call, and the name of a name the analysis could not resolve is read out of
@@ -1010,7 +1021,12 @@ ModuleSource* SourceIndex::load(String file, String name) {
         for (Diagnostic const& diagnostic: source->sema->diagnostics(source->lex)) {
             diagnostics_.push_back(diagnostic);
         }
-        if (source->sema->has_errors()) {
+        // the analysis of the module left a record: sema assumes a syntactically correct AST
+        // (src/wasm/api.cpp, `lython format`), so a module that did not parse is not analysed and
+        // the records above are the ones of the parser. The flag is read out of those records, not
+        // out of `sema->has_errors()`: the analyser of a module it did not run on holds no error of
+        // its own, and a flag read from it would say the file parsed
+        if (!source->sema->diagnostics(source->lex).empty()) {
             source->error = true;
         }
 

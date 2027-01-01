@@ -499,12 +499,37 @@ bool ImportLib::is_runtime_module(StringRef const& name) const {
 
 void ImportLib::add_to_path(String const& path) {
     std::lock_guard<std::recursive_mutex> lock(mutex);
+    // an embedding that confined its reads (the MCP server, `confined_to`) is given the extra
+    // import paths of its tools through here: a path it gives is a directory it may read, so it is
+    // confined to it too. Without this the modules of a `lython mcp --path` directory outside the
+    // root are refused by `allows_file`, and every import of one is a ModuleNotFoundError
+    if (!path.empty() && !confined_to.empty()) {
+        std::string const directory = canonical_file(path);
+        if (!directory.empty()) {
+            for (std::string const& other: confined_to) {
+                if (other == directory) {
+                    return;
+                }
+            }
+            confined_to.push_back(directory);
+        }
+    }
     for (auto& other: syspaths) {
         if (path == other) {
             return;
         }
     }
     syspaths.push_back(path);
+}
+
+void ImportLib::remove_path(String const& path) {
+    std::lock_guard<std::recursive_mutex> lock(mutex);
+    for (std::size_t index = 0; index < syspaths.size(); ++index) {
+        if (syspaths[index] == path) {
+            syspaths.erase(syspaths.begin() + static_cast<std::ptrdiff_t>(index));
+            return;
+        }
+    }
 }
 
 bool ImportLib::add_module(String const& name, Module* module) 

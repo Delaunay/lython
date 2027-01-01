@@ -202,13 +202,20 @@ and an import of a file of the root is answered by the module of the root, never
 name the process runs beside.
 
 A symbolic link inside the root that points out of it is refused like any other path that leaves
-the root. The imports are confined to the root too (``ImportLib::confined_to``, set by the server
-on the cache of the process and on the import library of every index): a module the lookup found is
-read only when its canonical path -- the links of the file and of every directory it sits in
-resolved -- sits under the root, so neither a link to a file outside nor a link to a directory
+the root. The imports are confined too (``ImportLib::confined_to``, set by the server on the cache
+of the process and on the import library of every index): a module the lookup found is read only
+when its canonical path -- the links of the file and of every directory it sits in resolved -- sits
+under one of the confined directories, so neither a link to a file outside nor a link to a directory
 outside is read, and the import is a ``ModuleNotFoundError`` of the analysis of the file that
 imports it. The same rule answers the directories of the imports as namespace packages: a directory
 of the root that is a link out of it is not a package of the root.
+
+The confined directories are the ``--root`` and every ``--path`` the server was given, canonical
+(``weakly_canonical``); a module sits under ANY of them, not under all. ``add_to_path`` adds a
+directory to the confinement of a cache that is confined, so a module of a ``--path`` directory
+outside the root is read -- the server gives the same paths to the cache of the process and to the
+import library of every index -- while a module of the working directory, of ``PYTHONPATH`` or of
+any other directory is not.
 
 What is not implemented
 -----------------------

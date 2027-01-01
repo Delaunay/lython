@@ -57,14 +57,29 @@ std::string relative_of(fs::path const& path, fs::path const& root) {
 
 Workspace::Workspace(std::string root): root_dir(std::move(root)) {
     // the files of the root import each other: the root is one of the import paths. `root_dir` is
-    // read here, not the parameter: the parameter was moved into it above
+    // read here, not the parameter: the parameter was moved into it above. The cache of the process
+    // is a singleton and outlives this workspace, so the path it was given by the workspace before
+    // this one is dropped first: a module of a directory a later workspace was never given would
+    // otherwise be answered for the files of this one (the extra import paths of `add_import_path`
+    // are dropped the same way, below)
+    ImportLib::instance()->remove_path(String(root_dir.c_str()));
     ImportLib::instance()->add_to_path(String(root_dir.c_str()));
     // the server confines its reads to the root, so it confines its imports to it too: the working
     // directory of the process is not an import path here, and no import of a file of the root is
     // answered by a file the root does not hold -- not by one of the directory the process runs in,
     // and not by the file a symbolic link of the root points to outside it
     ImportLib::instance()->search_cwd = false;
+    // the cache of the process is a singleton: the confined directories of the workspaces before
+    // this one are dropped, or this one would be confined to directories it was never given
+    ImportLib::instance()->confined_to.clear();
     ImportLib::instance()->confined_to.push_back(canonical_root());
+    // the paths of the process (PYTHONPATH and the ones the workspaces before this one were given)
+    // are kept: they are the import paths of the analysis. What is dropped is what the workspace
+    // before this one was *confined to* -- `add_to_path` confined it to every path it was given
+    // (`ImportLib::add_to_path`), and the confinement of this cache is the root of this workspace
+    for (std::string const& dir: import_dirs) {
+        ImportLib::instance()->remove_path(String(dir.c_str()));
+    }
     // the modules of the register VM have no source sema can read: an import of one binds it as a
     // module of unknown content (as `lython lint --path`, src/cli/commands/linter.cpp)
     ImportLib::instance()->runtime_module = [](String const& name) {
@@ -87,6 +102,16 @@ void Workspace::add_import_path(std::string const& path) {
     }
 }
 
+// the extra import paths as the disk sees it: the links of the directories they sit in resolved,
+// so a `--path` given through a link is the directory the modules are looked up in and the one the
+// imports are confined to (as `canonical_root` does for the root). The path as it was given is
+// answered when it cannot be resolved
+std::string canonical_dir(std::string const& path) {
+    std::error_code error;
+    fs::path        canonical = fs::weakly_canonical(fs::path(path), error);
+    return error ? fs::path(path).generic_string() : canonical.generic_string();
+}
+
 std::vector<std::string> Workspace::import_search() const {
     std::vector<std::string> out;
     // the root first: the files of the root import each other, and a module the root holds is the
@@ -95,7 +120,7 @@ std::vector<std::string> Workspace::import_search() const {
     // under its target)
     out.push_back(canonical_root());
     for (std::string const& path: import_dirs) {
-        out.push_back(path);
+        out.push_back(canonical_dir(path));
     }
     return out;
 }
@@ -364,18 +389,30 @@ std::unique_ptr<tooling::SourceIndex> Workspace::index(std::string const& path) 
         return rvm::provides_module(std::string(name.c_str()));
     };
     // the imports of the index are looked up in the root and in the `--path` values and nowhere
-    // else, and the index reads only what sits under the root: this is the import library of the
-    // index, a different one from the cache the constructor of the workspace confined, so it is
-    // given the same rule here
+    // else, and the index reads only what sits under those directories: this is the import library
+    // of the index, a different one from the cache the constructor of the workspace confined, so it
+    // is given the same rule here. The root is confined first and the paths go in after it:
+    // `add_to_path` confines a cache that is already confined to every path it is given
+    // (`ImportLib::add_to_path`), so the two libraries end up confined to the same set
     built->imports().search_cwd = false;
     built->imports().confined_to.push_back(canonical_root());
+    // the index reads the files of the directory its entry module sits in first: a file of a
+    // subdirectory of the root imports the module that sits beside it, and the lookup of the index
+    // (`resolve_module`) walks the directory of the entry file before the import paths. Without
+    // this the module beside a file of a subdirectory is not found, and its import is a
+    // ModuleNotFoundError of the analysis and a definition without a file in the index
+    std::error_code dir_error;
+    fs::path        entry_dir = fs::path(confined).parent_path();
+    if (!entry_dir.empty() && fs::is_directory(entry_dir, dir_error) && !dir_error) {
+        built->imports().add_to_path(String(entry_dir.generic_string().c_str()));
+    }
     for (std::string const& dir: import_search()) {
         built->imports().add_to_path(String(dir.c_str()));
     }
     // the process wide cache of the analyses (the one `Workspace::file` reads through) holds the
     // same paths: the confinement of the imports is the confinement of the server, whatever the
-    // analysis reads them through. Its `search_cwd` and its `confined_to` were set by the
-    // constructor of the workspace, once
+    // analysis reads them through. Its `search_cwd` and its root were set by the constructor of the
+    // workspace, once
     for (std::string const& dir: import_search()) {
         ImportLib::instance()->add_to_path(String(dir.c_str()));
     }

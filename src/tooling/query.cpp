@@ -243,8 +243,19 @@ Array<Definition> definitions_of(SourceIndex const& index, String const& symbol)
 
     Set<Node const*> seen;
     auto add = [&](Definition const& definition) {
-        if (definition.node != nullptr && !seen.insert(definition.node).second) {
-            return;
+        if (definition.node != nullptr) {
+            if (!seen.insert(definition.node).second) {
+                return;
+            }
+        } else {
+            // a definition with no node of its own (an import: the name is bound by the statement,
+            // the definition is the module it names) is the same definition under every key of the
+            // table that holds it: one entry, not one per key
+            for (Definition const& held: found) {
+                if (held.node == nullptr && held.file == definition.file) {
+                    return;
+                }
+            }
         }
         found.push_back(definition);
     };
@@ -1166,6 +1177,17 @@ json::Value find_references(SourceIndex const& index, String const& symbol, Stri
     for (Definition const& definition: found) {
         Array<Use> own = uses_of_target(index, definition);
         uses.insert(uses.end(), own.begin(), own.end());
+    }
+    // the uses of a name no definition of the table holds (an import whose module the index did not
+    // load: the definition is the module, the use is the statement that names it). Those uses are
+    // the answer of the query for that name, and dropping them would leave an empty `uses` beside a
+    // definition that is there
+    if (found.empty() && !symbol.empty()) {
+        for (Use const& use: index.uses()) {
+            if (use.target.name == symbol) {
+                uses.push_back(use);
+            }
+        }
     }
     // a name the symbol table does not have (a parameter, a local, an attribute of an object):
     // the uses that were never resolved are the ones a tool can still answer for

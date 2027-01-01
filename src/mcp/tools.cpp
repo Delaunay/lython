@@ -387,18 +387,34 @@ std::string document_summary(json::Value const& document) {
     return std::string(text);
 }
 
+// the `error: true` flag of a document read out of a file that parsed with errors. The flag is
+// carried whatever shape the document has: a query answers an object, but a document that is an
+// array (the documents of one file) or a scalar is not one, and a flag that could not be carried
+// would be dropped silently -- the answer would say the file parsed
+json::Value with_flag(json::Value document) {
+    if (document.is_object()) {
+        json::Object members;
+        for (auto const& item: document.as_object()) {
+            members.emplace_back(item.first, item.second);
+        }
+        members.emplace_back("error", json::Value(true));
+        return json::Value(std::move(members));
+    }
+    json::Object members;
+    members.emplace_back("error", json::Value(true));
+    json::Array  wrapped;
+    wrapped.push_back(std::move(document));
+    members.emplace_back("documents", json::Value(std::move(wrapped)));
+    return json::Value(std::move(members));
+}
+
 // the answer of one usage tracing tool: the document of the query, verbatim, with its `line` and
 // its `arguments` bounded, and the `error` of the file it was read from (a file that parsed with
 // syntax errors is indexed too, and the answer says so)
 ToolResult query_result(json::Value const& document, bool error = false) {
     json::Value bounded = bounded_document(document);
-    if (error && bounded.is_object()) {
-        json::Object members;
-        for (auto const& item: bounded.as_object()) {
-            members.emplace_back(item.first, item.second);
-        }
-        members.emplace_back("error", json::Value(true));
-        bounded = json::Value(std::move(members));
+    if (error) {
+        bounded = with_flag(std::move(bounded));
     }
     return ToolResult{bounded, document_summary(bounded), false};
 }
@@ -719,12 +735,7 @@ ToolResult with_error(json::Value document, FileAnalysis const& analysis, std::s
     if (analysis.parsed) {
         return ToolResult{std::move(document), std::move(summary), false};
     }
-    json::Object members;
-    for (auto const& item: document.as_object()) {
-        members.emplace_back(item.first, item.second);
-    }
-    members.emplace_back("error", json::Value(true));
-    return ToolResult{json::Value(std::move(members)), std::move(summary), false};
+    return ToolResult{with_flag(std::move(document)), std::move(summary), false};
 }
 
 }  // namespace
@@ -1509,6 +1520,8 @@ ToolResult tool_find_references(Workspace& workspace, json::Value const& params)
         std::string kind;
         get_string(call.arguments, "kind", kind);
 
+        // `partial(...)`: the `error: true` flag of a file that parsed with errors (sema never ran
+        // on it, so the names it answers are the ones its statements bind)
         return query_result(tooling::find_references(*call.index, String(symbol.c_str()),
                                                      String(kind.c_str()), call.max_results()),
                             partial(*call.index));

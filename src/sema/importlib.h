@@ -85,6 +85,13 @@ public:
 
     void add_to_path(String const& path);
 
+    // the path is not looked up in any more. The modules already read from it stay in the cache
+    // (a module that was imported is not read again), so an embedding that gives the cache an
+    // extra import path for one analysis and drops it after (`lython mcp --path` of a server that
+    // serves several roots) does not leave the path of the analysis before it in the paths of the
+    // one after it
+    void remove_path(String const& path);
+
     // Note: native module still go through SEMA
     // although it is quite a simple pass because native modules
     // should only have Builtin Nodes
@@ -118,6 +125,12 @@ public:
     // the paths the modules are looked up in (the PYTHONPATH of the process and add_to_path)
     Array<String> paths() const;
 
+    // the directories the imports are confined to (see `confined_to`): the root an embedding gives
+    // the cache and the extra import paths it adds beside it. `add_to_path` adds one, so an
+    // embedding that confines its reads (the MCP server) is confined to every path it gives the
+    // cache and no further
+    Array<std::string> const& confined_roots() const { return confined_to; }
+
     // false: the working directory of the process is not searched (lookup_module looks the module
     // up in `paths` and nowhere else). An embedding that confines its reads to a directory sets it
     // on its own cache: a module looked up in the directory the process happens to run in would
@@ -130,7 +143,11 @@ public:
     // file and of every directory it sits in resolved -- sits under one of these directories, so a
     // symbolic link inside the root that points out of it answers nothing outside the root. The
     // directories are compared after `weakly_canonical` too, so a root reached through a link is
-    // the one the modules are looked up in
+    // the one the modules are looked up in.
+    //
+    // A module is read when it sits under ANY of them, not under all: the extra import paths of the
+    // embedding are directories outside the root it confines its reads to (`lython mcp --path`),
+    // and a module the embedding gave as an import path is one it may be read
     Array<std::string> confined_to;
 
     // the file `modulepath` was read from, empty when the cache did not read it from a file (a

@@ -1450,7 +1450,9 @@ TEST_CASE("MCP_usage_tracing_tools") {
 
         json::Value imported = query(confined, "find_references",
                                      R"({"file": "escapes.py", "symbol": "leak"})");
-        REQUIRE(member_text(member_array(imported, "definitions")[0], "file") == base + "/leak.py");
+        json::Array const& definitions = member_array(imported, "definitions");
+        REQUIRE(definitions.size() == 1);
+        REQUIRE(member_text(definitions[0], "file") == base + "/leak.py");
         REQUIRE(member_array(imported, "unresolved").empty());
         REQUIRE(member_text(member_array(imported, "uses")[0], "line") == "    return leak.value");
 
@@ -1545,6 +1547,95 @@ TEST_CASE("MCP_usage_tracing_tools") {
         fs::current_path(fs::temp_directory_path());
         fs::remove_all(root);
         fs::remove_all(cwd);
+    }
+
+    SECTION("an extra import path outside the root is read, and nothing else is") {
+        // the server gives the modules of `--path` to the imports beside the root: a module of that
+        // directory is read by the analysis of the cache and by the index of the tools, while a
+        // module of a directory that is neither the root nor a `--path` is not. The confinement is
+        // to ANY of the given directories (`ImportLib::allows_file`, `confined_file`), not to every
+        // one of them: a rule that required all of them would refuse every module of a `--path`
+        // directory outside the root
+        std::string const root = scratch_root("lython_mcp_extra_path_root");
+        std::string const extra = scratch_root("lython_mcp_extra_path_dir");
+        std::string const other = scratch_root("lython_mcp_extra_path_other");
+        write_file(root + "/b.py", "import helper\n\n\ndef use():\n    return helper.helper_fn()\n");
+        write_file(extra + "/helper.py", "def helper_fn() -> int:\n    return 1\n");
+        write_file(other + "/stray.py", "def stray_fn() -> int:\n    return 9\n");
+        std::string const base = canonical(root);
+        std::string const helper_file = canonical(extra + "/helper.py");
+
+        // the paths and the roots of the cache of the process before this case: the extra import
+        // paths are given to that singleton, and the case after this one must not be confined to
+        // them (the constructor of a workspace drops the confined directories of the ones before
+        // it, it does not drop the paths)
+        std::vector<std::string> paths_before;
+        std::vector<std::string> roots_before;
+        for (String const& path: ImportLib::instance()->paths()) {
+            paths_before.push_back(std::string(path.c_str()));
+        }
+        for (std::string const& held: ImportLib::instance()->confined_roots()) {
+            roots_before.push_back(held);
+        }
+
+        Workspace confined(root);
+        confined.add_import_path(extra);
+        confined.add_import_path(other);
+
+        // the analysis of the cache: sema read the module of the extra path, so the import is not a
+        // record and the name it binds is a module
+        FileAnalysis const& analysis = confined.file("b.py");
+        REQUIRE(analysis.ok());
+        REQUIRE(analysis.parsed);
+        REQUIRE(codes_of(analysis.diagnostics).empty());
+        ToolResult typed = tool_type_of(confined, json::parse(R"({"file": "b.py", "line": 5, "col": 11})"));
+        REQUIRE_FALSE(typed.is_error);
+        REQUIRE(member_text(typed.structured, "type") == "Module");
+
+        // and the index of the tools reads the same file: the definition of the call is the one the
+        // extra path holds, with its signature and its range
+        json::Value callees = query(confined, "callees", R"({"file": "b.py", "function": "use"})");
+        json::Array const& answered = member_array(callees, "callees");
+        REQUIRE(answered.size() == 1);
+        REQUIRE(member_text(answered[0], "name") == "helper_fn");
+        REQUIRE(member_text(answered[0], "signature") == "def helper_fn() -> int");
+        REQUIRE(member_text(answered[0], "file") == helper_file);
+        REQUIRE(member_array(callees, "unresolved").empty());
+
+        std::unique_ptr<tooling::SourceIndex> index = confined.index("b.py");
+        REQUIRE(index != nullptr);
+        bool from_extra = false;
+        for (tooling::ModuleSource* source: index->modules()) {
+            std::string const file(source->file.c_str());
+            REQUIRE((file == base + "/b.py" || file == helper_file));
+            from_extra = from_extra || file == helper_file;
+        }
+        REQUIRE(from_extra);
+
+        // a module of a directory that is neither the root nor a `--path` is not read: the import
+        // of it is a module the server did not find, as one that is not there at all
+        write_file(root + "/stray.py", "import stray\n\n\ndef use():\n    return stray.stray_fn()\n");
+        FileAnalysis const& refused = confined.file("stray.py");
+        REQUIRE(refused.ok());
+        REQUIRE(codes_of(refused.diagnostics) == std::vector<std::string>{"E-import-module-not-found"});
+        ToolResult stray = tool_callees(confined, json::parse(R"({"file": "stray.py", "function": "use"})"));
+        REQUIRE_FALSE(stray.is_error);
+        REQUIRE(json::dump(stray.structured).find("stray_fn") == std::string::npos);
+
+        // the paths and the roots of the cache are handed back before this case ends
+        ImportLib& cache = *ImportLib::instance();
+        cache.confined_to = Array<std::string>();
+        for (std::string const& kept: roots_before) {
+            cache.confined_to.push_back(kept);
+        }
+        Array<String> given = cache.paths();
+        for (std::size_t count = given.size(); count > paths_before.size(); --count) {
+            cache.remove_path(given[count - 1]);
+        }
+
+        fs::remove_all(root);
+        fs::remove_all(extra);
+        fs::remove_all(other);
     }
 
     SECTION("the source line of a use is bounded to 200 code points") {
