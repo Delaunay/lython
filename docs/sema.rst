@@ -384,7 +384,20 @@ value written with it and the variable keeps the annotated type, so ``x: i32 = "
 ``AttributeError`` of the ``int``.
 
 ``lython rvm --strict`` (``VM::strict_sema``) stops the program when sema reports an error in one of
-its files (not in the standard library, nor in the code given to exec / eval / compile).
+its files (not in the standard library, nor in the code given to exec / eval / compile). An import
+of a module the VM cannot import is such an error (``ModuleNotFoundError``,
+``E-import-module-not-found``) even though the content of the module it does find stays unknown:
+the VM answers the imports with what its own loaders can load (the modules already in ``sys.modules``,
+the native modules, the frozen ones, the library directory and the loaders of the directories of
+``sys.path`` -- ``VM::search_path``, the list ``prepare_sys`` builds: ``VM::path``, ``LYTHONPATH``,
+the library directory and ``"."``), so the modules of the program are found and the rest is
+reported. Sema reads ``sys.path`` once the program filled it: a module the program imports at run
+time is compiled after it ran, so its own imports are judged against the list the program built
+(a ``sys.path.append`` of the program, then a module of that directory, then an import inside it).
+The directories ``VM::path`` holds before the
+first run are not on ``sys.path`` yet, so a module only they have is reported. A program that
+touches ``sys.path`` / ``sys.modules`` / ``__import__`` makes every import possible and is not
+reported (the soundness rule above).
 
 Measuring
 ---------
