@@ -1418,16 +1418,23 @@ TypeExpr* SemanticAnalyser::call(Call* n, int depth) {
         return read_result(arrow->returns);
     }
 
-    // a lambda: the arguments are checked by the call of a function value below (its arrow is
-    // the type sema made from its body: arity, keyword arguments, the types), the result is the
-    // type of the call. A generator lambda is a generator function: a call of it is
-    // `generator[Any]`: a lambda has no annotation, the elements it yields are unknown
-    Lambda* lam = cast<Lambda>(n->func);
-    if (lam != nullptr && lam->generator) {
-        if (lam->type == nullptr) {
-            return nullptr;
+    // a generator lambda called through a name (or through any value): its arrow is the arrow
+    // sema made from its body, whose `returns` is empty because the body yields. The arguments
+    // are checked by the call of a function value below (the arity, the keyword arguments, the
+    // types), only the result is replaced: a call of a generator function is `generator[Any]`,
+    // a lambda has no annotation so the elements it yields are unknown
+    TypeExpr* result = nullptr;
+    if (Lambda* lam = cast<Lambda>(n->func)) {
+        if (lam->generator) {
+            result = make_object_type("generator", make_any(n), n);
         }
-        return make_object_type("generator", make_any(n), n);
+    } else if (type != nullptr && !is_unresolved_type(type)) {
+        if (Arrow* arrow = cast<Arrow>(type)) {
+            Lambda* lam = cast<Lambda>(arrow->lambda);
+            if (lam != nullptr && lam->generator) {
+                result = make_object_type("generator", make_any(n), n);
+            }
+        }
     }
 
     // an object with __call__
@@ -1606,7 +1613,8 @@ TypeExpr* SemanticAnalyser::call(Call* n, int depth) {
         if (!compatible(arrow, got)) {
             SEMA_ERROR(n, TypeError, n, got, n->func, arrow, LOC);
         }
-        return read_result(arrow->returns);
+        // a generator lambda yields: the call is a generator, not the type of its body
+        return result != nullptr ? result : read_result(arrow->returns);
     }
 
     // values that cannot be called: numbers, strings, containers, modules

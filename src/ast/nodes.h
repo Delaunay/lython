@@ -1444,6 +1444,9 @@ struct Arrow: public ExprNode {
     // the arguments that can only be given by keyword (the same length as `names` when the
     // arrow is built by add_arguments), the ones that take any argument (`*`, `**`) are not
     Array<bool> kwonly;
+    // SEMA: the lambda this arrow was made from (nullptr for the arrow of a `def`), so a call
+    // of the lambda through a name knows it is a generator function
+    struct Lambda* lambda = nullptr;
 
     int arg_count() const { return int(args.size()); }
 
