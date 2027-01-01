@@ -73,8 +73,8 @@
     <div role="rowheader" class="color-fg-muted d-flex flex-justify-end flex-wrap col-2">Blocks</div>
   </div>
   <div class="Box-row Box-row--focus-gray py-2 d-flex">
-    <div role="gridcell" class="color-fg-muted flex-auto min-width-0 col-md-2"><a href="#L18">lython::LinterCmd::LinterCmd() (src/cli/commands/linter.h:18)</a>    </div>
-    <div role="gridcell" class="color-fg-muted flex-auto min-width-0 d-flex flex-justify-end flex-wrap flex-items-baseline" data-sort="121">called 121 times</div>
+    <div role="gridcell" class="color-fg-muted flex-auto min-width-0 col-md-2"><a href="#L26">lython::LinterCmd::LinterCmd() (src/cli/commands/linter.h:26)</a>    </div>
+    <div role="gridcell" class="color-fg-muted flex-auto min-width-0 d-flex flex-justify-end flex-wrap flex-items-baseline" data-sort="125">called 125 times</div>
     <div role="gridcell" class="color-fg-muted d-flex flex-justify-end flex-wrap col-2">100.0%</div>
     <div role="gridcell" class="color-fg-muted d-flex flex-justify-end flex-wrap col-2">50.0%</div>
     <div role="gridcell" class="color-fg-muted d-flex flex-justify-end flex-wrap col-2">75.0%</div>
@@ -158,138 +158,194 @@
         <td class="text-right src linenos ws-unset">
         </td>
         <td class="linecount pr-2 pl-2 color-fg-muted text-right"></td>
-        <td class="src"><span class="c1">//</span></td>
+        <td class="src"><span class="c1">// [--ast-json] [--ast-json-pretty]</span></td>
       </tr>
       <tr>
         <td class="text-right src linenos"><a class="normal" id="L9" href="#L9">9</a></td>
         <td class="text-right src linenos ws-unset">
         </td>
         <td class="linecount pr-2 pl-2 color-fg-muted text-right"></td>
-        <td class="src"><span class="c1">// Parse + semantic analysis of a file, print its diagnostics (the records of src/diagnostics.h,</span></td>
+        <td class="src"><span class="c1">//</span></td>
       </tr>
       <tr>
         <td class="text-right src linenos"><a class="normal" id="L10" href="#L10">10</a></td>
         <td class="text-right src linenos ws-unset">
         </td>
         <td class="linecount pr-2 pl-2 color-fg-muted text-right"></td>
-        <td class="src"><span class="c1">// as text or as one JSON document with --json).</span></td>
+        <td class="src"><span class="c1">// Parse + semantic analysis of a file, print its diagnostics (the records of src/diagnostics.h,</span></td>
       </tr>
       <tr>
         <td class="text-right src linenos"><a class="normal" id="L11" href="#L11">11</a></td>
         <td class="text-right src linenos ws-unset">
         </td>
         <td class="linecount pr-2 pl-2 color-fg-muted text-right"></td>
-        <td class="src"><span class="c1">// Returns 1 if the file has diagnostics that stop the program: an error, or a warning with</span></td>
+        <td class="src"><span class="c1">// as text or as one JSON document with --json).</span></td>
       </tr>
       <tr>
         <td class="text-right src linenos"><a class="normal" id="L12" href="#L12">12</a></td>
         <td class="text-right src linenos ws-unset">
         </td>
         <td class="linecount pr-2 pl-2 color-fg-muted text-right"></td>
-        <td class="src"><span class="c1">// --strict (nothing emits a warning yet).</span></td>
+        <td class="src"><span class="c1">// Returns 1 if the file has diagnostics that stop the program: an error, or a warning with</span></td>
       </tr>
       <tr>
         <td class="text-right src linenos"><a class="normal" id="L13" href="#L13">13</a></td>
         <td class="text-right src linenos ws-unset">
         </td>
         <td class="linecount pr-2 pl-2 color-fg-muted text-right"></td>
-        <td class="src"><span class="c1">//</span></td>
+        <td class="src"><span class="c1">// --strict (nothing emits a warning yet).</span></td>
       </tr>
       <tr>
         <td class="text-right src linenos"><a class="normal" id="L14" href="#L14">14</a></td>
         <td class="text-right src linenos ws-unset">
         </td>
         <td class="linecount pr-2 pl-2 color-fg-muted text-right"></td>
-        <td class="src"><span class="c1">// The logs of the compiler (the tokens the parser traces, the modules of lib/ sema reads) go to</span></td>
+        <td class="src"><span class="c1">//</span></td>
       </tr>
       <tr>
         <td class="text-right src linenos"><a class="normal" id="L15" href="#L15">15</a></td>
         <td class="text-right src linenos ws-unset">
         </td>
         <td class="linecount pr-2 pl-2 color-fg-muted text-right"></td>
-        <td class="src"><span class="c1">// stdout, where the diagnostics are printed: they are off unless --verbose, and --no-logs keeps</span></td>
+        <td class="src"><span class="c1">// The logs of the compiler (the tokens the parser traces, the modules of lib/ sema reads) go to</span></td>
       </tr>
       <tr>
         <td class="text-right src linenos"><a class="normal" id="L16" href="#L16">16</a></td>
         <td class="text-right src linenos ws-unset">
         </td>
         <td class="linecount pr-2 pl-2 color-fg-muted text-right"></td>
-        <td class="src"><span class="c1">// them off even with --verbose.</span></td>
+        <td class="src"><span class="c1">// stdout, where the diagnostics are printed: they are off unless --verbose, and --no-logs keeps</span></td>
       </tr>
       <tr>
         <td class="text-right src linenos"><a class="normal" id="L17" href="#L17">17</a></td>
         <td class="text-right src linenos ws-unset">
         </td>
         <td class="linecount pr-2 pl-2 color-fg-muted text-right"></td>
-        <td class="src"><span class="k">struct</span><span class="w"> </span><span class="nc">LinterCmd</span><span class="o">:</span><span class="w"> </span><span class="n">public</span><span class="w"> </span><span class="n">Command</span><span class="w"> </span><span class="p">{</span></td>
+        <td class="src"><span class="c1">// them off even with --verbose.</span></td>
       </tr>
       <tr>
         <td class="text-right src linenos"><a class="normal" id="L18" href="#L18">18</a></td>
         <td class="text-right src linenos ws-unset">
-          <details class="normal details-overlay">
-            <summary>2/4</summary>
-            <div class="text-left position-absolute color-bg-subtle p-3 mt-2" style="z-index: 1;">
-              <div class="color-taken-branch">&check; Branch 7 taken 121 times.</div>
-              <div class="color-fg-danger">&cross; Branch 8 not taken.</div>
-              <div class="color-taken-branch">&check; Branch 10 taken 121 times.</div>
-              <div class="color-fg-danger">&cross; Branch 11 not taken.</div>
-            </div>
-          </details>
         </td>
-        <td class="linecount partialCoveredLine show_partialCoveredLine pr-2 pl-2 color-fg-muted text-right">121</td>
-        <td class="src partialCoveredLine show_partialCoveredLine"><span class="w">    </span><span class="n">LinterCmd</span><span class="p">()</span><span class="o">:</span><span class="w"> </span><span class="n">Command</span><span class="p">(</span><span class="s">"lint"</span><span class="p">)</span><span class="w"> </span><span class="p">{}</span></td>
+        <td class="linecount pr-2 pl-2 color-fg-muted text-right"></td>
+        <td class="src"><span class="c1">//</span></td>
       </tr>
       <tr>
         <td class="text-right src linenos"><a class="normal" id="L19" href="#L19">19</a></td>
         <td class="text-right src linenos ws-unset">
         </td>
         <td class="linecount pr-2 pl-2 color-fg-muted text-right"></td>
-        <td class="src"></td>
+        <td class="src"><span class="c1">// --ast-json writes the AST of the file as the JSON document of src/ast_json.h (one object per</span></td>
       </tr>
       <tr>
         <td class="text-right src linenos"><a class="normal" id="L20" href="#L20">20</a></td>
         <td class="text-right src linenos ws-unset">
         </td>
         <td class="linecount pr-2 pl-2 color-fg-muted text-right"></td>
-        <td class="src"><span class="w">    </span><span class="n">virtual</span><span class="w"> </span><span class="n">argparse</span><span class="o">::</span><span class="n">ArgumentParser</span><span class="o">*</span><span class="w"> </span><span class="n">parser</span><span class="p">();</span></td>
+        <td class="src"><span class="c1">// node: its stable id, its kind, its range, the type sema gave it, its fields), --ast-json-pretty</span></td>
       </tr>
       <tr>
         <td class="text-right src linenos"><a class="normal" id="L21" href="#L21">21</a></td>
         <td class="text-right src linenos ws-unset">
         </td>
         <td class="linecount pr-2 pl-2 color-fg-muted text-right"></td>
-        <td class="src"></td>
+        <td class="src"><span class="c1">// the same indented; it goes to stdout and nothing else does, so the document is the whole output</span></td>
       </tr>
       <tr>
         <td class="text-right src linenos"><a class="normal" id="L22" href="#L22">22</a></td>
         <td class="text-right src linenos ws-unset">
         </td>
         <td class="linecount pr-2 pl-2 color-fg-muted text-right"></td>
-        <td class="src"><span class="w">    </span><span class="n">virtual</span><span class="w"> </span><span class="kt">int</span><span class="w"> </span><span class="n">main</span><span class="p">(</span><span class="n">argparse</span><span class="o">::</span><span class="n">ArgumentParser</span><span class="w"> </span><span class="k">const</span><span class="o">&amp;</span><span class="w"> </span><span class="n">args</span><span class="p">);</span></td>
+        <td class="src"><span class="c1">// (`lython lint --ast-json file.py &gt; ast.json`). A file that does not parse has no document: the</span></td>
       </tr>
       <tr>
         <td class="text-right src linenos"><a class="normal" id="L23" href="#L23">23</a></td>
         <td class="text-right src linenos ws-unset">
         </td>
         <td class="linecount pr-2 pl-2 color-fg-muted text-right"></td>
-        <td class="src"><span class="p">};</span></td>
+        <td class="src"><span class="c1">// error of the parser goes to stderr and the run fails with 1. --ast-json and --json together are</span></td>
       </tr>
       <tr>
         <td class="text-right src linenos"><a class="normal" id="L24" href="#L24">24</a></td>
         <td class="text-right src linenos ws-unset">
         </td>
         <td class="linecount pr-2 pl-2 color-fg-muted text-right"></td>
-        <td class="src"></td>
+        <td class="src"><span class="c1">// refused (the diagnostics have nowhere to go): the run fails with 2.</span></td>
       </tr>
       <tr>
         <td class="text-right src linenos"><a class="normal" id="L25" href="#L25">25</a></td>
         <td class="text-right src linenos ws-unset">
         </td>
         <td class="linecount pr-2 pl-2 color-fg-muted text-right"></td>
-        <td class="src"><span class="p">}</span><span class="w">  </span><span class="c1">// namespace lython</span></td>
+        <td class="src"><span class="k">struct</span><span class="w"> </span><span class="nc">LinterCmd</span><span class="o">:</span><span class="w"> </span><span class="n">public</span><span class="w"> </span><span class="n">Command</span><span class="w"> </span><span class="p">{</span></td>
       </tr>
       <tr>
         <td class="text-right src linenos"><a class="normal" id="L26" href="#L26">26</a></td>
+        <td class="text-right src linenos ws-unset">
+          <details class="normal details-overlay">
+            <summary>2/4</summary>
+            <div class="text-left position-absolute color-bg-subtle p-3 mt-2" style="z-index: 1;">
+              <div class="color-taken-branch">&check; Branch 7 taken 125 times.</div>
+              <div class="color-fg-danger">&cross; Branch 8 not taken.</div>
+              <div class="color-taken-branch">&check; Branch 10 taken 125 times.</div>
+              <div class="color-fg-danger">&cross; Branch 11 not taken.</div>
+            </div>
+          </details>
+        </td>
+        <td class="linecount partialCoveredLine show_partialCoveredLine pr-2 pl-2 color-fg-muted text-right">125</td>
+        <td class="src partialCoveredLine show_partialCoveredLine"><span class="w">    </span><span class="n">LinterCmd</span><span class="p">()</span><span class="o">:</span><span class="w"> </span><span class="n">Command</span><span class="p">(</span><span class="s">"lint"</span><span class="p">)</span><span class="w"> </span><span class="p">{}</span></td>
+      </tr>
+      <tr>
+        <td class="text-right src linenos"><a class="normal" id="L27" href="#L27">27</a></td>
+        <td class="text-right src linenos ws-unset">
+        </td>
+        <td class="linecount pr-2 pl-2 color-fg-muted text-right"></td>
+        <td class="src"></td>
+      </tr>
+      <tr>
+        <td class="text-right src linenos"><a class="normal" id="L28" href="#L28">28</a></td>
+        <td class="text-right src linenos ws-unset">
+        </td>
+        <td class="linecount pr-2 pl-2 color-fg-muted text-right"></td>
+        <td class="src"><span class="w">    </span><span class="n">virtual</span><span class="w"> </span><span class="n">argparse</span><span class="o">::</span><span class="n">ArgumentParser</span><span class="o">*</span><span class="w"> </span><span class="n">parser</span><span class="p">();</span></td>
+      </tr>
+      <tr>
+        <td class="text-right src linenos"><a class="normal" id="L29" href="#L29">29</a></td>
+        <td class="text-right src linenos ws-unset">
+        </td>
+        <td class="linecount pr-2 pl-2 color-fg-muted text-right"></td>
+        <td class="src"></td>
+      </tr>
+      <tr>
+        <td class="text-right src linenos"><a class="normal" id="L30" href="#L30">30</a></td>
+        <td class="text-right src linenos ws-unset">
+        </td>
+        <td class="linecount pr-2 pl-2 color-fg-muted text-right"></td>
+        <td class="src"><span class="w">    </span><span class="n">virtual</span><span class="w"> </span><span class="kt">int</span><span class="w"> </span><span class="n">main</span><span class="p">(</span><span class="n">argparse</span><span class="o">::</span><span class="n">ArgumentParser</span><span class="w"> </span><span class="k">const</span><span class="o">&amp;</span><span class="w"> </span><span class="n">args</span><span class="p">);</span></td>
+      </tr>
+      <tr>
+        <td class="text-right src linenos"><a class="normal" id="L31" href="#L31">31</a></td>
+        <td class="text-right src linenos ws-unset">
+        </td>
+        <td class="linecount pr-2 pl-2 color-fg-muted text-right"></td>
+        <td class="src"><span class="p">};</span></td>
+      </tr>
+      <tr>
+        <td class="text-right src linenos"><a class="normal" id="L32" href="#L32">32</a></td>
+        <td class="text-right src linenos ws-unset">
+        </td>
+        <td class="linecount pr-2 pl-2 color-fg-muted text-right"></td>
+        <td class="src"></td>
+      </tr>
+      <tr>
+        <td class="text-right src linenos"><a class="normal" id="L33" href="#L33">33</a></td>
+        <td class="text-right src linenos ws-unset">
+        </td>
+        <td class="linecount pr-2 pl-2 color-fg-muted text-right"></td>
+        <td class="src"><span class="p">}</span><span class="w">  </span><span class="c1">// namespace lython</span></td>
+      </tr>
+      <tr>
+        <td class="text-right src linenos"><a class="normal" id="L34" href="#L34">34</a></td>
         <td class="text-right src linenos ws-unset">
         </td>
         <td class="linecount pr-2 pl-2 color-fg-muted text-right"></td>
@@ -302,7 +358,7 @@
         <hr class="block-separator"/>
         <footer class="text-center">
           Created using <a href="http://gcovr.com/en/8.9">GCOVR (Version 8.9)</a>
-          at 2027-01-01 20:55:50+00:00
+          at 2027-01-01 20:57:09+00:00
         </footer>
       </div>
     </div>
