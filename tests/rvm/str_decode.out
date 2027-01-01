@@ -31,72 +31,144 @@ UnicodeDecodeError 'utf-8' codec can't decode byte 0xff in position 1: invalid s
 'ab'
 'a�b'
 'a\\xffb'
+'a\\uddcffb'
+UnicodeDecodeError 'utf-8' codec can't decode byte 0xff in position 1: invalid start byte
 'a�b'
 'a\\xffb'
 UnicodeDecodeError 'ascii' codec can't decode byte 0xff in position 1: ordinal not in range(128)
+'a\\uddcffb'
+UnicodeDecodeError 'ascii' codec can't decode byte 0xff in position 1: ordinal not in range(128)
+'aÿb'
+'a\\uddcffb'
+UnicodeDecodeError 'utf-8' codec can't decode byte 0xff in position 1: invalid start byte
 UnicodeDecodeError 'utf-8' codec can't decode bytes in position 0-1: unexpected end of data
 ''
 '�'
 '\\xe2\\x82'
+'\\uddce2\\uddc82'
+UnicodeDecodeError 'utf-8' codec can't decode bytes in position 0-1: unexpected end of data
 '��'
 '\\xe2\\x82'
 UnicodeDecodeError 'ascii' codec can't decode byte 0xe2 in position 0: ordinal not in range(128)
+'\\uddce2\\uddc82'
+UnicodeDecodeError 'ascii' codec can't decode byte 0xe2 in position 0: ordinal not in range(128)
+'â\x82'
+'\\uddce2\\uddc82'
+UnicodeDecodeError 'utf-8' codec can't decode bytes in position 0-1: unexpected end of data
 UnicodeDecodeError 'utf-8' codec can't decode bytes in position 0-1: invalid continuation byte
 'a'
 '�a'
 '\\xe2\\x82a'
+'\\uddce2\\uddc82a'
+UnicodeDecodeError 'utf-8' codec can't decode bytes in position 0-1: invalid continuation byte
 '��a'
 '\\xe2\\x82a'
 UnicodeDecodeError 'ascii' codec can't decode byte 0xe2 in position 0: ordinal not in range(128)
+'\\uddce2\\uddc82a'
+UnicodeDecodeError 'ascii' codec can't decode byte 0xe2 in position 0: ordinal not in range(128)
+'â\x82a'
+'\\uddce2\\uddc82a'
+UnicodeDecodeError 'utf-8' codec can't decode bytes in position 0-1: invalid continuation byte
 UnicodeDecodeError 'utf-8' codec can't decode byte 0xe2 in position 0: invalid continuation byte
 'a'
 '�a'
 '\\xe2a'
+'\\uddce2a'
+UnicodeDecodeError 'utf-8' codec can't decode byte 0xe2 in position 0: invalid continuation byte
 '�a'
 '\\xe2a'
 UnicodeDecodeError 'ascii' codec can't decode byte 0xe2 in position 0: ordinal not in range(128)
+'\\uddce2a'
+UnicodeDecodeError 'ascii' codec can't decode byte 0xe2 in position 0: ordinal not in range(128)
+'âa'
+'\\uddce2a'
+UnicodeDecodeError 'utf-8' codec can't decode byte 0xe2 in position 0: invalid continuation byte
 UnicodeDecodeError 'utf-8' codec can't decode byte 0xed in position 0: invalid continuation byte
 ''
 '���'
 '\\xed\\xa0\\x80'
+'\\uddced\\uddca0\\uddc80'
+'\\udd800'
 '���'
 '\\xed\\xa0\\x80'
 UnicodeDecodeError 'ascii' codec can't decode byte 0xed in position 0: ordinal not in range(128)
+'\\uddced\\uddca0\\uddc80'
+UnicodeDecodeError 'ascii' codec can't decode byte 0xed in position 0: ordinal not in range(128)
+'í\xa0\x80'
+'\\uddced\\uddca0\\uddc80'
+'\ud800'
 UnicodeDecodeError 'utf-8' codec can't decode byte 0xe0 in position 0: invalid continuation byte
 ''
 '���'
 '\\xe0\\x80\\x80'
+'\\uddce0\\uddc80\\uddc80'
+UnicodeDecodeError 'utf-8' codec can't decode byte 0xe0 in position 0: invalid continuation byte
 '���'
 '\\xe0\\x80\\x80'
 UnicodeDecodeError 'ascii' codec can't decode byte 0xe0 in position 0: ordinal not in range(128)
+'\\uddce0\\uddc80\\uddc80'
+UnicodeDecodeError 'ascii' codec can't decode byte 0xe0 in position 0: ordinal not in range(128)
+'à\x80\x80'
+'\\uddce0\\uddc80\\uddc80'
+UnicodeDecodeError 'utf-8' codec can't decode byte 0xe0 in position 0: invalid continuation byte
 UnicodeDecodeError 'utf-8' codec can't decode bytes in position 0-2: unexpected end of data
 ''
 '�'
 '\\xf0\\x90\\x80'
+'\\uddcf0\\uddc90\\uddc80'
+UnicodeDecodeError 'utf-8' codec can't decode bytes in position 0-2: unexpected end of data
 '���'
 '\\xf0\\x90\\x80'
 UnicodeDecodeError 'ascii' codec can't decode byte 0xf0 in position 0: ordinal not in range(128)
+'\\uddcf0\\uddc90\\uddc80'
+UnicodeDecodeError 'ascii' codec can't decode byte 0xf0 in position 0: ordinal not in range(128)
+'ð\x90\x80'
+'\\uddcf0\\uddc90\\uddc80'
+UnicodeDecodeError 'utf-8' codec can't decode bytes in position 0-2: unexpected end of data
 UnicodeDecodeError 'utf-8' codec can't decode byte 0xf4 in position 0: invalid continuation byte
 ''
 '����'
 '\\xf4\\x90\\x80\\x80'
+'\\uddcf4\\uddc90\\uddc80\\uddc80'
+UnicodeDecodeError 'utf-8' codec can't decode byte 0xf4 in position 0: invalid continuation byte
 '����'
 '\\xf4\\x90\\x80\\x80'
 UnicodeDecodeError 'ascii' codec can't decode byte 0xf4 in position 0: ordinal not in range(128)
+'\\uddcf4\\uddc90\\uddc80\\uddc80'
+UnicodeDecodeError 'ascii' codec can't decode byte 0xf4 in position 0: ordinal not in range(128)
+'ô\x90\x80\x80'
+'\\uddcf4\\uddc90\\uddc80\\uddc80'
+UnicodeDecodeError 'utf-8' codec can't decode byte 0xf4 in position 0: invalid continuation byte
 UnicodeDecodeError 'utf-8' codec can't decode byte 0xc0 in position 0: invalid start byte
 ''
 '��'
 '\\xc0\\xaf'
+'\\uddcc0\\uddcaf'
+UnicodeDecodeError 'utf-8' codec can't decode byte 0xc0 in position 0: invalid start byte
 '��'
 '\\xc0\\xaf'
 UnicodeDecodeError 'ascii' codec can't decode byte 0xc0 in position 0: ordinal not in range(128)
+'\\uddcc0\\uddcaf'
+UnicodeDecodeError 'ascii' codec can't decode byte 0xc0 in position 0: ordinal not in range(128)
+'À¯'
+'\\uddcc0\\uddcaf'
+UnicodeDecodeError 'utf-8' codec can't decode byte 0xc0 in position 0: invalid start byte
 UnicodeDecodeError 'utf-8' codec can't decode byte 0x80 in position 0: invalid start byte
 ''
 '�'
 '\\x80'
+'\\uddc80'
+UnicodeDecodeError 'utf-8' codec can't decode byte 0x80 in position 0: invalid start byte
 '�'
 '\\x80'
 UnicodeDecodeError 'ascii' codec can't decode byte 0x80 in position 0: ordinal not in range(128)
+'\\uddc80'
+UnicodeDecodeError 'ascii' codec can't decode byte 0x80 in position 0: ordinal not in range(128)
+'\x80'
+'\\uddc80'
+UnicodeDecodeError 'utf-8' codec can't decode byte 0x80 in position 0: invalid start byte
+'ok😀'
+'ok😀'
 'ok😀'
 'ok😀'
 'ok😀'
@@ -104,20 +176,39 @@ UnicodeDecodeError 'ascii' codec can't decode byte 0x80 in position 0: ordinal n
 'ok����'
 'ok\\xf0\\x9f\\x98\\x80'
 UnicodeDecodeError 'ascii' codec can't decode byte 0xf0 in position 2: ordinal not in range(128)
+'ok\\uddcf0\\uddc9f\\uddc98\\uddc80'
+UnicodeDecodeError 'ascii' codec can't decode byte 0xf0 in position 2: ordinal not in range(128)
+'okð\x9f\x98\x80'
+'ok😀'
+'ok😀'
 UnicodeDecodeError 'utf-8' codec can't decode byte 0xe0 in position 0: invalid continuation byte
 ''
 '��'
 '\\xe0\\x80'
+'\\uddce0\\uddc80'
+UnicodeDecodeError 'utf-8' codec can't decode byte 0xe0 in position 0: invalid continuation byte
 '��'
 '\\xe0\\x80'
 UnicodeDecodeError 'ascii' codec can't decode byte 0xe0 in position 0: ordinal not in range(128)
+'\\uddce0\\uddc80'
+UnicodeDecodeError 'ascii' codec can't decode byte 0xe0 in position 0: ordinal not in range(128)
+'à\x80'
+'\\uddce0\\uddc80'
+UnicodeDecodeError 'utf-8' codec can't decode byte 0xe0 in position 0: invalid continuation byte
 UnicodeDecodeError 'utf-8' codec can't decode bytes in position 0-2: unexpected end of data
 ''
 '�'
 '\\xf0\\x9f\\x98'
+'\\uddcf0\\uddc9f\\uddc98'
+UnicodeDecodeError 'utf-8' codec can't decode bytes in position 0-2: unexpected end of data
 '���'
 '\\xf0\\x9f\\x98'
 UnicodeDecodeError 'ascii' codec can't decode byte 0xf0 in position 0: ordinal not in range(128)
+'\\uddcf0\\uddc9f\\uddc98'
+UnicodeDecodeError 'ascii' codec can't decode byte 0xf0 in position 0: ordinal not in range(128)
+'ð\x9f\x98'
+'\\uddcf0\\uddc9f\\uddc98'
+UnicodeDecodeError 'utf-8' codec can't decode bytes in position 0-2: unexpected end of data
 'abc'
 LookupError unknown error handler name 'bogus'
 '\\xffa'

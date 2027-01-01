@@ -4504,23 +4504,38 @@ std::string encode_text(VM& vm, std::string const& text, std::string encoding) {
 }
 
 // utf-8 text to bytes in the given encoding; errors is the python error handler (strict,
-// ignore, replace, backslashreplace, xmlcharrefreplace), looked up only when a character can
-// not be encoded (like python)
+// ignore, replace, backslashreplace, xmlcharrefreplace, surrogateescape, surrogatepass), looked
+// up only when a character can not be encoded (like python)
 std::string encode_text(VM& vm, std::string const& text, std::string encoding, std::string const& errors) {
     std::transform(encoding.begin(), encoding.end(), encoding.begin(), ::tolower);
     std::replace(encoding.begin(), encoding.end(), '_', '-');
-    if (encoding == "utf-8" || encoding == "utf8") {
+    // utf-8: the text is already utf-8 (a lone surrogate is stored as its 3 byte form, which is
+    // what surrogatepass writes); only the handlers that change a surrogate look at it
+    bool utf8 = encoding == "utf-8" || encoding == "utf8";
+    if (utf8 && errors != "surrogateescape") {
         return text;
     }
     bool ascii = encoding == "ascii" || encoding == "us-ascii";
-    if (ascii || encoding == "latin-1" || encoding == "latin1" || encoding == "iso-8859-1") {
+    if (utf8 || ascii || encoding == "latin-1" || encoding == "latin1" || encoding == "iso-8859-1") {
         std::string out;
         std::size_t pos   = 0;
-        uint32_t    limit = ascii ? 0x80u : 0x100u;
+        uint32_t    limit = ascii ? 0x80u : (utf8 ? 0x800000u : 0x100u);
         auto        chars = utf8_chars(text);
         for (auto it = chars.begin(); it != chars.end(); ++it, ++pos) {
             uint32_t cp = utf8_decode(*it);
-            if (cp < limit) {
+            bool     surrogate = cp >= 0xD800 && cp <= 0xDFFF;
+            if (surrogate) {
+                // surrogateescape: U+DC80..U+DCFF is the byte cp - 0xDC00; surrogatepass keeps
+                // the 3 byte form the VM stores, the other codecs and handlers reject it
+                if (errors == "surrogateescape" && cp >= 0xDC80 && cp <= 0xDCFF) {
+                    out += char(cp - 0xDC00);
+                    continue;
+                }
+                if (errors == "surrogatepass" && utf8) {
+                    out.append(*it);
+                    continue;
+                }
+            } else if (cp < limit) {
                 out += char(cp);
                 continue;
             }
@@ -4540,8 +4555,10 @@ std::string encode_text(VM& vm, std::string const& text, std::string encoding, s
                 for (auto next = std::next(it); next != chars.end() && utf8_decode(*next) >= limit; ++next) {
                     end++;
                 }
-                raise_unicode_error(vm, vm.b.UnicodeEncodeError, ascii ? "ascii" : "latin-1", vm.str(text), pos, end,
-                                    ascii ? "ordinal not in range(128)" : "ordinal not in range(256)");
+                raise_unicode_error(vm, vm.b.UnicodeEncodeError, utf8 ? "utf-8" : (ascii ? "ascii" : "latin-1"),
+                                    vm.str(text), pos, end,
+                                    utf8 ? "surrogates not allowed" : (ascii ? "ordinal not in range(128)"
+                                                                             : "ordinal not in range(256)"));
             } else if (errors == "namereplace") {
                 vm.raise(vm.b.NotImplementedError, "the 'namereplace' error handler is not supported");
             } else {
@@ -4553,7 +4570,8 @@ std::string encode_text(VM& vm, std::string const& text, std::string encoding, s
     vm.raise(vm.b.LookupError, "unknown encoding: " + encoding);
 }
 
-// bytes -> utf-8 text; errors is the python error handler (strict, ignore, replace, backslashreplace)
+// bytes -> utf-8 text; errors is the python error handler (strict, ignore, replace,
+// backslashreplace, surrogateescape, surrogatepass)
 std::string decode_bytes(VM& vm, std::string const& data, std::string encoding, std::string const& errors) {
     std::transform(encoding.begin(), encoding.end(), encoding.begin(), ::tolower);
     std::replace(encoding.begin(), encoding.end(), '_', '-');
@@ -4591,7 +4609,9 @@ std::string decode_bytes(VM& vm, std::string const& data, std::string encoding, 
         if (!ascii) {
             int           need = c >= 0xC2 && c <= 0xDF ? 1 : (c >= 0xE0 && c <= 0xEF ? 2 : (c >= 0xF0 && c <= 0xF4 ? 3 : 0));
             unsigned char lo   = c == 0xE0 ? 0xA0 : (c == 0xF0 ? 0x90 : 0x80);
-            unsigned char hi   = c == 0xED ? 0x9F : (c == 0xF4 ? 0x8F : 0xBF);
+            // surrogatepass accepts the surrogate sequences (U+D800..U+DFFF) the strict decoder
+            // rejects; the VM stores a lone surrogate exactly like that
+            unsigned char hi   = c == 0xED && errors != "surrogatepass" ? 0x9F : (c == 0xF4 ? 0x8F : 0xBF);
             reason             = "invalid start byte";
             if (need > 0) {
                 std::size_t k = 1;
@@ -4626,8 +4646,16 @@ std::string decode_bytes(VM& vm, std::string const& data, std::string encoding, 
                 snprintf(buf, sizeof(buf), "\\x%02x", (unsigned char)(data[i + k]));
                 out += buf;
             }
-        } else if (errors == "surrogateescape" || errors == "surrogatepass") {
-            vm.raise(vm.b.NotImplementedError, "the '" + errors + "' error handler is not supported");
+        } else if (errors == "surrogateescape") {
+            // every byte of the run becomes U+DC00 + the byte
+            for (std::size_t k = 0; k < len; k++) {
+                out += utf8_encode(0xDC00u + (unsigned char)(data[i + k]));
+            }
+        } else if (errors == "surrogatepass") {
+            // it is the strict decoder that lets the surrogate sequences through, so an invalid
+            // byte is still an error
+            raise_unicode_error(vm, vm.b.UnicodeDecodeError, ascii ? "ascii" : "utf-8", vm.new_bytes(data), i, i + len,
+                                reason);
         } else if (errors != "ignore") {
             vm.raise(vm.b.LookupError, "unknown error handler name '" + errors + "'");
         }
