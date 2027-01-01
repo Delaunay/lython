@@ -35,18 +35,25 @@ the revision of the build, and its capabilities::
    {"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18"}}
    {"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2025-06-18",
      "serverInfo":{"name":"lython","version":"3962d711b1b99fa09bdf3aa2ff0aa6491dad0558"},
-     "capabilities":{"tools":{}}}}
+     "capabilities":{"tools":{"listChanged":false}}}}
 
 The version the client asked for is echoed back; when it sends none (or an empty one) the server
 advertises ``2025-06-18``, the version it implements. ``notifications/initialized`` is a
 notification and gets no reply. ``ping`` answers an empty object, not ``null`` (the LSP ``ping`` of
 the base protocol answers ``null``).
 
+The ``tools`` capability carries ``listChanged: false``: the table ``tools/list`` writes never
+changes while the server runs, so a client may cache it and need not listen for a
+``notifications/tools/list_changed``.
+
 The tools
 ---------
 
-``tools/list`` writes the table of the four tools, each with the JSON schema of its parameters.
-``tools/call`` takes ``{"name": ..., "arguments": {...}}`` and answers with a result object::
+``tools/list`` writes the table of the ten tools, each with the JSON schema of its parameters: the
+four that read the analysis cache (``diagnostics``, ``outline``, ``show``, ``type_of``) and the six
+usage tracing ones (``find_definition``, ``find_references``, ``callers``, ``callees``,
+``call_paths``, ``unused``). ``tools/call`` takes ``{"name": ..., "arguments": {...}}`` and answers
+with a result object::
 
    {"content":[{"type":"text","text":<the summary>}],
     "structuredContent":<the document>,
@@ -55,7 +62,8 @@ The tools
 ``isError`` is the convention of the server for a call that failed: the message is the text of the
 result, there is no ``structuredContent``, and the JSON-RPC reply is a result, never an error
 object. A protocol error (an unknown method, a ``tools/call`` without a ``name``) is the only thing
-answered as an error object.
+answered as an error object. An unknown **tool** name is an ``isError`` result, not a ``-32602``:
+the method ``tools/call`` exists, the tool it names does not.
 
 ``diagnostics``
 ~~~~~~~~~~~~~~~
@@ -141,6 +149,124 @@ naming the first record of the parser: sema never ran on it, so its names have n
 given without a position and without a ``symbol`` is an ``isError`` result asking for
 ``'line'/'col' or 'symbol'``.
 
+The usage tracing tools
+-----------------------
+
+The six usage tracing tools read the source index of the code query library (``src/tooling``, see
+:doc:`tooling`) over one file of the workspace: the file is read, parsed and analysed, the modules
+it imports are loaded, and the symbol table, the uses and the call graph are built. Every one of
+them takes ``file`` (required, relative to the workspace, confined to the root like every other
+path) and ``max_results`` (optional, 50 by default, at most 500).
+
+The index is **not** cached: it is built for the call and freed when the call ends. A file edited
+between two calls is therefore read again, and the answer is the one of the file as it is now.
+
+Every answer ends with the same tail, so a consumer can rely on it whatever the tool::
+
+   {"truncated":false,"total":1,"max_results":50,"unresolved":[]}
+
+``total`` counts every entry the query found, ``truncated`` says whether the answer stopped before
+it had read them all, and ``unresolved`` holds the notes of the index: a module that could not be
+loaded (``"trace.py: `nope` was not found"``), a module the runtime provides without a source
+(``"trace.py: `sys` is provided by the runtime (no source)"``), a call the index could not resolve
+(``obj.method()``, ``getattr(m, "f")()``), a name the analysis of the module left unresolved. The
+notes are the contract of the answer: **the answer may be incomplete, and it says so**. A tool never
+drops a name it could not resolve silently.
+
+The source line a use is on and the arguments of a call site are bounded to 200 characters (``...``
+is appended): one pathological line does not blow the reply.
+
+``find_definition``
+~~~~~~~~~~~~~~~~~~~
+
+``{"file": "trace.py", "symbol": "target"}`` gives the definitions of that name in the symbol table
+(the file itself first, then the modules it imports); ``{"file": "trace.py", "line": 15,
+"col": 4}`` gives the definition of the name at that position (python's 1-based ``line``, 0-based
+``col``, the way :func:`type_of` reads them)::
+
+   {"symbol":"target",
+    "definitions":[{"name":"target","qualified_name":"target","kind":"function",
+      "file":"/proj/trace.py","module":"",
+      "range":{"lineno":10,"col_offset":0,"end_lineno":11,"end_col_offset":16},
+      "signature":"def target(a, b = 1)","builtin":false,"native":false}],
+    "truncated":false,"total":1,"max_results":50,"unresolved":[]}
+
+``symbol`` is a bare name, a method (``C.m``) or the name of an imported module (``mod.k``). A name
+that is not there answers an empty ``definitions`` and a note; a file with neither ``symbol`` nor
+``line`` is an ``isError`` result asking for ``'symbol' or 'line'/'col'``.
+
+``find_references``
+~~~~~~~~~~~~~~~~~~~
+
+``{"file": "trace.py", "symbol": "target", "kind": "call"}`` gives every use of that definition --
+matched by node, not by name, so a local ``target`` is not a use of the module one -- filtered by
+``kind`` (``read``, ``write``, ``call``, ``import`` or ``all``, the default) and sorted by
+(file, lineno)::
+
+   {"symbol":"target","kind":"call",
+    "definitions":[...],
+    "uses":[{"file":"/proj/trace.py","module":"",
+      "range":{"lineno":15,"col_offset":4,"end_lineno":15,"end_col_offset":10},
+      "kind":"call","enclosing":"middle","line":"    target(1)","resolved":true,
+      "target":{...}}],
+    "truncated":false,"total":1,"max_results":50,"unresolved":[]}
+
+``enclosing`` is the scope the use is in (``"<module>"``, ``"middle"``, ``"C.m"``) and ``line`` is
+the source line it is on.
+
+``callers`` and ``callees``
+~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+``{"file": "trace.py", "function": "target", "depth": 2}`` gives the functions that call ``target``
+(``callees``: the functions ``start`` calls), ``depth`` walking the call graph (1 to 5, the default
+is 1; a value out of that range is an ``isError`` result). A group is one caller (or callee), with
+its call sites and the arguments of each one **as written**::
+
+   {"function":"target","depth":2,
+    "callers":[{"name":"middle","kind":"function","file":"/proj/trace.py","module":"",
+      "range":{...},"signature":"def middle()","builtin":false,"native":false,
+      "depth":1,"cycle":false,
+      "sites":[{"file":"/proj/trace.py","range":{...},"enclosing":"middle",
+        "line":"    target(1)","arguments":"(1)","variadic":false}]},
+      {"name":"start", ..., "depth":2, ...}],
+    "edges":[{"from":"middle","to":"target","depth":1,"cycle":false},
+             {"from":"start","to":"middle","depth":2,"cycle":false}],
+    "truncated":false,"total":3,"max_results":50,"unresolved":[]}
+
+A recursive function is a caller of itself: the edge is kept and marked ``"cycle": true``. The
+bound counts the **edges**: ``total`` is the number of call sites the traversal read.
+
+``call_paths``
+~~~~~~~~~~~~~~
+
+``{"file": "trace.py", "from": "start", "to": "target"}`` gives the call chains that reach ``to``
+from ``from``, read backwards over the call graph up to five edges and ``max_results`` paths. The
+entry point is a function name or ``<module>`` for the top level of the file::
+
+   {"from":"start","to":"target","paths":[["start","middle","target"]],
+    "truncated":false,"total":1,"max_results":50,"unresolved":[]}
+
+A path is answered once, however many call sites each of its callers has. ``from: "<module>"``
+answers the paths that start at a module top level: a chain that only runs through function bodies
+has none.
+
+``unused``
+~~~~~~~~~~
+
+``{"file": "trace.py"}`` gives the definitions of the file (``scope``, optional, names an imported
+module) that nothing refers to. The names of ``__all__``, the dunder methods, the names a decorator
+or a base class refers to and everything of a module that writes a name the index cannot see
+(``exec``, ``setattr``, ``builtins.x = v``) are left out::
+
+   {"scope":"",
+    "functions":[{"name":"start","definition":{...}},{"name":"never_used","definition":{...}}],
+    "classes":[{"name":"Box","definition":{...}}],
+    "methods":[],"imports":[],"variables":[],
+    "truncated":false,"total":3,"max_results":50,"unresolved":[]}
+
+A function is unused when no other definition of the index calls it: ``start`` is reported above
+because nothing calls it, ``target`` and ``middle`` are not because ``start`` and ``Box.open`` do.
+
 The error codes
 ---------------
 
@@ -173,6 +299,12 @@ keeps one ``SemanticAnalyser`` per imported module for the life of the process, 
 server would leak one analyser per import per file. The modules the root's files *import* do go
 through it, which parses and analyses them once and keeps them: a known, bounded cost.
 
+The usage tracing tools are the exception: each call builds its own ``SourceIndex``, which owns its
+modules and frees them when the call ends (the analysers first, then the modules). It has its own
+``ImportLib`` too, so the modules it loads are never parsed a second time and never freed by the
+process wide cache; the hooks of that library (the modules the runtime provides, the source of the
+modules of the host) are set once per workspace, as ``lython lint`` sets them.
+
 The path confinement
 --------------------
 
@@ -188,3 +320,8 @@ What is not implemented
 ``resources/list`` and ``resources/read`` for the files of ``--root``, the
 ``notifications/resources/list_changed`` notification and ``prompts/*`` are not implemented: the
 server advertises the ``tools`` capability only.
+
+There is no notion of a project beyond ``--root``: every usage tracing tool takes **one** file, and
+a query that spans the whole directory ("every reference in the repository") is out of scope. A
+cross-file query would need the source index of every file of the root; the analysis cache holds
+every file of it, the source index reads one.

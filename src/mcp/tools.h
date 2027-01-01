@@ -27,6 +27,27 @@
 //    name that defines no symbol of the file (a use of a name, a local of a function, a parameter,
 //    a builtin) is answered with an empty `qualified_name`
 //
+// The usage tracing tools read the source index of the code query library (src/tooling) over one
+// file of the root, and they answer the document its queries write, verbatim:
+//
+//  * `find_definition(file, symbol | line, col)`: where a name is defined, or what the node at a
+//    position is -- {"definitions": [...], "truncated", "total", "max_results", "unresolved"}
+//  * `find_references(file, symbol, kind)`: every use of a name -- {..., "uses": [...]}
+//  * `callers(file, function, depth)`: the functions that call one -- {..., "callers": [...],
+//    "edges": [...]}
+//  * `callees(file, function, depth)`: the functions one calls -- {..., "callees": [...],
+//    "edges": [...]}
+//  * `call_paths(file, from, to)`: the call chains that reach `to` from `from` --
+//    {"from", "to", "paths": [[...]], ...}
+//  * `unused(file, scope)`: the definitions of a module nothing refers to --
+//    {"scope", "functions": [...], "classes": [...], "methods": [...], "imports": [...],
+//     "variables": [...]}
+//
+// Every one of them carries the same tail (`truncated`, `total`, `max_results`, `unresolved`):
+// `max_results` defaults to 50 and is capped at 500, `depth` is 1..5. `unresolved` holds the notes
+// of the index (a module that could not be loaded, a call it could not resolve): the answer may be
+// incomplete, and it says so.
+//
 // The qualified names of `outline` are the ones `show` answers for (`pkg/mod.py` gives `pkg.mod.C`
 // and `pkg.mod.C.m`); a name is also matched on its trailing segments, so `C.m` and `mod.C.m` name
 // the same symbol as `pkg.mod.C.m`.
@@ -171,6 +192,17 @@ ToolResult tool_show(Workspace& workspace, json::Value const& params);
 
 // `type_of`: the type of the name at a position of a file, or of one of its symbols
 ToolResult tool_type_of(Workspace& workspace, json::Value const& params);
+
+// the usage tracing tools (`find_definition`, `find_references`, `callers`, `callees`,
+// `call_paths`, `unused`): the queries of the code query library (src/tooling/query.h) over the
+// source index of one file of the workspace. Every one of them answers the document its query
+// writes, verbatim, tail included (`truncated`, `total`, `max_results`, `unresolved`)
+ToolResult tool_find_definition(Workspace& workspace, json::Value const& params);
+ToolResult tool_find_references(Workspace& workspace, json::Value const& params);
+ToolResult tool_callers(Workspace& workspace, json::Value const& params);
+ToolResult tool_callees(Workspace& workspace, json::Value const& params);
+ToolResult tool_call_paths(Workspace& workspace, json::Value const& params);
+ToolResult tool_unused(Workspace& workspace, json::Value const& params);
 
 // the innermost name of `names` whose range holds (line, col): python's 1-based line, 0-based
 // column, the end of a range exclusive. A name whose `end_col_offset` is not known holds every

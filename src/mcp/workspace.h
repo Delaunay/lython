@@ -9,7 +9,12 @@
 //  * the cache key is the (mtime, size) pair of `files::stat`: a file edited between two calls is
 //    parsed and analysed again, an untouched one is not read a second time;
 //  * a path is confined to the root: an absolute path and any `..` escaping it are refused (an
-//    analysis with `error` set, never a read outside the root).
+//    analysis with `error` set, never a read outside the root);
+//  * `Workspace::index(path)` is the source index of the code query library (src/tooling) over one
+//    file of the root: the entry module plus the modules it imports, its symbol table, its uses and
+//    its call graph. It is the substrate of the usage tracing tools (`find_definition`,
+//    `find_references`, `callers`, `callees`, `call_paths`, `unused`), one per request: it is not
+//    cached, it owns its modules and frees them when it goes out of scope.
 //
 // The modules of the root are analysed here, never through `ImportLib` (its `importfile` keeps one
 // `SemanticAnalyser` per imported module for the life of the process: a server would leak one
@@ -29,6 +34,7 @@
 #include "mcp/tools.h"
 #include "sema/importlib.h"
 #include "sema/sema.h"
+#include "tooling/module.h"
 
 namespace lython {
 namespace mcp {
@@ -98,6 +104,20 @@ class Workspace
     // the paths of every `.py` / `.ly` file of the root, sorted, as `diagnostics` walks them
     std::vector<std::string> python_files() const;
 
+    // the source index of the code query library over `path` and the modules it imports
+    // (src/tooling/module.h): the entry module is `path` of the root, the imports are looked up in
+    // the root and in the extra import paths of the server. The index owns its modules, so it is
+    // returned by pointer: one per request, never cached, freed by its caller
+    //
+    // Throws when `path` is outside the root, when the file cannot be read or when it did not
+    // parse: the usage tracing tools answer an isError result out of it
+    std::unique_ptr<tooling::SourceIndex> index(std::string const& path);
+
+    // the import library of the source indexes `index` builds: the hooks of the tools (the modules
+    // the runtime provides, the source of the modules of the host) are set on it once per
+    // workspace. The process wide `ImportLib::instance()` is not touched
+    ImportLib& imports() { return *index_imports; }
+
   private:
     struct Entry {
         FileAnalysis analysis;
@@ -134,6 +154,9 @@ class Workspace
     // (a file analysed again gets a new analysis and a new index; the one of the analysis that
     // was freed is dropped here)
     std::unordered_map<FileAnalysis const*, std::unique_ptr<SymbolIndex>> indexes;
+    // the import library of the source indexes of the usage tracing tools: the hooks the tools set
+    // on it live here, one set per workspace (see `imports`)
+    std::unique_ptr<ImportLib> index_imports = std::make_unique<ImportLib>();
 };
 
 }  // namespace mcp

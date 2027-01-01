@@ -103,7 +103,11 @@ void register_mcp_methods(jsonrpc::Dispatcher& dispatcher, mcp::Workspace& works
         server_info.emplace_back("version", jsonrpc::Value(std::string(_HASH)));
 
         jsonrpc::Object capabilities;
-        capabilities.emplace_back("tools", jsonrpc::Value(jsonrpc::Object{}));
+        // the server has tools: the client may cache the table it gets from `tools/list`, and it
+        // reads the listChanged capability as false (the table never changes while the server runs)
+        jsonrpc::Object tools;
+        tools.emplace_back("listChanged", jsonrpc::Value(false));
+        capabilities.emplace_back("tools", jsonrpc::Value(std::move(tools)));
 
         jsonrpc::Object result;
         result.emplace_back("protocolVersion", version);

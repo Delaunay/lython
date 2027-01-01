@@ -460,6 +460,31 @@ SET_TESTS_PROPERTIES(lython_mcp PROPERTIES
   # `ping` that answers null instead of the empty object the MCP spec asks for
   FAIL_REGULAR_EXPRESSION "\\[E\\]|Traceback|terminate called|status=1[3-9]|\"id\":3,\"result\":null")
 
+# the usage tracing tools of the MCP server: the requests of tests/cli/mcp_tools_writer.py piped
+# into the binary, over the fixture of tests/mcp/proj/trace.py. The writer feeds initialize,
+# tools/list and one tools/call of every usage tracing tool (find_definition, find_references,
+# callers, callees, call_paths, unused), plus two calls that must answer an isError result (a
+# `depth` out of the range of the query, an unknown tool).
+#
+# The server runs on tests/mcp/proj (`--root`), so the fixture needs no temporary directory.
+#
+# Every reply is checked, not one of a list: CMake passes a test when its output matches ANY
+# pattern of a PASS_REGULAR_EXPRESSION list, so the checker compares the whole stream, one line
+# per message, and the revision of the build is checked as a placeholder
+ADD_TEST(
+  NAME lython_mcp_tools
+  WORKING_DIRECTORY .
+  COMMAND sh -c "python3 \"$2\" | \"$0\" mcp --root \"$3\" 2>/dev/null | python3 \"$1\""
+    ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/lython
+    ${CMAKE_SOURCE_DIR}/tests/mcp/mcp_tools_expected.py
+    ${CMAKE_SOURCE_DIR}/tests/cli/mcp_tools_writer.py
+    ${CMAKE_SOURCE_DIR}/tests/mcp/proj
+)
+SET_TESTS_PROPERTIES(lython_mcp_tools PROPERTIES
+  # the error marker of the logging system (its brackets are escaped: an unescaped \[E\] is the
+  # character class of CMake, which would match any capital E of the output) and a crash
+  FAIL_REGULAR_EXPRESSION "\\[E\\]|Traceback|terminate called|status=1[3-9]")
+
 # the same message, written two bytes at a time with a pause between them: the server answers the
 # message that arrived instead of waiting for a whole buffer or for the end of the stream (a read
 # of the whole buffer would deadlock a client that waits for the reply before closing its side).

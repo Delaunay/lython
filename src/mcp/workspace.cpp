@@ -7,11 +7,13 @@
 #include "os/files.h"
 #include "parser/parser.h"
 #include "rvm/library.h"
+#include "tooling/query.h"
 #include "utilities/recursion.h"
 #include "utilities/strings.h"
 
 #include <algorithm>
 #include <filesystem>
+#include <stdexcept>
 #include <utility>
 
 namespace lython {
@@ -326,6 +328,58 @@ SymbolEntry const* Workspace::resolve_symbol(std::string const& name,
         }
     }
     return nullptr;
+}
+
+std::unique_ptr<tooling::SourceIndex> Workspace::index(std::string const& path) {
+    // the confinement of the path is the one of `file`: the same rule, the same message. The
+    // analysis of the file is asked for first -- it is the cache that refuses a path outside the
+    // root and a file that cannot be read, and the index must not read either
+    FileAnalysis const& analysis = file(path);
+    if (!analysis.ok()) {
+        throw std::runtime_error(analysis.error);
+    }
+    if (!analysis.parsed) {
+        throw std::runtime_error("the file has syntax errors, its names cannot be traced");
+    }
+
+    // the path the index reads: the confined one, so the imports of the file are looked up next to
+    // it (the directory of the entry file is the first import path of the index)
+    std::string confined;
+    analyse(path, confined);
+
+    // the hooks of the import library of the workspace, the ones of `lython lint`: the modules the
+    // runtime provides are bound with unknown content, and the modules of the host are read from
+    // its own source. They are set once per workspace, on the import library of every index it
+    // builds (the process wide `ImportLib::instance()` is not touched)
+    if (ImportLib& hooks = imports(); hooks.runtime_module == nullptr) {
+        // the modules the runtime provides have no source the index could read: an `import sys` is
+        // a module of unknown content, not a ModuleNotFoundError
+        hooks.runtime_module = [](String const& name) {
+            return rvm::provides_module(std::string(name.c_str()));
+        };
+        // the modules of the host (the standard library of the register VM, its frozen modules) are
+        // read the way `lython lint` reads them, so the names they bind are known
+        hooks.read_source = [](String const& name) {
+            ImportLib::ModuleSource source;
+            std::string             code;
+            std::string             file;
+            if (rvm::module_source(std::string(name.c_str()), code, file)) {
+                source.code = String(code.c_str());
+                source.file = String(file.c_str());
+            }
+            return source;
+        };
+    }
+
+    std::unique_ptr<tooling::SourceIndex> index = std::make_unique<tooling::SourceIndex>();
+    if (index->load(String(confined.c_str())) == nullptr) {
+        throw std::runtime_error("cannot read " + path);
+    }
+    index->load_imports();
+    index->build();
+    index->collect();
+    // the index owns its modules, so it is moved out: one per request, freed by its caller
+    return index;
 }
 
 Workspace::~Workspace() {

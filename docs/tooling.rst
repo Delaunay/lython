@@ -129,6 +129,10 @@ The queries
 
 ``src/tooling/query.h`` (``query.cpp``, the library ``liblythontooling``) is the layer a tool calls:
 one function per tool, each of them taking a ``SourceIndex const&`` and answering a ``json::Value``.
+The MCP server calls them through ``mcp::Workspace::index`` (``src/mcp/workspace.h``), which builds
+the index of one file of ``--root`` and returns it by value; see :doc:`mcp` for the tools they
+answer.
+
 Every answer ends with the same tail -- ``truncated``, ``total``, ``max_results`` and ``unresolved``
 -- built by ``bounded_result``, so the six queries cannot drift. ``unresolved`` holds the notes of
 the index (a module that could not be loaded, a call the index could not resolve) and the names the

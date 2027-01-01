@@ -9,10 +9,13 @@
 #include "mcp/tools.h"
 #include "mcp/workspace.h"
 #include "os/files.h"
+#include "tooling/query.h"
 
+#include <algorithm>
 #include <filesystem>
 #include <fstream>
 #include <string>
+#include <vector>
 
 namespace fs = std::filesystem;
 
@@ -22,7 +25,8 @@ using namespace lython::mcp;
 namespace {
 
 // the fixture of the `lython_mcp` ctest: one clean file, one that does not parse, one importing a
-// module that is not there
+// module that is not there, the package module `outline` and `show` read and the fixture of the
+// usage tracing tools (`trace.py`)
 std::string fixture_root() {
     return (fs::path(LY_MCP_FIXTURE) / "proj").generic_string();
 }
@@ -284,7 +288,8 @@ TEST_CASE("MCP_workspace") {
     SECTION("every .py / .ly file of the root is walked") {
         Workspace workspace(fixture_root());
         std::vector<std::string> files = workspace.python_files();
-        REQUIRE(files == std::vector<std::string>{"clean.py", "import.py", "pkg/mod.py", "syntax.py"});
+        REQUIRE(files == std::vector<std::string>{"clean.py", "import.py", "pkg/mod.py",
+                                                  "syntax.py", "trace.py"});
     }
 }
 
@@ -324,7 +329,8 @@ TEST_CASE("MCP_tool_diagnostics") {
 
         REQUIRE_FALSE(result.is_error);
         REQUIRE(result.summary == "2 error(s), 0 warning(s)");
-        REQUIRE(result.structured.find("files")->as_int() == 4);
+        // the five files of the fixture: clean.py, import.py, pkg/mod.py, syntax.py and trace.py
+        REQUIRE(result.structured.find("files")->as_int() == 5);
         // nothing was skipped: the summary of a complete walk stays the one of the records
         REQUIRE(result.structured.find("skipped")->as_array().empty());
         REQUIRE(member_text(result.structured, "summary") == "2 error(s), 0 warning(s)");
@@ -396,15 +402,39 @@ TEST_CASE("MCP_tool_diagnostics") {
 
     SECTION("the tool table and the call") {
         json::Array tools = tool_descriptions();
-        // the table of the server: `outline`, `show`, `diagnostics` and `type_of`, every one with
-        // its schema
-        REQUIRE(tools.size() == 4);
+        // the table of the server: the four that read the analysis cache (`outline`, `show`,
+        // `diagnostics`, `type_of`) and the six usage tracing ones, every one with its schema
+        REQUIRE(tools.size() == 10);
         REQUIRE(member_text(tools[0], "name") == "outline");
         REQUIRE(member_text(tools[1], "name") == "show");
         REQUIRE(member_text(tools[2], "name") == "diagnostics");
         REQUIRE(member_text(tools[3], "name") == "type_of");
+        REQUIRE(member_text(tools[4], "name") == "find_definition");
+        REQUIRE(member_text(tools[5], "name") == "find_references");
+        REQUIRE(member_text(tools[6], "name") == "callers");
+        REQUIRE(member_text(tools[7], "name") == "callees");
+        REQUIRE(member_text(tools[8], "name") == "call_paths");
+        REQUIRE(member_text(tools[9], "name") == "unused");
         for (json::Value const& tool: tools) {
             REQUIRE_FALSE(member_text(tool, "description").empty());
+        }
+
+        // every usage tracing tool takes the file to trace and the bound of the answer
+        for (int i = 4; i < 10; i++) {
+            json::Value const& properties = *tools[i].find("inputSchema")->find("properties");
+            REQUIRE(member_text(*properties.find("file"), "type") == "string");
+            REQUIRE(member_text(*properties.find("max_results"), "type") == "integer");
+            json::Array const& required =
+                    tools[i].find("inputSchema")->find("required")->as_array();
+            REQUIRE_FALSE(required.empty());
+            REQUIRE(required[0].is_string());
+            REQUIRE(required[0].as_string() == "file");
+        }
+        // `callers` and `callees` walk the call graph
+        for (int i = 6; i < 8; i++) {
+            json::Value const& properties = *tools[i].find("inputSchema")->find("properties");
+            REQUIRE(member_text(*properties.find("function"), "type") == "string");
+            REQUIRE(member_text(*properties.find("depth"), "type") == "integer");
         }
 
         // the parameters are a JSON schema: every property carries its type
@@ -443,6 +473,160 @@ TEST_CASE("MCP_tool_diagnostics") {
         json::Value unknown = tool_call(workspace, json::parse(R"({"name": "nope"})"));
         REQUIRE(unknown.find("isError")->as_bool());
         REQUIRE(member_text(unknown.find("content")->as_array()[0], "text") == "unknown tool: nope");
+    }
+}
+
+TEST_CASE("MCP_usage_tracing_tools") {
+    outlog().disable_all();
+
+    // the fixture of the usage tracing tools: tests/mcp/proj/trace.py, a module with the call chain
+    // `start -> middle -> target`, a method that calls `middle` and a definition nothing refers to
+    Workspace workspace(fixture_root());
+
+    SECTION("find_definition: the definition of a name, and of the name at a position") {
+        ToolResult result = tool_find_definition(
+                workspace, json::parse(R"({"file": "trace.py", "symbol": "target"})"));
+
+        REQUIRE_FALSE(result.is_error);
+        json::Array const& definitions = member_array(result.structured, "definitions");
+        REQUIRE(definitions.size() == 1);
+        REQUIRE(member_text(definitions[0], "name") == "target");
+        REQUIRE(member_text(definitions[0], "kind") == "function");
+        REQUIRE(member_text(definitions[0], "signature") == "def target(a, b = 1)");
+        // the tail every answer carries
+        REQUIRE(result.structured.find("truncated")->as_bool() == false);
+        REQUIRE(result.structured.find("total")->as_int() == 1);
+        REQUIRE(result.structured.find("max_results")->as_int() == tooling::MAX_RESULTS);
+        REQUIRE(member_array(result.structured, "unresolved").empty());
+
+        // a position: the 1-based line and the 0-based column of the call `target(1)` of `middle`
+        ToolResult at = tool_find_definition(
+                workspace, json::parse(R"({"file": "trace.py", "line": 15, "col": 4})"));
+        REQUIRE_FALSE(at.is_error);
+        REQUIRE(member_array(at.structured, "definitions").size() == 1);
+
+        // a name that is not there answers no definition and a note, never a failure
+        ToolResult missing = tool_find_definition(
+                workspace, json::parse(R"({"file": "trace.py", "symbol": "nope"})"));
+        REQUIRE_FALSE(missing.is_error);
+        REQUIRE(member_array(missing.structured, "definitions").empty());
+
+        // neither a symbol nor a position: the tool asks for one
+        ToolResult nothing = tool_find_definition(
+                workspace, json::parse(R"({"file": "trace.py"})"));
+        REQUIRE(nothing.is_error);
+        REQUIRE(member_text(nothing.structured, "message") == "give 'symbol' or 'line'/'col'");
+    }
+
+    SECTION("find_references: the uses of a name, filtered by kind") {
+        ToolResult result = tool_find_references(
+                workspace,
+                json::parse(R"({"file": "trace.py", "symbol": "target", "kind": "call"})"));
+
+        REQUIRE_FALSE(result.is_error);
+        json::Array const& uses = member_array(result.structured, "uses");
+        REQUIRE(uses.size() == 1);
+        REQUIRE(member_text(uses[0], "kind") == "call");
+        REQUIRE(member_text(uses[0], "enclosing") == "middle");
+        REQUIRE(member_text(uses[0], "line") == "    target(1)");
+        REQUIRE(uses[0].find("resolved")->as_bool());
+
+        // a name the symbol table does not have is required, not optional
+        ToolResult missing = tool_find_references(
+                workspace, json::parse(R"({"file": "trace.py"})"));
+        REQUIRE(missing.is_error);
+        REQUIRE(member_text(missing.structured, "message") == "parameter 'symbol' is required");
+    }
+
+    SECTION("callers and callees: the edges of the call graph, bounded by depth") {
+        ToolResult result = tool_callers(
+                workspace,
+                json::parse(R"({"file": "trace.py", "function": "target", "depth": 2})"));
+
+        REQUIRE_FALSE(result.is_error);
+        json::Array const& callers = member_array(result.structured, "callers");
+        REQUIRE(callers.size() == 3);
+        // `middle` calls `target` at depth 1, `start` and `Box.open` call `middle` at depth 2
+        REQUIRE(member_text(callers[0], "name") == "middle");
+        REQUIRE(callers[0].find("depth")->as_int() == 1);
+        REQUIRE(member_text(member_array(callers[0], "sites")[0], "arguments") == "(1)");
+        REQUIRE(member_text(callers[1], "name") == "start");
+        REQUIRE(callers[1].find("depth")->as_int() == 2);
+
+        ToolResult down = tool_callees(
+                workspace, json::parse(R"({"file": "trace.py", "function": "start"})"));
+        REQUIRE_FALSE(down.is_error);
+        json::Array const& callees = member_array(down.structured, "callees");
+        REQUIRE(callees.size() == 1);
+        REQUIRE(member_text(callees[0], "name") == "middle");
+
+        // the depth of the query is 1..5: a value out of that range is an isError result
+        ToolResult deep = tool_callers(
+                workspace,
+                json::parse(R"({"file": "trace.py", "function": "target", "depth": 9})"));
+        REQUIRE(deep.is_error);
+        REQUIRE(member_text(deep.structured, "message") ==
+                "parameter 'depth' must be between 1 and 5");
+    }
+
+    SECTION("call_paths: the chains that reach a function from another one") {
+        ToolResult result = tool_call_paths(
+                workspace,
+                json::parse(R"({"file": "trace.py", "from": "start", "to": "target"})"));
+
+        REQUIRE_FALSE(result.is_error);
+        json::Array const& paths = member_array(result.structured, "paths");
+        REQUIRE(paths.size() == 1);
+        json::Array const& path = paths[0].as_array();
+        REQUIRE(path.size() == 3);
+        // a path is an array of names, not an object: the text of each of them
+        REQUIRE(path[0].is_string());
+        REQUIRE(path[0].as_string() == "start");
+        REQUIRE(path[1].as_string() == "middle");
+        REQUIRE(path[2].as_string() == "target");
+    }
+
+    SECTION("unused: the definitions nothing refers to") {
+        ToolResult result = tool_unused(workspace, json::parse(R"({"file": "trace.py"})"));
+
+        REQUIRE_FALSE(result.is_error);
+        json::Array const& functions = member_array(result.structured, "functions");
+        std::vector<std::string> names;
+        for (json::Value const& entry: functions) {
+            names.push_back(member_text(entry, "name"));
+        }
+        // `never_used` is called by nothing; `start` is the entry point of the file and no other
+        // definition calls it, so it is unused too. `target` and `middle` are called
+        REQUIRE(std::find(names.begin(), names.end(), "never_used") != names.end());
+        REQUIRE(std::find(names.begin(), names.end(), "start") != names.end());
+        REQUIRE(std::find(names.begin(), names.end(), "target") == names.end());
+        REQUIRE(std::find(names.begin(), names.end(), "middle") == names.end());
+
+        json::Array const& classes = member_array(result.structured, "classes");
+        REQUIRE(classes.size() == 1);
+        REQUIRE(member_text(classes[0], "name") == "Box");
+    }
+
+    SECTION("the file: confined to the root, and it must parse") {
+        // a path outside the root: the confinement of `Workspace::file`, an isError result
+        ToolResult outside = tool_find_references(
+                workspace, json::parse(R"({"file": "/etc/passwd", "symbol": "x"})"));
+        REQUIRE(outside.is_error);
+        REQUIRE(member_text(outside.structured, "message").find("outside the workspace") !=
+                std::string::npos);
+
+        // a file that did not parse: sema never ran on it, its names cannot be traced
+        ToolResult broken = tool_find_references(
+                workspace, json::parse(R"({"file": "syntax.py", "symbol": "x"})"));
+        REQUIRE(broken.is_error);
+        REQUIRE(member_text(broken.structured, "message") ==
+                "the file has syntax errors, its names cannot be traced");
+
+        // a file that is not there
+        ToolResult missing = tool_find_references(
+                workspace, json::parse(R"({"file": "nope.py", "symbol": "x"})"));
+        REQUIRE(missing.is_error);
+        REQUIRE(member_text(missing.structured, "message").find("nope.py") != std::string::npos);
     }
 }
 

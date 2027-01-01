@@ -1,16 +1,16 @@
 // The tools of `lython mcp`: what an agent asks about the code of `--root`, answered as a JSON
 // document.
 
-#include "mcp/tools.h"
-
-#include "mcp/workspace.h"
-
 #include "ast/nodes.h"
 #include "ast/ops.h"
 #include "diagnostics_json.h"
+#include "mcp/tools.h"
+
 #include "jsonrpc/jsonrpc.h"
 #include "lexer/buffer.h"
+#include "mcp/workspace.h"
 #include "sema/sema.h"
+#include "tooling/query.h"
 #include "utilities/magic.h"
 #include "utilities/recursion.h"
 
@@ -57,6 +57,7 @@ json::Value property(char const* type, char const* description) {
     return json::Value(std::move(members));
 }
 
+
 // the string of a parameter: false when it is absent (an absent parameter is not an error, the
 // tool decides what it means), ToolError when it is of another type
 bool get_string(json::Value const& params, char const* key, std::string& out) {
@@ -69,6 +70,36 @@ bool get_string(json::Value const& params, char const* key, std::string& out) {
     }
     out = value->as_string();
     return true;
+}
+
+// the string of a parameter the tool cannot do without: ToolError when it is absent or empty
+std::string require_string(json::Value const& params, char const* key) {
+    std::string out;
+    if (!get_string(params, key, out)) {
+        throw ToolError(std::string("parameter '") + key + "' is required");
+    }
+    if (out.empty()) {
+        throw ToolError(std::string("parameter '") + key + "' must not be empty");
+    }
+    return out;
+}
+
+// the integer of an optional parameter, kept between `low` and `high`: absent gives `fallback`,
+// another type or a value out of the range is a ToolError
+int get_int(json::Value const& params, char const* key, int fallback, int low, int high) {
+    json::Value const* value = params.find(key);
+    if (value == nullptr || value->is_null()) {
+        return fallback;
+    }
+    if (!value->is_int()) {
+        throw ToolError(std::string("parameter '") + key + "' must be an integer");
+    }
+    int given = int(value->as_int());
+    if (given < low || given > high) {
+        throw ToolError(std::string("parameter '") + key + "' must be between " +
+                        std::to_string(low) + " and " + std::to_string(high));
+    }
+    return given;
 }
 
 // the answer of a call that failed: the message as the text of the result, isError
@@ -229,10 +260,97 @@ std::string text_of(Node const* node) {
     return std::string(text.c_str(), text.size());
 }
 
+
 // the text of an expression, empty when there is none
 std::string expr_text(ExprNode const* node) {
     return node == nullptr ? std::string() : text_of(node);
 }
+
+// the text of one line of a query answer: the `line` of a use and the `arguments` of a call site
+// are the source of the file, and one pathological line must not blow the reply
+std::string bounded_text(std::string const& text, std::size_t limit = 200) {
+    if (text.size() <= limit) {
+        return text;
+    }
+    return text.substr(0, limit) + "...";
+}
+
+// the document of a query answer, with its `line` / `arguments` bounded: the queries write the
+// source line a use is on and the arguments of a call as written, and a tool answers a document a
+// client reads, never a file
+json::Value bounded_document(json::Value const& document);
+
+json::Value bounded_document(json::Value const& document) {
+    if (!document.is_object()) {
+        return document;
+    }
+    json::Object members;
+    for (auto const& item: document.as_object()) {
+        json::Value value = item.second;
+        if (item.first == "line" || item.first == "arguments") {
+            if (value.is_string()) {
+                value = json::Value(bounded_text(value.as_string()));
+            }
+        } else if (value.is_array() || value.is_object()) {
+            value = bounded_document(value);
+        }
+        members.emplace_back(item.first, std::move(value));
+    }
+    return json::Value(std::move(members));
+}
+
+// the text of a query answer: the counts of the document it holds, one line an agent reads before
+// the JSON itself
+std::string document_summary(json::Value const& document) {
+    std::string text;
+    for (char const* key: {"definitions", "uses", "callers", "callees", "paths", "functions",
+                           "classes", "methods", "imports", "variables"}) {
+        json::Value const* found = document.find(key);
+        if (found == nullptr || !found->is_array()) {
+            continue;
+        }
+        if (!text.empty()) {
+            text += ", ";
+        }
+        text += std::to_string(found->as_array().size());
+        text += ' ';
+        text += key;
+    }
+    if (text.empty()) {
+        text = "no answer";
+    }
+    if (json::Value const* cut = document.find("truncated"); cut != nullptr && cut->is_bool() &&
+                                                             cut->as_bool()) {
+        text += " (truncated)";
+    }
+    return text;
+}
+
+// the answer of one usage tracing tool: the document of the query, verbatim, with its `line` and
+// its `arguments` bounded
+ToolResult query_result(json::Value const& document) {
+    json::Value bounded = bounded_document(document);
+    return ToolResult{bounded, document_summary(bounded), false};
+}
+
+// the source index of `file` and the parameters of a usage tracing tool: the file is required, the
+// bounds are the ones of the code query library (`max_results` 50 by default, capped at 500)
+struct QueryCall {
+    std::unique_ptr<tooling::SourceIndex> index;
+    json::Value const&                    arguments;
+
+    QueryCall(Workspace& workspace, json::Value const& params): arguments(tool_params(params)) {
+        file  = require_string(arguments, "file");
+        index = workspace.index(file);
+    }
+
+    int max_results() const {
+        return get_int(arguments, "max_results", tooling::MAX_RESULTS, 0, tooling::HARD_CAP);
+    }
+
+  private:
+    std::string file;
+};
 
 // the name a target binds: a `Name` is the name. An `Attribute` (`a.b`), a subscript (`a[0]`) or a
 // tuple target is not a name the index knows
@@ -1025,6 +1143,99 @@ json::Array tool_descriptions() {
                                    std::move(properties),
                                    json::Array()));
 
+    // the usage tracing tools: the queries of the code query library over the source index of one
+    // file of the workspace. Every one of them takes the file and answers the document of its query
+    // with the same tail (`truncated`, `total`, `max_results`, `unresolved`)
+    auto file_property = [] {
+        return property("string", "the file to trace, relative to the workspace");
+    };
+    auto bound_property = [] {
+        return property("integer", "the most entries the answer holds (default 50, at most 500)");
+    };
+
+    properties.clear();
+    properties.emplace_back("file", file_property());
+    properties.emplace_back("symbol",
+                            property("string",
+                                     "the name to look up: a bare name, a method (`C.m`) or the "
+                                     "name of an imported module (`mod.k`)"));
+    properties.emplace_back("line", property("integer", "the 1-based line of a position"));
+    properties.emplace_back("col", property("integer", "the 0-based column of a position"));
+    properties.emplace_back("max_results", bound_property());
+    out.push_back(tool_description("find_definition",
+                                   "where a name is defined, or the definition of the name at a "
+                                   "position of a file",
+                                   std::move(properties),
+                                   json::Array{"file"}));
+
+    properties.clear();
+    properties.emplace_back("file", file_property());
+    properties.emplace_back("symbol", property("string", "the name whose uses are asked for"));
+    properties.emplace_back("kind",
+                            property("string",
+                                     "the kind of the uses: `read`, `write`, `call`, `import` or "
+                                     "`all` (the default)"));
+    properties.emplace_back("max_results", bound_property());
+    out.push_back(tool_description("find_references",
+                                   "every use of a name in the file and in the modules it imports, "
+                                   "with the scope each one is in and the line it is on",
+                                   std::move(properties),
+                                   json::Array{"file", "symbol"}));
+
+    auto depth_property = [] {
+        return property("integer", "how far the call graph is walked (1 to 5, the default is 1)");
+    };
+
+    properties.clear();
+    properties.emplace_back("file", file_property());
+    properties.emplace_back("function", property("string", "the function whose callers are asked for"));
+    properties.emplace_back("depth", depth_property());
+    properties.emplace_back("max_results", bound_property());
+    out.push_back(tool_description("callers",
+                                   "the functions that call one function, with the arguments of "
+                                   "each call site as written",
+                                   std::move(properties),
+                                   json::Array{"file", "function"}));
+
+    properties.clear();
+    properties.emplace_back("file", file_property());
+    properties.emplace_back("function", property("string", "the function whose callees are asked for"));
+    properties.emplace_back("depth", depth_property());
+    properties.emplace_back("max_results", bound_property());
+    out.push_back(tool_description("callees",
+                                   "the functions one function calls, each resolved to its "
+                                   "definition when the index knows it",
+                                   std::move(properties),
+                                   json::Array{"file", "function"}));
+
+    properties.clear();
+    properties.emplace_back("file", file_property());
+    properties.emplace_back("from",
+                            property("string",
+                                     "the entry point: a function name, or `<module>` for the top "
+                                     "level of the file"));
+    properties.emplace_back("to", property("string", "the function the paths reach"));
+    properties.emplace_back("max_results", bound_property());
+    out.push_back(tool_description("call_paths",
+                                   "the call chains that reach one function from another one, or "
+                                   "from the top level of the file",
+                                   std::move(properties),
+                                   json::Array{"file", "from", "to"}));
+
+    properties.clear();
+    properties.emplace_back("file", file_property());
+    properties.emplace_back("scope",
+                            property("string",
+                                     "the module whose definitions are checked (an empty `scope`, "
+                                     "the default, is the file itself)"));
+    properties.emplace_back("max_results", bound_property());
+    out.push_back(tool_description("unused",
+                                   "the definitions of a module nothing refers to: the names of "
+                                   "`__all__`, the dunder methods and the names a decorator or a "
+                                   "base class refers to are left out",
+                                   std::move(properties),
+                                   json::Array{"file"}));
+
     return out;
 }
 
@@ -1190,6 +1401,118 @@ ToolResult tool_type_of(Workspace& workspace, json::Value const& params) {
     }
 }
 
+
+// ---------------------------------------------------------------------------------------------
+// The usage tracing tools: the queries of the code query library over the source index of one file
+//
+// Every one of them reads the file the call names, builds the index of it (the module and the
+// modules it imports), runs its query and answers the document the query writes. A file the
+// workspace refuses, a file that cannot be read and a file that did not parse are an isError result
+// (the message of the workspace or "cannot read <file>"), never a protocol error.
+
+ToolResult tool_find_definition(Workspace& workspace, json::Value const& params) {
+    try {
+        QueryCall call(workspace, params);
+
+        std::string symbol;
+        get_string(call.arguments, "symbol", symbol);
+
+        int line = get_int(call.arguments, "line", -1, -1, INT_MAX);
+        int col  = get_int(call.arguments, "col", -1, -1, INT_MAX);
+        if (line > 0) {
+            // a position: python's 1-based line and 0-based column, the way `type_of` reads them
+            if (col < 0) {
+                throw ToolError("parameter 'col' must not be negative");
+            }
+        } else {
+            line = -1;
+            col  = -1;
+        }
+        if (symbol.empty() && line < 0) {
+            throw ToolError("give 'symbol' or 'line'/'col'");
+        }
+
+        return query_result(tooling::find_definition(*call.index, String(symbol.c_str()), line, col,
+                                                     call.max_results()));
+    } catch (std::exception const& error) {
+        return error_result(error.what());
+    }
+}
+
+ToolResult tool_find_references(Workspace& workspace, json::Value const& params) {
+    try {
+        QueryCall call(workspace, params);
+
+        std::string symbol = require_string(call.arguments, "symbol");
+
+        std::string kind;
+        get_string(call.arguments, "kind", kind);
+        if (kind.empty()) {
+            kind = "all";
+        }
+
+        return query_result(tooling::find_references(*call.index, String(symbol.c_str()),
+                                                     String(kind.c_str()), call.max_results()));
+    } catch (std::exception const& error) {
+        return error_result(error.what());
+    }
+}
+
+ToolResult tool_callers(Workspace& workspace, json::Value const& params) {
+    try {
+        QueryCall call(workspace, params);
+
+        std::string function = require_string(call.arguments, "function");
+        int         depth    = get_int(call.arguments, "depth", 1, 1, tooling::MAX_DEPTH);
+
+        return query_result(tooling::callers(*call.index, String(function.c_str()), depth,
+                                             call.max_results()));
+    } catch (std::exception const& error) {
+        return error_result(error.what());
+    }
+}
+
+ToolResult tool_callees(Workspace& workspace, json::Value const& params) {
+    try {
+        QueryCall call(workspace, params);
+
+        std::string function = require_string(call.arguments, "function");
+        int         depth    = get_int(call.arguments, "depth", 1, 1, tooling::MAX_DEPTH);
+
+        return query_result(tooling::callees(*call.index, String(function.c_str()), depth,
+                                             call.max_results()));
+    } catch (std::exception const& error) {
+        return error_result(error.what());
+    }
+}
+
+ToolResult tool_call_paths(Workspace& workspace, json::Value const& params) {
+    try {
+        QueryCall call(workspace, params);
+
+        std::string from = require_string(call.arguments, "from");
+        std::string to   = require_string(call.arguments, "to");
+
+        return query_result(tooling::call_paths(*call.index, String(from.c_str()),
+                                                String(to.c_str()), call.max_results()));
+    } catch (std::exception const& error) {
+        return error_result(error.what());
+    }
+}
+
+ToolResult tool_unused(Workspace& workspace, json::Value const& params) {
+    try {
+        QueryCall call(workspace, params);
+
+        std::string scope;
+        get_string(call.arguments, "scope", scope);
+
+        return query_result(tooling::unused(*call.index, String(scope.c_str()), call.max_results()));
+    } catch (std::exception const& error) {
+        return error_result(error.what());
+    }
+}
+
 json::Value tool_call(Workspace& workspace, json::Value const& params) {
     json::Value const& call = tool_params(params);
 
@@ -1215,6 +1538,18 @@ json::Value tool_call(Workspace& workspace, json::Value const& params) {
         result = tool_show(workspace, given);
     } else if (name == "type_of") {
         result = tool_type_of(workspace, given);
+    } else if (name == "find_definition") {
+        result = tool_find_definition(workspace, given);
+    } else if (name == "find_references") {
+        result = tool_find_references(workspace, given);
+    } else if (name == "callers") {
+        result = tool_callers(workspace, given);
+    } else if (name == "callees") {
+        result = tool_callees(workspace, given);
+    } else if (name == "call_paths") {
+        result = tool_call_paths(workspace, given);
+    } else if (name == "unused") {
+        result = tool_unused(workspace, given);
     } else {
         result = error_result("unknown tool: " + name);
     }
