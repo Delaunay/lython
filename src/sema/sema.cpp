@@ -551,6 +551,10 @@ BindingEntry const* SemanticAnalyser::scope_binding(StringRef name) {
         return nullptr;
     }
     int start = function_scopes.empty() ? module_start : function_scopes[function_scopes.size() - 1];
+    // a `global` name of the module the analysis does not own is not a binding of this scope
+    if (start < module_start) {
+        start = module_start;
+    }
     for (int i = int(bindings.bindings.size()) - 1; i >= start && i >= 0; i--) {
         if (bindings.bindings[i].name == name) {
             return &bindings.bindings[i];
@@ -3869,6 +3873,65 @@ static void collect_bound_names(Array<StmtNode*> const& body, Array<StringRef>& 
     }
 }
 
+// The `global` statements a module holds: the ones of the bodies of its functions and classes and
+// of the blocks of its body (an `if`, a `while`, a `try`, ...). They are the module variables the
+// functions of the module bind without any statement at module level binding them: python makes
+// them names of the module, the bodies of the functions see them (see SemanticAnalyser::module)
+static void collect_global_declarations(Array<StmtNode*> const& body, Array<StmtNode*>& out) {
+    for (StmtNode* stmt: body) {
+        if (stmt == nullptr) {
+            continue;
+        }
+        switch (stmt->kind) {
+        case NodeKind::Global:
+            out.push_back(stmt);
+            break;
+        case NodeKind::FunctionDef:
+            collect_global_declarations(cast<FunctionDef>(stmt)->body, out);
+            break;
+        case NodeKind::ClassDef:
+            collect_global_declarations(cast<ClassDef>(stmt)->body, out);
+            break;
+        case NodeKind::If: {
+            If* cond = cast<If>(stmt);
+            collect_global_declarations(cond->body, out);
+            for (Array<StmtNode*> const& branch: cond->bodies) {
+                collect_global_declarations(branch, out);
+            }
+            collect_global_declarations(cond->orelse, out);
+            break;
+        }
+        case NodeKind::While:
+            collect_global_declarations(cast<While>(stmt)->body, out);
+            collect_global_declarations(cast<While>(stmt)->orelse, out);
+            break;
+        case NodeKind::For:
+            collect_global_declarations(cast<For>(stmt)->body, out);
+            collect_global_declarations(cast<For>(stmt)->orelse, out);
+            break;
+        case NodeKind::With:
+            collect_global_declarations(cast<With>(stmt)->body, out);
+            break;
+        case NodeKind::Try: {
+            Try* block = cast<Try>(stmt);
+            collect_global_declarations(block->body, out);
+            for (ExceptHandler const& handler: block->handlers) {
+                collect_global_declarations(handler.body, out);
+            }
+            collect_global_declarations(block->orelse, out);
+            collect_global_declarations(block->finalbody, out);
+            break;
+        }
+        case NodeKind::Match:
+            for (MatchCase const& branch: cast<Match>(stmt)->cases) {
+                collect_global_declarations(branch.body, out);
+            }
+            break;
+        default: break;
+        }
+    }
+}
+
 // The forward references of the module: the names the module binds with a `def` or a `class`
 // (in source order, the last binding of a name is the one a forward reference gives). The bodies
 // of the functions and the classes are not walked: the names they bind (a nested function, a
@@ -5415,7 +5478,14 @@ TypeExpr* SemanticAnalyser::deletestmt(Delete* n, int depth) {
         // del type: the name is unbound, the next lookup can find a builtin (or a NameError):
         // the name is unknown afterwards
         if (Name* name = cast<Name>(target)) {
-            bindings.add(name->id, nullptr, nullptr);
+            // `global x` / `nonlocal x`: the binding of the name is the one of the scope it is
+            // declared for, it is unbound there (the next read of it is a NameError), a local
+            // binding of it would only hide that binding
+            if (BindingEntry* entry = declared_binding(name->id)) {
+                entry->type = nullptr;
+            } else {
+                bindings.add(name->id, nullptr, nullptr);
+            }
         }
     }
     return nullptr;
@@ -6796,6 +6866,25 @@ TypeExpr* SemanticAnalyser::module(Module* stmt, int depth) {
         String            package;
         ~RestoreModuleName() { self.module_package = package; }
     } restore_name{*this, old_package};
+
+    // The module variables the `global` statements of the module declare are bound before the
+    // module body is analysed, like the forward references: python makes them names of the module
+    // even when no statement at module level binds them, so the bodies of the functions (analysed
+    // at the end of the module, deferred_functiondefs) see the same binding. The type is not known
+    // yet: the first binding of the name (the first function that assigns it) gives it its type
+    // (SemanticAnalyser::add_name). A name the module binds with a `def` or a `class` keeps that
+    // binding (bindings.find skips the forward entries). The name is *not* added to module_names:
+    // that array is what a use of a name before its definition is accepted through, and a `global`
+    // declaration does not do that (python raises the NameError of a name never bound)
+    Array<StmtNode*> global_declarations;
+    collect_global_declarations(stmt->body, global_declarations);
+    for (StmtNode* decl: global_declarations) {
+        for (Identifier const& name: cast<Global>(decl)->names) {
+            if (bindings.find(name) == nullptr) {
+                bindings.add(name, decl, nullptr);
+            }
+        }
+    }
 
     // the module level definitions are bound right away (forward references)
     bind_forward_names(stmt->body);
