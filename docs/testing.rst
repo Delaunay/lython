@@ -246,9 +246,9 @@ Exit status
 ^^^^^^^^^^^
 
 Like pytest: ``0`` every test passed, ``1`` a test failed or errored, ``2`` a path could not be
-read or an option is wrong, ``5`` no test was found. A file that could not be collected (a syntax
-error, a sema error under ``--strict``) is an errored test of its own, reported against the file
-with status ``1``; the other files of the run still run.
+read or a file could not be collected, ``5`` no test was found. A file that could not be collected
+(a syntax error, a sema error under ``--strict``) is reported on stderr against the file, it is
+not run and the run exits ``2``; the other files of the run still run.
 
 .. code-block:: text
 

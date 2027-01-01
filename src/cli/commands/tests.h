@@ -31,8 +31,7 @@ namespace lython {
 // the file and the other files still run.
 //
 // Exit status: 0 every test passed, 1 a test failed or errored, 2 a path could not be read or
-// an option is wrong, 5 no test was found (like pytest). A file that could not be collected is
-// an errored test of its own (status 1), reported against the file.
+// a file could not be collected, 5 no test was found (like pytest).
 //
 // `lython test` is the same command under a second name (cli.cpp registers two instances).
 //

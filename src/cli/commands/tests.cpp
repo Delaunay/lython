@@ -59,7 +59,7 @@ enum ExitStatus
 {
     Passed  = 0,  // every test passed
     Failed  = 1,  // a test failed or errored
-    Usage   = 2,  // a path could not be read, an option is wrong
+    Usage   = 2,  // a path could not be read, or a file could not be collected
     NoTests = 5,  // no test was found
 };
 
@@ -190,16 +190,22 @@ struct FoundTest {
     std::string text;   // the source text of its asserts
 };
 
-// the module name of a path: the file name without its extension, the package path of a file
-// inside a package (`pkg/sub/mod.py` -> `pkg.sub.mod`). The same name the doctest ids carry
-// (doctest_id) and the one the VM binds the file to.
+// the dotted module name of a path: the file name without its extension, with the name of every
+// package it is inside of in front of it (`pkgt/pkg/sub/mod.py`, `__init__.py` in `pkg/` and in
+// `pkg/sub/` -> `pkg.sub.mod`). The walk stops at the first directory that is not a package: the
+// name is the one python imports the file under, not the one of the tree it was found in.
+// Only the doctest ids carry it (doctest_id): the VM binds a file to its own name (vm_module_name).
 std::string module_name(std::string const& path) {
     fs::path    p(path);
     std::string stem = p.stem().string();
     fs::path    dir  = p.parent_path();
     while (!dir.empty() && fs::exists(dir / "__init__.py")) {
-        dir  = dir.parent_path();
-        stem = dir.stem().string() + "." + stem;
+        std::string const parent = dir.parent_path().string();
+        stem = dir.filename().string() + "." + stem;
+        if (parent.empty() || parent == dir.string()) {
+            break;
+        }
+        dir = dir.parent_path();
     }
     return stem;
 }
@@ -241,8 +247,10 @@ struct DoctestIdParts {
     int         line = 0;  // a block of a document: the file line of its first `>>>`
 };
 
-// the parts of the id `doctest_id` made (the report of the JSON splits an id the same way)
-DoctestIdParts doctest_id_parts(std::string const& id) {
+// the parts of the id `doctest_id` made, for the file `path` the id was made of (the report of
+// the JSON splits an id the same way). The module name is the one of the file, not the first
+// dotted part of the id: a package module (`pkg.sub.mod`) carries the dots of the package.
+DoctestIdParts doctest_id_parts(std::string const& path, std::string const& id) {
     DoctestIdParts parts;
     std::size_t const marker = id.find("[doctest");
     std::size_t const sep    = marker != std::string::npos ? id.rfind("::", marker) : std::string::npos;
@@ -251,13 +259,16 @@ DoctestIdParts doctest_id_parts(std::string const& id) {
         return parts;
     }
     std::string const rest = id.substr(sep + 2, marker - sep - 2);
-    // the module name is the first dotted part, the qualname is what follows it
-    std::size_t const dot = rest.find('.');
-    if (dot == std::string::npos) {
-        parts.module = rest;
+    std::string const module = module_name(path);
+    // the id is `module` (the docstring of the module) or `module.qualname` (the one of what it
+    // documents): the module is cut off by its own length, so a package keeps its dots
+    if (rest == module) {
+        parts.module = module;
+    } else if (starts_with(rest, module + ".")) {
+        parts.module   = module;
+        parts.qualname = rest.substr(module.size() + 1);
     } else {
-        parts.module   = rest.substr(0, dot);
-        parts.qualname = rest.substr(dot + 1);
+        parts.module = rest;
     }
     std::size_t const colon = id.find(':', marker);
     if (colon != std::string::npos && colon < id.find(']', marker)) {
@@ -380,9 +391,6 @@ struct DoctestRun {
     // a document (.rst / .md) is not a module: its examples run in an empty namespace, the ones
     // of a source file in the globals of the module the file binds
     bool document = false;
-    // the file could not be read or collected: its items error, the other files still run
-    bool        broken = false;
-    std::string error;
 };
 
 // the blocks of a file the -k substrings selected: the ones of `wanted`, in the order of the
@@ -398,10 +406,12 @@ DoctestRun select_blocks(DoctestRun const& run, std::vector<std::size_t> const& 
     return selected;
 }
 
-// the name the VM binds a file to: the module name of the file, with the characters that are not
-// part of an identifier replaced and a leading digit prefixed (a name can not start with one)
+// the name the VM binds a file to: the file name without its extension, with the characters that
+// are not part of an identifier replaced and a leading digit prefixed (a name can not start with
+// one). It is the name of the file alone: a file inside a package keeps its own `__name__`, the
+// dotted name of the package is only in the id of its doctests (module_name).
 std::string vm_module_name(std::string const& path) {
-    std::string const name = module_name(path);
+    std::string const name = fs::path(path).stem().string();
     std::string       out;
     for (char c: name) {
         out.push_back(std::isalnum((unsigned char)c) || c == '_' ? c : '_');
@@ -1143,7 +1153,7 @@ void split_id(std::string const& id, std::string& file, std::string& klass, std:
     if (marker != std::string::npos) {
         // the module name of the file is the first member, the qualname of the block the last
         // one; a block of a document has no qualname, its id carries the line of its first `>>>`
-        DoctestIdParts const parts = doctest_id_parts(id);
+        DoctestIdParts const parts = doctest_id_parts(text.substr(0, marker), id);
         name                       = parts.line > 0 ? "[doctest:" + std::to_string(parts.line) + "]"
                                                     : parts.qualname;
         text = text.substr(0, marker);
@@ -1440,6 +1450,15 @@ int TestsCmd::main(argparse::ArgumentParser const& args) {
         collected.push_back(file);
     }
 
+    // the files that could not be collected are reported, they are not run
+    std::size_t broken = 0;
+    for (TestFile const& file: collected) {
+        if (file.broken) {
+            broken += 1;
+            std::cerr << "lython " << name << ": " << file.path << "\n" << file.error << "\n";
+        }
+    }
+
     // the doctests of every file that holds them, one item per docstring / text block. A file
     // that is also a test file runs them in the VM of its tests, the others in a VM of their own
     std::vector<DoctestRun> doctests;
@@ -1452,17 +1471,6 @@ int TestsCmd::main(argparse::ArgumentParser const& args) {
         // ones of a source file in the globals of the module the file binds
         run.document = fs::path(path).extension().string() != ".py" &&
                        fs::path(path).extension().string() != ".ly";
-        // a file that holds doctests only is a module like any other: it is read and analysed
-        // here, so --strict reports a file sema rejects instead of running its examples against
-        // names that are not there
-        if (!run.document) {
-            TestFile file;
-            file.path   = path;
-            file.module = vm_module_name(path);
-            analyse_file(file, options);
-            run.broken = file.broken;
-            run.error  = file.error;
-        }
         bool       runs = false;
         for (DoctestBlock const& block: run.blocks) {
             bool runnable = false;
@@ -1487,28 +1495,7 @@ int TestsCmd::main(argparse::ArgumentParser const& args) {
     // so the report holds the files of all of them merged by line and by branch
     auto measured = options.coverage_measure ? std::make_shared<rvm::Coverage>() : nullptr;
     for (TestFile& file: collected) {
-        // a file that could not be collected errors: every test of it and every example of it
-        // reports the error, the other files still run
         if (file.broken) {
-            TestResult result;
-            result.id      = file.path;
-            result.outcome = Outcome::Errored;
-            result.message = file.error;
-            results.push_back(result);
-            reports.push_back(report_text(result));
-            for (DoctestRun const& run: doctests) {
-                if (run.path != file.path) {
-                    continue;
-                }
-                for (std::string const& id: run.ids) {
-                    TestResult doctest;
-                    doctest.id      = id;
-                    doctest.outcome = Outcome::Errored;
-                    doctest.message = file.error;
-                    results.push_back(doctest);
-                    reports.push_back(report_text(doctest));
-                }
-            }
             continue;
         }
         std::vector<FoundTest> tests;
@@ -1596,21 +1583,18 @@ int TestsCmd::main(argparse::ArgumentParser const& args) {
             skip_only.push_back(run.path);
             continue;
         }
-        // a file that could not be collected: its examples error, the other files still run
-        if (run.broken) {
-            for (std::size_t k: wanted) {
-                TestResult result;
-                result.id      = run.ids[k];
-                result.outcome = Outcome::Errored;
-                result.message = run.error;
-                results.push_back(result);
-                reports.push_back(report_text(result));
-            }
-            continue;
-        }
         TestFile file;
         file.path   = run.path;
         file.module = vm_module_name(run.path);
+        // a file that holds doctests only is a module like any other: it is read, parsed and
+        // analysed, so --strict reports a file sema rejects instead of running its examples
+        // against names that are not there
+        analyse_file(file, options);
+        if (file.broken) {
+            broken += 1;
+            std::cerr << "lython " << name << ": " << file.path << "\n" << file.error << "\n";
+            continue;
+        }
         run_file(file, options, results, reports, stop, measured, select_blocks(run, wanted));
     }
 
@@ -1630,16 +1614,14 @@ int TestsCmd::main(argparse::ArgumentParser const& args) {
     }
 
     // the exit status of the run: like pytest, 0 every test passed, 1 a test failed or errored,
-    // 2 a path could not be read or an option is wrong, 5 no test was found. A file that could
-    // not be collected is an errored test of its own (status 1): the other files of the run
-    // still ran
+    // 2 a path could not be read or a file could not be collected, 5 no test was found
     int status;
     if (results.empty()) {
-        status = ExitStatus::NoTests;
+        status = broken > 0 ? ExitStatus::Usage : ExitStatus::NoTests;
     } else if (failed > 0) {
         status = ExitStatus::Failed;
     } else {
-        status = ExitStatus::Passed;
+        status = broken > 0 ? ExitStatus::Usage : ExitStatus::Passed;
     }
 
     // the JSON report goes to its file, stdout keeps the summary

@@ -1189,19 +1189,46 @@ SET_TESTS_PROPERTIES(lython_tests_doctest_only_examples PROPERTIES
   PASS_REGULAR_EXPRESSION "only.py::only\\[doctest\\] PASSED.*all tests passed.*status=0"
   FAIL_REGULAR_EXPRESSION "no tests found")
 
-# -k matches the id of a doctest like any other: `-k doctest` runs the examples, and
-# `-k "not doctest"` runs none of them and only the test functions. The fixture is copied out of
-# the source tree: the runner runs over the directory it is given, and that directory holds the
-# fixtures of the other doctest ctests too
+# -k matches the id of a doctest like any other: `-k doctest` runs the examples and none of the
+# tests, `-k "not doctest"` runs none of the examples and only the test functions. The fixture is
+# a neutral directory (`keyword_doc/test_kw.py`): its own directory and file name hold no
+# "doctest", so the substring of `-k` is only in the id of the examples.
 ADD_TEST(
   NAME lython_tests_doctest_keyword
   WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}
   COMMAND ${CMAKE_COMMAND} -E env
-          sh -c "rm -rf keyword_copy; cp -r '${CMAKE_SOURCE_DIR}/tests/cli/tests/doctest_keyword' keyword_copy; \"$0\" tests keyword_copy -k doctest -v; echo status=$?; \"$0\" tests keyword_copy -k 'not doctest' -v; echo status=$?"
+          sh -c "rm -rf keyword_copy; mkdir -p keyword_copy/keyword_doc; cp '${CMAKE_SOURCE_DIR}/tests/cli/tests/keyword_doc/'* keyword_copy/keyword_doc/; \"$0\" tests keyword_copy -k doctest -v; echo status=$?; \"$0\" tests keyword_copy -k 'not doctest' -v; echo status=$?"
     ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/lython
 )
 SET_TESTS_PROPERTIES(lython_tests_doctest_keyword PROPERTIES
-  PASS_REGULAR_EXPRESSION "test_doctest_keyword\\[doctest\\] PASSED.*all tests passed.*status=0.*no tests found.*status=5"
+  PASS_REGULAR_EXPRESSION "keyword_doc/test_kw.py::test_kw\\[doctest\\] PASSED.*all tests passed.*status=0.*::test_not_selected PASSED.*all tests passed.*status=0"
+  FAIL_REGULAR_EXPRESSION "test_not_selected\\[doctest\\]|did not pass|no tests found")
+
+# a file whose every example is `# doctest: +SKIP` is skipped: it is reported SKIPPED under -v, it
+# does not fail the run and the module body of a file that holds nothing else is not run.
+# `lython tests` over the copy of the fixture in the build directory (the source tree holds the
+# fixtures of the other doctest ctests too, and their ids would be in the output)
+ADD_TEST(
+  NAME lython_tests_doctest_skip
+  WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}
+  COMMAND ${CMAKE_COMMAND} -E env
+          sh -c "rm -rf skip_copy; cp -r '${CMAKE_SOURCE_DIR}/tests/cli/tests/doctest_skip' skip_copy; \"$0\" tests skip_copy -v; echo status=$?"
+    ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/lython
+)
+SET_TESTS_PROPERTIES(lython_tests_doctest_skip PROPERTIES
+  PASS_REGULAR_EXPRESSION "::test_ok PASSED.*::test_doctest_skip\\[doctest\\] SKIPPED.*all tests passed.*status=0"
+  FAIL_REGULAR_EXPRESSION "did not pass")
+
+# a file inside a package: the id of its doctests carries the dotted module name of the package
+# (`pkg/sub/mod.py` -> `pkg.sub.mod`), the VM still binds the file to its own name (`__name__`)
+ADD_TEST(
+  NAME lython_tests_doctest_package
+  WORKING_DIRECTORY .
+  COMMAND sh -c "\"$0\" tests ${CMAKE_SOURCE_DIR}/tests/cli/tests/doctest_package -v; echo status=$?"
+    ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/lython
+)
+SET_TESTS_PROPERTIES(lython_tests_doctest_package PROPERTIES
+  PASS_REGULAR_EXPRESSION "::test_name PASSED.*mod.C.m\\[doctest\\] PASSED.*status=0"
   FAIL_REGULAR_EXPRESSION "did not pass")
 
 # the standard library is not doctested: a directory holding a copy of lib/heapq.py (a module
@@ -1218,11 +1245,11 @@ SET_TESTS_PROPERTIES(lython_tests_doctest_stdlib PROPERTIES
   FAIL_REGULAR_EXPRESSION "doctest")
 
 # --strict: a file sema rejects is reported and not run (its tests are not collected), the exit
-# status is 1 (the file is an errored test of its own); the other files still run
+# status is 2; the other files still run
 LYTHON_TESTS(strict --strict)
 SET_TESTS_PROPERTIES(lython_tests_strict PROPERTIES
-  PASS_REGULAR_EXPRESSION "E   .*test_strict.py.*NameError: name 'undefined_name' is not defined.*1 of 1 test\\(s\\) did not pass.*status=1"
-  FAIL_REGULAR_EXPRESSION "no tests found|status=2|status=5")
+  PASS_REGULAR_EXPRESSION "lython tests: .*test_strict.py.*NameError: name 'undefined_name' is not defined.*1 error.*no tests found.*status=2"
+  FAIL_REGULAR_EXPRESSION "did not pass")
 
 # the alias of the command: `lython test` is `lython tests`
 ADD_TEST(
