@@ -67,6 +67,7 @@ Workspace::Workspace(std::string root): root_dir(std::move(root)) {
 
 void Workspace::add_import_path(std::string const& path) {
     if (!path.empty()) {
+        import_paths.push_back(path);
         ImportLib::instance()->add_to_path(String(path.c_str()));
     }
 }
@@ -149,6 +150,9 @@ void Workspace::read_and_analyse(Entry& entry, std::string const& confined) {
                                        String(analysis.path.c_str()));
     analysis.lex    = new Lexer(*analysis.reader);
     Parser          parser(*analysis.lex);
+    // the dial of the workspace (docs/mode.rst): the parser carries it and reads the `# lython:`
+    // pragma of the file into it
+    parser.options = options;
 
     Module* mod = nullptr;
     try {
@@ -177,7 +181,7 @@ void Workspace::read_and_analyse(Entry& entry, std::string const& confined) {
     analysis.mod = mod;
 
     // the records of the parser and of sema are one list: the parser's first
-    analysis.diagnostics = parser.diagnostics();
+    analysis.diagnostics = parser.filtered_diagnostics();
 
     // sema assumes a syntactically correct AST (src/wasm/api.cpp, `lython format`): a module that
     // did not parse is not analysed
@@ -187,6 +191,8 @@ void Workspace::read_and_analyse(Entry& entry, std::string const& confined) {
     }
 
     SemanticAnalyser* sema = new SemanticAnalyser();
+    // the dial is set before the analysis: `sema_error` drops an error whose code it refuses
+    sema->options = options;
     try {
         sema->exec(mod, 0);
     } catch (RecursionDepthError const& err) {

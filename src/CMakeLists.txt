@@ -33,6 +33,7 @@ IF(WITH_COZ)
 ENDIF(WITH_COZ)
 
 # Source
+
 SET(ADD_HEADERS
     ast/nodes.h
     ast/ops.h
@@ -40,6 +41,9 @@ SET(ADD_HEADERS
     # the diagnostics of the parser and of sema (a record, its JSON document)
     diagnostics.h
     diagnostics_json.h
+    # the dial: the codes and their level, the modes
+    diagnostic_codes.h
+    mode.h
     ast_json.h
 
     # ast/values/native.h
@@ -147,7 +151,11 @@ ADD_CUSTOM_COMMAND(
 SET(ADD_SOURCE
     ast/nodes.cpp
 
+    diagnostic_codes.cpp
     diagnostics.cpp
+    mode.cpp
+    lython_features.cpp
+    pyproject.cpp
     diagnostics_json.cpp
     ast_json.cpp
 
@@ -332,6 +340,7 @@ ENDIF()
 SET(ADD_CLI_SOURCE
     cli/cli.cpp
     cli/coverage_options.cpp
+    cli/mode_options.cpp
     cli/commands/code.cpp
     cli/commands/format.cpp
     cli/commands/codegen.cpp

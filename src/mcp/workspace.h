@@ -95,6 +95,12 @@ class Workspace
     // the extra import path the server was given (`lython mcp --path`)
     void add_import_path(std::string const& path);
 
+    // the dial of the analyses of the workspace (docs/mode.rst): the mode, the features and the
+    // code overrides `lython mcp --mode`, `--feature`, `--enable-code`, `--disable-code` and the
+    // pyproject.toml of the root resolved. Set before the first analysis: an entry already cached
+    // keeps the options it was analysed with
+    AnalysisOptions options;
+
     // the paths of every `.py` / `.ly` file of the root, sorted, as `diagnostics` walks them
     std::vector<std::string> python_files() const;
 
@@ -134,6 +140,8 @@ class Workspace
     // (a file analysed again gets a new analysis and a new index; the one of the analysis that
     // was freed is dropped here)
     std::unordered_map<FileAnalysis const*, std::unique_ptr<SymbolIndex>> indexes;
+    // the extra import paths of the workspace (`--path`, the `python-path` of pyproject.toml)
+    std::vector<std::string> import_paths;
 };
 
 }  // namespace mcp

@@ -98,4 +98,32 @@ std::size_t count_blocking(Array<Diagnostic> const& diagnostics) {
     return count;
 }
 
+bool diagnostic_allowed(Diagnostic const& diagnostic, AnalysisOptions const& options) {
+    String const& code = diagnostic.code;
+    // the overrides of the command line and of pyproject.toml: a dropped code is never reported,
+    // an enabled one is reported whatever the mode is
+    for (String const& disabled: options.disabled_codes) {
+        if (disabled == code) {
+            return false;
+        }
+    }
+    for (String const& enabled: options.enabled_codes) {
+        if (enabled == code) {
+            return true;
+        }
+    }
+    return level_allowed(diagnostic_level(code), options.mode);
+}
+
+Array<Diagnostic> filter_diagnostics(Array<Diagnostic> diagnostics, AnalysisOptions const& options) {
+    Array<Diagnostic> kept;
+    kept.reserve(diagnostics.size());
+    for (Diagnostic const& diagnostic: diagnostics) {
+        if (diagnostic_allowed(diagnostic, options)) {
+            kept.push_back(diagnostic);
+        }
+    }
+    return kept;
+}
+
 }  // namespace lython

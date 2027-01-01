@@ -3,6 +3,8 @@
 
 #include "ast/ops.h"
 #include "ast/visitor.h"
+#include "diagnostics.h"
+#include "mode.h"
 #include "sema/bindings.h"
 #include "sema/builtin.h"
 #include "sema/builtin_stub.h"
@@ -155,6 +157,13 @@ struct SemanticAnalyser: public BaseVisitor<SemanticAnalyser, false, SemaVisitor
     Array<std::unique_ptr<SemaException>> errors;
     Array<StmtNode*>                      nested;
 
+    // the dial of the analysis (src/mode.h, docs/mode.rst): the mode, the features and the code
+    // overrides the caller resolved (the command line, the pyproject.toml of the project, the
+    // `# lython:` pragma of the file, the extension of the file it is read from). Public and set
+    // before `exec`: `sema_error` drops an error whose code it refuses, so one place filters the
+    // whole analysis instead of 101 SEMA_ERROR sites
+    AnalysisOptions options;
+
     // type of the value matched by the pattern being analysed (nullptr when unknown)
     Array<TypeExpr*> match_subjects;
 
@@ -303,6 +312,14 @@ struct SemanticAnalyser: public BaseVisitor<SemanticAnalyser, false, SemaVisitor
     void sema_error(Node* node, lython::CodeLocation const& loc, Args... args) {
         errors.push_back(std::unique_ptr<SemaException>(new T(args...)));
         SemaException* exception = errors[errors.size() - 1].get();
+
+        // the dial (src/diagnostic_codes.h, docs/mode.rst): an error whose code the options drop
+        // is not kept. One place, not the 101 SEMA_ERROR sites: the records never leave the
+        // analyser filtered (SemanticAnalyser::diagnostics filters again)
+        if (!diagnostic_allowed(exception->diagnostic(), options)) {
+            errors.pop_back();
+            return;
+        }
 
         // Populate location info
         exception->set_node(node);

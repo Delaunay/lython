@@ -1,5 +1,6 @@
 #include "cli/commands/tooling.h"
 
+#include "cli/mode_options.h"
 #include "diagnostics_json.h"
 #include "json/json.h"
 #include "lsp/lsp.h"
@@ -267,6 +268,10 @@ argparse::ArgumentParser* McpCmd::parser() {
         .help("additional import path")
         .default_value(std::string(""));
 
+    // the dial (docs/mode.rst): the mode, the features and the code overrides of the analyses of
+    // the workspace
+    add_mode_arguments(p);
+
     return p;
 }
 
@@ -278,6 +283,24 @@ int McpCmd::main(argparse::ArgumentParser const& args) {
     // the extra import path of the tools, as `lython lint --path`
     std::string path = args.get<std::string>("--path");
     workspace.add_import_path(path);
+
+    // the dial of the analyses of the workspace: the extension of each file, the pyproject.toml
+    // of its project and the command line on top (docs/mode.rst). The `=` spellings are read off
+    // the command line of the process (Command::argv, cli.cpp)
+    ModeOptions command_line;
+    try {
+        std::vector<std::string> options_argv(argv.begin(), argv.end());
+        command_line = read_mode_options(options_argv);
+        merge_mode_args(args, command_line);
+    } catch (std::invalid_argument const& error) {
+        std::cerr << error.what() << std::endl;
+        return 2;
+    }
+    workspace.options = resolve_options(String(root.c_str()), command_line);
+    // the source roots of the dial (`--python`, the `python-path` of pyproject.toml)
+    for (String const& root_path: workspace.options.import_paths) {
+        workspace.add_import_path(std::string(root_path.data(), root_path.size()));
+    }
 
     jsonrpc::Dispatcher dispatcher;
     register_transport_methods(dispatcher, jsonrpc::Framing::Line, &workspace);

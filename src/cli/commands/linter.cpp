@@ -2,6 +2,7 @@
 
 #include "ast/nodes.h"
 #include "ast/ops.h"
+#include "cli/mode_options.h"
 #include "diagnostics_json.h"
 #include "lexer/buffer.h"
 #include "lexer/lexer.h"
@@ -15,6 +16,26 @@
 #include <algorithm>
 
 namespace lython {
+
+// the options of the dial of the command line: the `=` spellings and the tokens argparse has no
+// option for are read off the command line of the process (Command::argv, cli.cpp), the ones
+// argparse parsed are merged into them
+static ModeOptions command_mode_options(std::vector<std::string> const& argv,
+                                        argparse::ArgumentParser const& args) {
+    // a copy: the options are erased from the copy the parser was not given, the command's own
+    // argv keeps them (cli.cpp)
+    std::vector<std::string> options_argv(argv.begin(), argv.end());
+    ModeOptions              options;
+    try {
+        options = read_mode_options(options_argv);
+        merge_mode_args(args, options);
+    } catch (std::invalid_argument const& error) {
+        // the same shape as the message the parser gives an option it cannot parse (cli.cpp)
+        std::cerr << error.what() << std::endl;
+        std::exit(2);
+    }
+    return options;
+}
 
 argparse::ArgumentParser* LinterCmd::parser() {
     argparse::ArgumentParser* p = new_parser();
@@ -61,6 +82,8 @@ argparse::ArgumentParser* LinterCmd::parser() {
         .default_value(false)
         .implicit_value(true);
 
+    add_mode_arguments(p);
+
     return p;
 }
 
@@ -77,18 +100,27 @@ int LinterCmd::main(argparse::ArgumentParser const& args) {
 
     std::string file = args.get<std::string>("file");
 
+    // the dial of the analysis (docs/mode.rst): the extension of the file, the pyproject.toml of
+    // its project, the `# lython:` pragma of the file and the command line on top
+    ModeOptions command_line = command_mode_options(argv, args);
+    AnalysisOptions options   = resolve_options(String(file.c_str()), command_line, true);
+
     FileBuffer reader(String(file.c_str()));
     Lexer      lex(reader);
     Parser     parser(lex);
+    // the parser carries the options too: it reads the pragma of the file into them
+    parser.options = options;
 
     Module* mod = parser.parse_module();
+    // the pragma of the file is the mode of the analysis of the module (the parser read it)
+    options = parser.options;
 
     bool quiet  = args.get<bool>("--quiet");
     bool json   = args.get<bool>("--json");
     bool strict = args.get<bool>("--strict");
 
     // the diagnostics of the parser and of sema are one list of records
-    Array<Diagnostic> diagnostics = parser.diagnostics();
+    Array<Diagnostic> diagnostics = parser.filtered_diagnostics();
 
     std::string path = args.get<std::string>("--path");
 
@@ -99,6 +131,10 @@ int LinterCmd::main(argparse::ArgumentParser const& args) {
     // --path: the directory the modules of the program are looked up in
     if (!path.empty()) {
         imports.add_to_path(String(path.c_str()));
+    }
+    // the source roots of the dial (`--python`, the `python-path` of pyproject.toml)
+    for (String const& root: options.import_paths) {
+        imports.add_to_path(root);
     }
     // the modules of the register VM: the ones it has the source of are analysed by sema, the
     // native modules (C++ code) are bound with unknown content
@@ -117,6 +153,8 @@ int LinterCmd::main(argparse::ArgumentParser const& args) {
     };
 
     SemanticAnalyser sema(&imports);
+    // the dial is set before the analysis: `sema_error` drops an error whose code it refuses
+    sema.options = options;
     sema.exec(mod, 0);
     for (Diagnostic const& diagnostic: sema.diagnostics(&lex)) {
         diagnostics.push_back(diagnostic);

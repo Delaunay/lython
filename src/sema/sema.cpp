@@ -7973,7 +7973,10 @@ Array<Diagnostic> SemanticAnalyser::diagnostics(AbstractLexer* lexer) {
     for (auto const& error: errors) {
         diagnostics.push_back(error.get()->diagnostic(SemaErrorPrinter::filename(lexer)));
     }
-    return diagnostics;
+    // the dial again (src/diagnostics.h): `sema_error` already drops what the options refuse, an
+    // error raised outside of it (a direct `errors.push_back`) is filtered here so a record never
+    // leaves the analyser unfiltered
+    return filter_diagnostics(diagnostics, options);
 }
 
 void SemanticAnalyser::show_diagnostic(std::ostream& out, AbstractLexer* lexer) {

@@ -6,6 +6,7 @@
 #include "dependencies/coz_wrap.h"
 #include "lexer/lexer.h"
 #include "logging/logging.h"
+#include "mode.h"
 #include "parser/parsing_error.h"
 #include "utilities/metadata.h"
 #include "utilities/printing.h"
@@ -68,6 +69,13 @@ class Parser {
     Parser(AbstractLexer& lexer): _lex(lexer) { metadata_init_names(); }
 
     Logger& parsinglog = lython::outlog();
+
+    // the dial of the analysis (src/mode.h, docs/mode.rst): the mode, the features and the code
+    // overrides the caller resolved (the command line, the pyproject.toml of the project, the
+    // extension of the file). Public and set before the parse; the parser reads the `# lython:`
+    // pragma of the file into it (Parser::read_pragma). The features themselves are read by the
+    // parser and by sema in the follow up tickets of the epic
+    AnalysisOptions options;
 
     ParsingError&
     parser_kwerror(lython::CodeLocation const& loc, String const& exception, String const& msg) {
@@ -190,6 +198,16 @@ class Parser {
     void       adopt_target(StmtNode* stmt, ExprNode* target);
 
     Optional<Docstring> extract_docstring(Array<StmtNode*>& body);
+    // the pragma of one comment line: the key and its value, false when the line is not one
+    static bool pragma_line(String const& text, String& key, String& value);
+    // the pragma of a text (the comment lines of a module, its docstring): the mode it names,
+    // false when it names none or an unknown one
+    static bool pragma_mode(String const& text, ::lython::Mode& mode);
+    // the pragma of the module: the comments of its body and the ones the parser held for the
+    // statements that follow (parse_module read the leading ones before the parse)
+    void read_pragma(Module* module);
+    // the comment lines at the beginning of the module (the pragma of the file)
+    String leading_comments();
     ExprNode*  parse_string_atom(Node* parent, int depth);
     ExprNode*  parse_joined_string(Node* parent, int depth);
     ExprNode*  parse_formatted_value_string(Node* parent, int depth);
@@ -393,6 +411,11 @@ class Parser {
     // the diagnostics of the parsing errors (in source order): the code of the error kind, the
     // message, the range of the token that was received
     Array<Diagnostic> diagnostics();
+
+    // the diagnostics of the parsing errors the options of the parser keep (src/diagnostics.h):
+    // a code the mode of the analysis drops is not reported. `diagnostics()` gives them all, the
+    // consumers that want the whole set (the language server, the tests of the codes) use it
+    Array<Diagnostic> filtered_diagnostics();
 
     // the diagnostic of a parsing error: its code, its message, the range of the token it
     // received (the one of the node it was parsing otherwise), the file of the lexer

@@ -1,5 +1,6 @@
 #include "cli/commands/format.h"
 
+#include "cli/mode_options.h"
 #include "lexer/buffer.h"
 #include "lexer/lexer.h"
 #include "parser/parser.h"
@@ -60,6 +61,9 @@ argparse::ArgumentParser* FormatCmd::parser() {
         .implicit_value(true)     //
         .help("Do not print the parsed AST when an error occurred");
 
+    // the dial (docs/mode.rst): the mode, the features and the code overrides of the file
+    add_mode_arguments(p);
+
     return p;
 }
 
@@ -67,7 +71,8 @@ void find_regular_files(std::string const&              path,
                         std::vector<std::string> const& extensions,
                         Array<fs::path>&                out);
 bool has_extension(fs::path const& file, std::vector<std::string> const& extensions);
-int  ast_reformat_file(fs::path const& file, bool dump = false, bool inplace = false);
+int  ast_reformat_file(fs::path const& file, bool dump = false, bool inplace = false,
+                       AnalysisOptions const& options = AnalysisOptions());
 
 // The code, read whole: no file stays open (--inplace replaces the file, which Windows refuses for
 // an open file). --fuzz reads the standard input (the descriptor 0: /dev/stdin is POSIX only)
@@ -118,6 +123,18 @@ int FormatCmd::main(argparse::ArgumentParser const& args) {
         return -1;
     }
     bool inplace = args.get<bool>("--inplace");
+    // the dial of the command line (cli/mode_options.h): the `=` spellings are read off the
+    // command line of the process (Command::argv, cli.cpp), the options argparse parsed are
+    // merged into them
+    ModeOptions command_line;
+    try {
+        std::vector<std::string> options_argv(argv.begin(), argv.end());
+        command_line = read_mode_options(options_argv);
+        merge_mode_args(args, command_line);
+    } catch (std::invalid_argument const& error) {
+        std::cerr << error.what() << std::endl;
+        return -1;
+    }
     if (inplace && (!ast || args.get<bool>("--fuzz"))) {
         std::cout << "--inplace reformats files with the AST (not with --tokens or --fuzz)"
                   << std::endl;
@@ -135,7 +152,10 @@ int FormatCmd::main(argparse::ArgumentParser const& args) {
 
     for (auto const& path: regular_files) {
         if (ast) {
-            result += ast_reformat_file(path, dump, inplace);
+            // the options of the file: its extension, the pyproject.toml of its project and the
+            // command line on top
+            AnalysisOptions options = resolve_options(String(path.generic_string().c_str()), command_line);
+            result += ast_reformat_file(path, dump, inplace, options);
         } else {
             result += tok_reformat_file(path);
         }
@@ -221,12 +241,15 @@ static bool write_atomically(fs::path const& file, String const& content) {
     return true;
 }
 
-int ast_reformat_file(fs::path const& file, bool dump, bool inplace) {
+int ast_reformat_file(fs::path const& file, bool dump, bool inplace, AnalysisOptions const& options) {
     std::cout << "reformat: " << file << std::endl;
 
     Unique<AbstractBuffer> reader = open_source(file);
     Lexer                  lex(*reader.get());
     Parser                 parser(lex);
+    // the parser carries the options of the file (docs/mode.rst): it reads the `# lython:` pragma
+    // of the file into them
+    parser.options = options;
     std::unique_ptr<Module> owner(parser.parse_module());
     Module*                 mod = owner.get();
     parser.show_diagnostics(std::cout);

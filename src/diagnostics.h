@@ -24,7 +24,9 @@
 //
 
 #include "ast/nodes.h"
+#include "diagnostic_codes.h"
 #include "dtypes.h"
+#include "mode.h"
 
 namespace lython {
 
@@ -104,5 +106,21 @@ struct Diagnostic {
 // the diagnostics that stop the program (the errors), and how many of them there are
 bool        has_blocking(Array<Diagnostic> const& diagnostics);
 std::size_t count_blocking(Array<Diagnostic> const& diagnostics);
+
+// Is a diagnostic reported under these options?
+//
+// A code the command line dropped (`--disable-code`) is never reported; a code it enabled
+// (`--enable-code`) always is; otherwise the level of the code (src/diagnostic_codes.h) decides:
+// `python` keeps the core, `gradual` adds the type diagnostics, `lython` adds the lython only
+// rules. A code the table does not know is core, so a new code is reported by every mode.
+//
+// The dial is an analysis choice: sema drops what this refuses (SemanticAnalyser::sema_error) and
+// `SemanticAnalyser::diagnostics` filters again, so a record never leaves the analyser unfiltered.
+// A consumer that wants the records a mode drops (the LSP quickfix of a code the mode refuses)
+// keeps them itself and filters at its own boundary -- `--disable-code` is a display choice.
+bool diagnostic_allowed(Diagnostic const& diagnostic, AnalysisOptions const& options);
+
+// the diagnostics of `diagnostics` that `diagnostic_allowed` keeps, in the order they came
+Array<Diagnostic> filter_diagnostics(Array<Diagnostic> diagnostics, AnalysisOptions const& options);
 
 }  // namespace lython

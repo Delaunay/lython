@@ -1,4 +1,5 @@
 #include "parser/parser.h"
+#include "diagnostics.h"
 #include "utilities/recursion.h"
 #include "lexer/literals.h"
 #include "utilities/unicode.h"
@@ -22,6 +23,17 @@
     }
 
 namespace lython {
+
+// whether a code is already in the list of the options (Array has no `contains`)
+template <typename T>
+static bool in_list(Array<T> const& list, String const& value) {
+    for (T const& item: list) {
+        if (item == value) {
+            return true;
+        }
+    }
+    return false;
+}
 
 // counts the nesting of a recursive parsing function (Parser::expression_depth, nesting_depth)
 struct ParserDepthGuard {
@@ -234,6 +246,14 @@ Module* Parser::parse_module() {
     Module* module   = new Module(NodeIds::next());
     module->class_id = meta::type_id<Module>();
 
+    // the `# lython:` pragma of the file is read off the leading comments before the parse: the
+    // mode it names is the mode of the analysis of this module (docs/mode.rst). The comments of
+    // the module are read again after it (the docstring is a pragma too)
+    ::lython::Mode pragma;
+    if (Parser::pragma_mode(leading_comments(), pragma)) {
+        options.mode = pragma;
+    }
+
     // the sequence is closed whatever happens: the nodes of a module that failed to parse
     // keep their ids, the ones built after the parse (by the passes) get none
     struct CloseIds {
@@ -262,7 +282,143 @@ Module* Parser::parse_module() {
     }
 
     parse_to_module(module);
+    // the pragma of the docstring (a comment before the docstring was read above): the mode it
+    // names wins over the one of the leading comments
+    ::lython::Mode doc_pragma;
+    if (module->docstring.has_value() && Parser::pragma_mode(String(module->docstring.value().data(),
+                                                                  module->docstring.value().size()),
+                                                            doc_pragma)) {
+        options.mode = doc_pragma;
+    }
+    read_pragma(module);
     return module;
+}
+
+// ---------------------------------------------
+// The `# lython:` pragma of a file (docs/mode.rst)
+// ---------------------------------------------
+
+// One pragma line: `# lython: mode=gradual`, `# lython: features=xml,ifexp`,
+// `# lython: disable=E-type-arity`. The text is the comment as the lexer keeps it (with or
+// without its `#`), the docstring of the module is one too. The key is the first word after
+// `lython:`, the value the rest of the line
+bool Parser::pragma_line(String const& text, String& key, String& value) {
+    std::size_t at = 0;
+    auto        spaces = [&](std::size_t from) {
+        while (from < text.size() && (text[from] == ' ' || text[from] == '\t')) {
+            from += 1;
+        }
+        return from;
+    };
+
+    at = spaces(0);
+    if (at < text.size() && text[at] == '#') {
+        at = spaces(at + 1);
+    }
+    // the marker: `lython:` (the comment of a docstring may be any text)
+    if (text.compare(at, 7, "lython:") != 0) {
+        return false;
+    }
+    at = spaces(at + 7);
+    // the key: the word up to the `=`
+    std::size_t const equal = text.find('=', at);
+    if (equal == String::npos) {
+        return false;
+    }
+    key   = text.substr(at, equal - at);
+    value = text.substr(equal + 1);
+    // the spaces of both ends are dropped
+    std::size_t const key_end = key.find_last_not_of(" \t");
+    key = key_end != String::npos ? key.substr(0, key_end + 1) : String();
+    std::size_t const value_begin = spaces(0);
+    std::size_t const value_end   = value.find_last_not_of(" \t\r");
+    value = value_begin < value.size() && value_end != String::npos
+                ? value.substr(value_begin, value_end + 1 - value_begin)
+                : String();
+    return !key.empty();
+}
+
+bool Parser::pragma_mode(String const& text, ::lython::Mode& mode) {
+    // the lines of a text: the comment lines of a module, the docstring of one (a line of it)
+    std::size_t at = 0;
+    while (at <= text.size()) {
+        std::size_t const end  = text.find('\n', at);
+        String       line      = end == String::npos ? text.substr(at) : text.substr(at, end - at);
+        String       key, value;
+        if (pragma_line(line, key, value) && key == "mode") {
+            return mode_by_name(value, mode);
+        }
+        if (end == String::npos) {
+            break;
+        }
+        at = end + 1;
+    }
+    return false;
+}
+
+// The comment lines at the beginning of the module: the comments the parser held for the
+// statements of its body (the ones before the first statement, the docstring included) and the
+// ones it holds for the statements that follow the body. The docstring itself is not one of them
+// (it is a statement of its own, Module::docstring)
+String Parser::leading_comments() {
+    String text;
+    auto   add = [&](Comment* comment) {
+        if (comment == nullptr) {
+            return;
+        }
+        String const line(comment->comment.data(), comment->comment.size());
+        if (!text.empty()) {
+            text += String("\n");
+        }
+        text += line;
+    };
+
+    for (StmtNode* stmt: _pending_comments) {
+        add(stmt->comment);
+    }
+    return text;
+}
+
+// The pragma of the module: the comments of its body and the ones the parser held for the
+// statements that follow. parse_module read the leading ones before the parse, this reads them
+// again after it so that a pragma after the docstring is found too
+void Parser::read_pragma(Module* /*module*/) {
+    String const text = leading_comments();
+    // the mode of the module: the pragma of the comments, then the one of the docstring
+    ::lython::Mode mode;
+    if (Parser::pragma_mode(text, mode)) {
+        options.mode = mode;
+    }
+    // the features and the code overrides of the pragma: the lines of the text, one pragma each
+    std::size_t at = 0;
+    while (at <= text.size()) {
+        std::size_t const end  = text.find('\n', at);
+        String       line      = end == String::npos ? text.substr(at) : text.substr(at, end - at);
+        String       key, value;
+        if (pragma_line(line, key, value)) {
+            if (key == "features") {
+                for (String const& name: split(',', value)) {
+                    options.features.enable(name);
+                }
+            } else if (key == "disable") {
+                for (String const& code: split(',', value)) {
+                    if (!in_list(options.disabled_codes, code)) {
+                        options.disabled_codes.push_back(code);
+                    }
+                }
+            } else if (key == "enable") {
+                for (String const& code: split(',', value)) {
+                    if (!in_list(options.enabled_codes, code)) {
+                        options.enabled_codes.push_back(code);
+                    }
+                }
+            }
+        }
+        if (end == String::npos) {
+            break;
+        }
+        at = end + 1;
+    }
 }
 
 Array<Diagnostic> Parser::diagnostics() {
@@ -273,6 +429,8 @@ Array<Diagnostic> Parser::diagnostics() {
     }
     return diagnostics;
 }
+
+Array<Diagnostic> Parser::filtered_diagnostics() { return filter_diagnostics(diagnostics(), options); }
 
 Diagnostic Parser::diagnostic(ParsingError const& error) {
     return ParsingErrorPrinter::diagnostic_of(error, _lex.file_name());
