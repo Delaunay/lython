@@ -35,8 +35,11 @@ String entry_directory(SourceIndex const& index) {
     return slash == String::npos ? String() : entry_file.substr(0, slash);
 }
 
-// the file a module is looked up in, the way ImportLib does it (the directory of the entry file
-// first, then the import paths): empty when there is no such file
+// the file a module is looked up in: the directory of the entry file first, then the import paths
+// of the index's own import library. A file the index is not allowed to read (`SourceIndex::allows`,
+// the confinement of the MCP server: `--root`) is not returned -- the module is not found rather
+// than read from outside. The working directory is **not** one of the paths: the server runs
+// wherever it was started, and a module of that directory is not a module of its root
 String resolve_module(SourceIndex const& index, String const& module, String const& entry_dir) {
     namespace fs = std::filesystem;
 
@@ -53,10 +56,20 @@ String resolve_module(SourceIndex const& index, String const& module, String con
         } else {
             path += ".py";
         }
-        if (fs::exists(fs::path(path.c_str()), err)) {
-            return path;
+        if (!fs::exists(fs::path(path.c_str()), err)) {
+            return String();
         }
-        return String();
+        // the file the module would be read from: a symbolic link is followed (weakly_canonical),
+        // so a link inside a directory the index may read that points out of it is not read either
+        std::error_code resolved;
+        fs::path        target = fs::weakly_canonical(fs::path(path.c_str()), resolved);
+        if (!resolved) {
+            path = target.generic_string();
+        }
+        if (!index.allows(std::string(path.data(), path.size()))) {
+            return String();
+        }
+        return path;
     };
 
     String found = in(entry_dir);
@@ -71,7 +84,7 @@ String resolve_module(SourceIndex const& index, String const& module, String con
             return found;
         }
     }
-    return in(".");
+    return String();
 }
 
 // the name a definition node binds: the name of a FunctionDef / ClassDef, the name of a Name
@@ -860,7 +873,7 @@ Location Location::of(CommonAttributes const* node) {
 
 Location Location::of(Node const* node) { return of(DiagnosticRange::attributes(node)); }
 
-SourceIndex::SourceIndex(): imports(std::make_unique<ImportLib>()) {}
+SourceIndex::SourceIndex() = default;
 
 SourceIndex::~SourceIndex() {
     // the analysers first: they refer to the nodes of the modules
@@ -870,7 +883,7 @@ SourceIndex::~SourceIndex() {
     }
     // the import library of the index goes first: it holds the modules it parsed, and those are
     // the ModuleSource objects freed below (it does not free them: the index owns them)
-    imports.reset();
+    import_library.reset();
     for (ModuleSource* source: modules_) {
         delete source->mod;
         delete source->lex;
@@ -908,7 +921,7 @@ ModuleSource* SourceIndex::load(String file, String name) {
     read_source_lines(*source, file);
 
     if (source->mod != nullptr) {
-        source->sema = new SemanticAnalyser(imports.get());
+        source->sema = new SemanticAnalyser(import_library.get());
         try {
             source->sema->exec(source->mod, 0);
             // the flags of the analysis of the module: sema clears `dynamic_names` /
@@ -1044,15 +1057,20 @@ bool SourceIndex::load_imports() {
                 return;
             }
 
+            // the file the module is looked up in: the directory of the entry file, then the
+            // import paths. A file the index is not allowed to read (a symbolic link out of the
+            // root, a module of a directory outside it) is a module that was not found, never a
+            // module read from outside the workspace
             String path = resolve_module(*this, module, entry_dir);
-            if (path.empty() || loaded.find(path) != loaded.end()) {
-                if (path.empty()) {
-                    skipped[module] = true;
-                    complete        = false;
-                    String note     = source->file + ": `" + module + "` was not found";
-                    notes.push_back(note);
-                    import_notes.push_back(note);
-                }
+            if (path.empty()) {
+                skipped[module] = true;
+                complete        = false;
+                String note     = source->file + ": `" + module + "` was not found";
+                notes.push_back(note);
+                import_notes.push_back(note);
+                return;
+            }
+            if (loaded.find(path) != loaded.end()) {
                 return;
             }
             if (depth >= MAX_IMPORT_DEPTH) {

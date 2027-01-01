@@ -68,9 +68,13 @@ Workspace::Workspace(std::string root): root_dir(std::move(root)) {
 }
 
 void Workspace::add_import_path(std::string const& path) {
-    if (!path.empty()) {
-        ImportLib::instance()->add_to_path(String(path.c_str()));
+    if (path.empty()) {
+        return;
     }
+    // the analysis cache looks its imports up through the process wide library, the source indexes
+    // through their own (see `import_search`): both are given the path
+    ImportLib::instance()->add_to_path(String(path.c_str()));
+    import_paths.push_back(path);
 }
 
 std::vector<std::string> Workspace::python_files() const {
@@ -281,6 +285,13 @@ FileAnalysis const& Workspace::analyse(std::string const& path, std::string& con
     return entry.analysis;
 }
 
+// the canonical path of a directory, empty when it cannot be resolved
+fs::path canonical_dir(std::string const& path) {
+    std::error_code error;
+    fs::path        canonical = fs::weakly_canonical(fs::path(path), error);
+    return error ? fs::path() : canonical;
+}
+
 // the index of `path`: built on the first use, kept beside the analysis it was built from and
 // rebuilt whenever that analysis is redone
 SymbolIndex const& Workspace::symbol_index(std::string const& path) {
@@ -338,8 +349,11 @@ std::unique_ptr<tooling::SourceIndex> Workspace::index(std::string const& path) 
     if (!analysis.ok()) {
         throw std::runtime_error(analysis.error);
     }
-    if (!analysis.parsed) {
-        throw std::runtime_error("the file has syntax errors, its names cannot be traced");
+    if (analysis.mod == nullptr) {
+        // no module at all (a read error, an input nested too deeply): there is nothing to index.
+        // A file that *parsed with errors* is indexed: sema never ran on it, so its symbol table
+        // holds the names its statements bind and the answer says so ("error": true)
+        throw std::runtime_error(analysis.error);
     }
 
     // the path the index reads: the confined one, so the imports of the file are looked up next to
@@ -347,31 +361,54 @@ std::unique_ptr<tooling::SourceIndex> Workspace::index(std::string const& path) 
     std::string confined;
     analyse(path, confined);
 
-    // the hooks of the import library of the workspace, the ones of `lython lint`: the modules the
+    std::unique_ptr<tooling::SourceIndex> index = std::make_unique<tooling::SourceIndex>();
+
+    // the hooks of the import library of the index, the ones `lython lint` sets: the modules the
     // runtime provides are bound with unknown content, and the modules of the host are read from
-    // its own source. They are set once per workspace, on the import library of every index it
-    // builds (the process wide `ImportLib::instance()` is not touched)
-    if (ImportLib& hooks = imports(); hooks.runtime_module == nullptr) {
-        // the modules the runtime provides have no source the index could read: an `import sys` is
-        // a module of unknown content, not a ModuleNotFoundError
-        hooks.runtime_module = [](String const& name) {
-            return rvm::provides_module(std::string(name.c_str()));
-        };
-        // the modules of the host (the standard library of the register VM, its frozen modules) are
-        // read the way `lython lint` reads them, so the names they bind are known
-        hooks.read_source = [](String const& name) {
-            ImportLib::ModuleSource source;
-            std::string             code;
-            std::string             file;
-            if (rvm::module_source(std::string(name.c_str()), code, file)) {
-                source.code = String(code.c_str());
-                source.file = String(file.c_str());
-            }
-            return source;
-        };
+    // its own source. The index has its own import library (it owns the modules it parses), so the
+    // hooks are set on it and the process wide `ImportLib::instance()` is not touched
+    ImportLib& hooks = index->imports();
+    hooks.runtime_module = [](String const& name) {
+        return rvm::provides_module(std::string(name.c_str()));
+    };
+    hooks.read_source = [](String const& name) {
+        ImportLib::ModuleSource source;
+        std::string             code;
+        std::string             file;
+        if (rvm::module_source(std::string(name.c_str()), code, file)) {
+            source.code = String(code.c_str());
+            source.file = String(file.c_str());
+        }
+        return source;
+    };
+
+    // the imports of the index are looked up in the root and in the extra import paths of the
+    // server (`lython mcp --path`), as `Workspace::file` looks them up for the analysis cache: a
+    // file of a subdirectory of the root imports its own package whatever directory the server was
+    // started in. The PYTHONPATH of the process stays an import path too (the operator configured
+    // it), see docs/mcp.rst
+    for (std::string const& search: import_search()) {
+        index->add_import_path(String(search.c_str()));
     }
 
-    std::unique_ptr<tooling::SourceIndex> index = std::make_unique<tooling::SourceIndex>();
+    // the modules the index reads are confined to the root, as the paths it is asked for are: a
+    // symbolic link inside it that points out of it (`import evil` of `root/evil.py -> ../out.py`)
+    // is not read, and the module is recorded as not found rather than answered from outside
+    fs::path base = canonical_dir(root_dir);
+    index->set_guard([base](std::string const& file) {
+        if (base.empty()) {
+            return true;
+        }
+        std::error_code error;
+        fs::path        target = fs::weakly_canonical(fs::path(file), error);
+        if (error) {
+            target = fs::path(file);
+        }
+        std::string const text     = target.generic_string();
+        std::string const root     = base.generic_string();
+        return text == root || text.compare(0, root.size() + 1, root + "/") == 0;
+    });
+
     if (index->load(String(confined.c_str())) == nullptr) {
         throw std::runtime_error("cannot read " + path);
     }
@@ -380,6 +417,25 @@ std::unique_ptr<tooling::SourceIndex> Workspace::index(std::string const& path) 
     index->collect();
     // the index owns its modules, so it is moved out: one per request, freed by its caller
     return index;
+}
+
+// the directories the index of a file looks its imports up in: the root and the extra import paths
+// of the server
+std::vector<std::string> Workspace::import_search() const {
+    std::vector<std::string> search;
+    for (std::string const& path: import_paths) {
+        if (!path.empty()) {
+            search.push_back(path);
+        }
+    }
+    // the root itself, canonically: the index resolves a symbolic link before it reads the file,
+    // so an uncanonical root would miss a module of a root that is reached through a link
+    fs::path canonical = canonical_dir(root_dir);
+    std::string root = canonical.empty() ? root_dir : canonical.generic_string();
+    if (std::find(search.begin(), search.end(), root) == search.end()) {
+        search.push_back(root);
+    }
+    return search;
 }
 
 Workspace::~Workspace() {

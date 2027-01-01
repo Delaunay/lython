@@ -16,7 +16,8 @@ The server runs on `tests/mcp/proj` (`--root`), so the fixture of the usage trac
   id 8  tools/call unused on the fixture: the definitions nothing refers to
   id 9  tools/call with a `depth` out of the range of the query: an isError result, not a protocol
         error (the query bounds `depth` to 1..5)
-  id 10 tools/call of an unknown tool: an isError result (the method exists, the tool does not)
+  id 10 tools/call with a `max_results` of 0: an isError result (the bound is at least 1)
+  id 11 tools/call of an unknown tool: an isError result (the method exists, the tool does not)
 
 The paths outside the workspace are not asked for here: `diagnostics` already answers them (the
 ctest `lython_mcp`), and the confinement of a path is the one of `Workspace::file`, which the
@@ -49,7 +50,9 @@ MESSAGES = [
     '"arguments":{"file":"trace.py"}}}',
     '{"jsonrpc":"2.0","id":9,"method":"tools/call","params":{"name":"callers",'
     '"arguments":{"file":"trace.py","function":"target","depth":9}}}',
-    '{"jsonrpc":"2.0","id":10,"method":"tools/call","params":{"name":"no_such_tool",'
+    '{"jsonrpc":"2.0","id":10,"method":"tools/call","params":{"name":"find_definition",'
+    '"arguments":{"file":"trace.py","symbol":"target","max_results":0}}}',
+    '{"jsonrpc":"2.0","id":11,"method":"tools/call","params":{"name":"no_such_tool",'
     '"arguments":{}}}',
 ]
 

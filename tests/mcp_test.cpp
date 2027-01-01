@@ -25,10 +25,19 @@ using namespace lython::mcp;
 namespace {
 
 // the fixture of the `lython_mcp` ctest: one clean file, one that does not parse, one importing a
-// module that is not there, the package module `outline` and `show` read and the fixture of the
-// usage tracing tools (`trace.py`)
+// module that is not there, the package module `outline` and `show` read, the fixture of the usage
+// tracing tools (`trace.py`) and the fixture of the bound on the source line (`long_line.py`)
 std::string fixture_root() {
     return (fs::path(LY_MCP_FIXTURE) / "proj").generic_string();
+}
+
+// a copy of the fixture under the temporary directory: the cases that write into the root of the
+// tools (the file of a long line, a symbolic link out of it) copy it first, so the tree of the
+// source stays the one the `lython_mcp` ctest reads
+std::string fixture_copy(char const* name) {
+    std::string root = scratch_root(name);
+    fs::copy_directory(fs::path(fixture_root()), fs::path(root));
+    return root;
 }
 
 // a root of its own, under the temporary directory: `name` is removed and made again, so a run
@@ -43,6 +52,17 @@ std::string scratch_root(char const* name) {
 void write_file(std::string const& path, std::string const& text) {
     std::ofstream out(path, std::ios::binary);
     out << text;
+}
+
+// the number of UTF-8 characters of a text (the continuation bytes of a sequence are not counted)
+std::size_t utf8_length(std::string const& text) {
+    std::size_t count = 0;
+    for (unsigned char byte: text) {
+        if ((byte & 0xC0) != 0x80) {
+            count += 1;
+        }
+    }
+    return count;
 }
 
 // the codes of a list of records, in order
@@ -288,7 +308,7 @@ TEST_CASE("MCP_workspace") {
     SECTION("every .py / .ly file of the root is walked") {
         Workspace workspace(fixture_root());
         std::vector<std::string> files = workspace.python_files();
-        REQUIRE(files == std::vector<std::string>{"clean.py", "import.py", "pkg/mod.py",
+        REQUIRE(files == std::vector<std::string>{"clean.py", "import.py", "long_line.py", "pkg/mod.py",
                                                   "syntax.py", "trace.py"});
     }
 }
@@ -330,6 +350,8 @@ TEST_CASE("MCP_tool_diagnostics") {
         REQUIRE_FALSE(result.is_error);
         REQUIRE(result.summary == "2 error(s), 0 warning(s)");
         // the five files of the fixture: clean.py, import.py, pkg/mod.py, syntax.py and trace.py
+        // (long_line.py is the fixture of the bound on the source line of the tools, and the case
+        // that reads it copies the fixture first: the tree of the source keeps five files)
         REQUIRE(result.structured.find("files")->as_int() == 5);
         // nothing was skipped: the summary of a complete walk stays the one of the records
         REQUIRE(result.structured.find("skipped")->as_array().empty());
@@ -530,6 +552,10 @@ TEST_CASE("MCP_usage_tracing_tools") {
         REQUIRE(member_text(uses[0], "enclosing") == "middle");
         REQUIRE(member_text(uses[0], "line") == "    target(1)");
         REQUIRE(uses[0].find("resolved")->as_bool());
+        // the tail: one use, one definition, the answer holds it all, so it is not truncated
+        REQUIRE(member_array(result.structured, "uses").size() == 1);
+        REQUIRE(result.structured.find("total")->as_int() == 1);
+        REQUIRE_FALSE(result.structured.find("truncated")->as_bool());
 
         // a name the symbol table does not have is required, not optional
         ToolResult missing = tool_find_references(
@@ -627,6 +653,121 @@ TEST_CASE("MCP_usage_tracing_tools") {
                 workspace, json::parse(R"({"file": "nope.py", "symbol": "x"})"));
         REQUIRE(missing.is_error);
         REQUIRE(member_text(missing.structured, "message").find("nope.py") != std::string::npos);
+    }
+
+    SECTION("the source line is bounded on a character boundary") {
+        // a copy of the fixture: the file of the long line is written here, the tree of the source
+        // is not touched
+        std::string root = fixture_copy("lython_mcp_tool_long_line");
+        Workspace   copy(root);
+        // tests/mcp/proj/long_line.py: the use of `wide` is on a line of 300 characters (600 bytes,
+        // every one of them two bytes long), so the answer holds 200 of them and `...` is appended.
+        // The cut is made on a character boundary: the text is valid UTF-8 and holds 203 characters
+        // (200 + the three of `...`)
+        ToolResult result = tool_find_references(
+                copy, json::parse(R"({"file": "long_line.py", "symbol": "wide", "kind": "call"})"));
+
+        REQUIRE_FALSE(result.is_error);
+        json::Array const& uses = member_array(result.structured, "uses");
+        REQUIRE(uses.size() == 1);
+        std::string const line = member_text(uses[0], "line");
+        REQUIRE(line.size() > 200);
+        REQUIRE(line.find("...") != std::string::npos);
+        // 200 characters of the line, then the three of the marker: 203 in all
+        REQUIRE(utf8_length(line) == 203);
+        REQUIRE(line.compare(0, 11, "    wide(1)") == 0);
+        REQUIRE(line.compare(line.size() - 3, 3, "...") == 0);
+
+        fs::remove_all(root);
+    }
+
+    SECTION("the imports of the index are confined to the root") {
+        // a root of its own: `a.py` imports `b`, which is a symbolic link to a file outside it
+        std::string root = scratch_root("lython_mcp_tool_import_escape");
+        fs::path    out  = fs::temp_directory_path() / "lython_mcp_tool_outside.py";
+        fs::remove(out);
+        write_file(out.generic_string(), "SECRET_TOKEN = \"hunter2-outside-root\"\n");
+        fs::path link = fs::path(root) / "b.py";
+        fs::remove(link);
+        fs::create_symlink(out, link);
+        write_file(root + "/a.py", "import b\n\nx = b.SECRET_TOKEN\n");
+
+        // the working directory is not one of the import paths either: a module of the directory the
+        // server was started in is not a module of the root
+        std::string const here = fs::current_path().generic_string();
+        write_file(here + "/lython_mcp_cwd_module.py", "CWD_TOKEN = \"from-the-cwd\"\n");
+        write_file(root + "/c.py", "import lython_mcp_cwd_module\n\ny = 1\n");
+
+        Workspace workspace(root);
+        ToolResult result = tool_find_references(
+                workspace, json::parse(R"({"file": "a.py", "symbol": "x"})"));
+
+        REQUIRE_FALSE(result.is_error);
+        // the link out of the root is not read: the import is a module that was not found, and no
+        // line of the file outside the root reaches the answer
+        json::Array const& notes = member_array(result.structured, "unresolved");
+        bool              noted = false;
+        for (json::Value const& note: notes) {
+            REQUIRE(note.is_string());
+            REQUIRE(note.as_string().find("`b` was not found") != std::string::npos);
+            noted = true;
+        }
+        REQUIRE(noted);
+        std::string const dump = json::dump(result.structured);
+        REQUIRE(dump.find("hunter2-outside-root") == std::string::npos);
+
+        // a module of the working directory is not read either
+        ToolResult cwd = tool_find_definition(
+                workspace, json::parse(R"({"file": "c.py", "symbol": "CWD_TOKEN"})"));
+        REQUIRE_FALSE(cwd.is_error);
+        REQUIRE(member_array(cwd.structured, "definitions").empty());
+        // the note says the module was not found, whatever directory it sits in
+        bool cwd_noted = false;
+        for (json::Value const& note: member_array(cwd.structured, "unresolved")) {
+            cwd_noted = cwd_noted ||
+                        note.as_string().find("`lython_mcp_cwd_module` was not found") !=
+                        std::string::npos;
+        }
+        REQUIRE(cwd_noted);
+
+        fs::remove(link);
+        fs::remove(out);
+        fs::remove(here + "/lython_mcp_cwd_module.py");
+        fs::remove_all(root);
+    }
+
+    SECTION("the imports of the index are looked up in the root and in the import paths") {
+        // a root of its own with a package in a subdirectory: `pkg/inner.py` is imported by
+        // `pkg/outer.py`, and the server was started in another directory
+        std::string root = scratch_root("lython_mcp_tool_import_paths");
+        fs::create_directories(fs::path(root) / "pkg");
+        write_file(root + "/pkg/inner.py", "INNER = 1\n");
+        write_file(root + "/pkg/outer.py", "import pkg.inner\n\nuse = pkg.inner.INNER\n");
+
+        // the extra import path of the server (`lython mcp --path`): a module of it is read
+        std::string extra = scratch_root("lython_mcp_tool_import_extra");
+        write_file(extra + "/extra.py", "EXTRA = 1\n");
+        write_file(root + "/uses_extra.py", "import extra\n\nuse = extra.EXTRA\n");
+
+        Workspace workspace(root);
+        workspace.add_import_path(extra);
+
+        ToolResult result = tool_find_definition(
+                workspace, json::parse(R"({"file": "pkg/outer.py", "symbol": "INNER"})"));
+        REQUIRE_FALSE(result.is_error);
+        json::Array const& definitions = member_array(result.structured, "definitions");
+        REQUIRE(definitions.size() == 1);
+        REQUIRE(member_text(definitions[0], "name") == "INNER");
+
+        ToolResult path = tool_find_definition(
+                workspace, json::parse(R"({"file": "uses_extra.py", "symbol": "EXTRA"})"));
+        REQUIRE_FALSE(path.is_error);
+        json::Array const& extra_definitions = member_array(path.structured, "definitions");
+        REQUIRE(extra_definitions.size() == 1);
+        REQUIRE(member_text(extra_definitions[0], "name") == "EXTRA");
+
+        fs::remove_all(root);
+        fs::remove_all(extra);
     }
 }
 

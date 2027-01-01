@@ -145,9 +145,9 @@ local ``x`` inside a function is not the ``x`` of the module that shadows it, an
 (``{"symbol": "pkg.mod.C.x"}``), which is what ``outline`` and ``show`` answer for.
 
 A type sema does not know is ``"unknown"``. A file that did not parse is an ``isError`` result
-naming the first record of the parser: sema never ran on it, so its names have no type. A ``file``
-given without a position and without a ``symbol`` is an ``isError`` result asking for
-``'line'/'col' or 'symbol'``.
+naming the first record of the parser: sema never ran on it, so its names have no type (the usage
+tracing tools answer it too, with ``"error": true``; see below). A ``file`` given without a
+position and without a ``symbol`` is an ``isError`` result asking for ``'line'/'col' or 'symbol'``.
 
 The usage tracing tools
 -----------------------
@@ -173,8 +173,15 @@ loaded (``"trace.py: `nope` was not found"``), a module the runtime provides wit
 notes are the contract of the answer: **the answer may be incomplete, and it says so**. A tool never
 drops a name it could not resolve silently.
 
-The source line a use is on and the arguments of a call site are bounded to 200 characters (``...``
-is appended): one pathological line does not blow the reply.
+A file that parsed with **syntax errors** is indexed too, and its answer carries ``"error": true``
+beside that tail: sema never ran on it, so its symbol table holds the names its statements bind and
+nothing more. The answer is not an ``isError`` result -- the query did answer, out of the part of
+the file that parses -- but a consumer must read the flag: the names of a file with syntax errors
+are the ones its statements bind, not the ones the program has.
+
+The source line a use is on and the arguments of a call site are bounded to 200 **characters**
+(``...`` is appended, and the cut lands on a character boundary, so the text stays valid UTF-8):
+one pathological line does not blow the reply.
 
 ``find_definition``
 ~~~~~~~~~~~~~~~~~~~
@@ -280,10 +287,11 @@ code                                        when
                                              not a string
 =========================================== =====================================================
 
-A tool that cannot answer (a parameter of the wrong type, a path outside the root, a file that
-cannot be read, a position outside every name, an unknown symbol, a file that did not parse) is an
-``isError`` result, not one of those codes: the client reads the message, it does not retry the
-call.
+A tool that cannot answer (a parameter of the wrong type or of the wrong size -- ``max_results`` is
+between 1 and 500, ``depth`` between 1 and 5 --, a path outside the root, a file that cannot be
+read, a position outside every name, an unknown symbol) is an ``isError`` result, not one of those
+codes: the client reads the message, it does not retry the call. A file that parsed with syntax
+errors is not one of them: it answers with ``"error": true``.
 
 The analysis cache
 ------------------
@@ -296,14 +304,14 @@ only.
 
 The modules of the root are analysed by the server, never through ``ImportLib``: its ``importfile``
 keeps one ``SemanticAnalyser`` per imported module for the life of the process, so a long lived
-server would leak one analyser per import per file. The modules the root's files *import* do go
-through it, which parses and analyses them once and keeps them: a known, bounded cost.
+server would leak one analyser per import per file.
 
-The usage tracing tools are the exception: each call builds its own ``SourceIndex``, which owns its
-modules and frees them when the call ends (the analysers first, then the modules). It has its own
-``ImportLib`` too, so the modules it loads are never parsed a second time and never freed by the
-process wide cache; the hooks of that library (the modules the runtime provides, the source of the
-modules of the host) are set once per workspace, as ``lython lint`` sets them.
+The usage tracing tools build their own ``SourceIndex`` per call, which owns its modules and frees
+them when the call ends (the analysers first, then the modules). The index has its **own**
+``ImportLib``, so the modules it loads are the modules of the index: they are never parsed a second
+time, never kept by the process wide cache and never leak one analyser per import. The hooks of
+that library (the modules the runtime provides, the source of the modules of the host) are set on
+it, as ``lython lint`` sets them on the process wide one; ``ImportLib::instance()`` is not touched.
 
 The path confinement
 --------------------
@@ -311,8 +319,15 @@ The path confinement
 A path is resolved against ``--root`` and must stay under it: an absolute path, and any ``..``
 escaping the root, are refused with ``path is outside the workspace: <path>``. The refusal is kept
 as the entry of that path, so the second call answers it from the cache without resolving the path
-again. The root itself is added to the import paths, so the files of the root import each other
-wherever the server was started.
+again.
+
+The confinement reaches the imports of the source indexes too. The index of a file looks the
+modules it imports up in the directory of that file, then in the extra import paths of the server
+(``--path``), then in the root itself -- the working directory is **not** one of them: a module of
+the directory the server was started in is not a module of its root. A symbolic link is resolved
+before it is read, so a link inside the root that points out of it is not read either; the module
+is recorded as not found (``"a.py: `b` was not found"`` under ``unresolved``) rather than answered
+from outside the workspace.
 
 What is not implemented
 -----------------------

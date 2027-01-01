@@ -266,21 +266,49 @@ std::string expr_text(ExprNode const* node) {
     return node == nullptr ? std::string() : text_of(node);
 }
 
+// the number of UTF-8 characters of a text (the continuation bytes of a sequence are not counted)
+std::size_t text_length(std::string const& text) {
+    std::size_t count = 0;
+    for (unsigned char byte: text) {
+        if ((byte & 0xC0) != 0x80) {
+            count += 1;
+        }
+    }
+    return count;
+}
+
 // the text of one line of a query answer: the `line` of a use and the `arguments` of a call site
-// are the source of the file, and one pathological line must not blow the reply
+// are the source of the file, and one pathological line must not blow the reply. The bound counts
+// **characters**, not bytes, and the cut lands on a character boundary: a byte count would cut a
+// line of non-ASCII text inside a UTF-8 sequence, and half of a character is not a string a JSON
+// client can read
 std::string bounded_text(std::string const& text, std::size_t limit = 200) {
-    if (text.size() <= limit) {
+    if (text_length(text) <= limit) {
         return text;
     }
-    return text.substr(0, limit) + "...";
+    std::size_t cut = limit;
+    // (byte & 0xC0) == 0x80: a continuation byte of a multi byte sequence
+    while (cut > 0 && cut < text.size() &&
+           (static_cast<unsigned char>(text[cut]) & 0xC0) == 0x80) {
+        cut -= 1;
+    }
+    return text.substr(0, cut) + "...";
 }
 
 // the document of a query answer, with its `line` / `arguments` bounded: the queries write the
 // source line a use is on and the arguments of a call as written, and a tool answers a document a
-// client reads, never a file
+// client reads, never a file. The whole document is walked -- an array of uses, the sites of a
+// caller, the target of a use -- so a bound is never left out by the shape of the answer
 json::Value bounded_document(json::Value const& document);
 
 json::Value bounded_document(json::Value const& document) {
+    if (document.is_array()) {
+        json::Array entries;
+        for (json::Value const& entry: document.as_array()) {
+            entries.push_back(bounded_document(entry));
+        }
+        return json::Value(std::move(entries));
+    }
     if (!document.is_object()) {
         return document;
     }
@@ -327,9 +355,18 @@ std::string document_summary(json::Value const& document) {
 }
 
 // the answer of one usage tracing tool: the document of the query, verbatim, with its `line` and
-// its `arguments` bounded
-ToolResult query_result(json::Value const& document) {
+// its `arguments` bounded and the `error` of the file it was read from (a file that parsed with
+// syntax errors is indexed too, and the answer says so)
+ToolResult query_result(json::Value const& document, bool error = false) {
     json::Value bounded = bounded_document(document);
+    if (error && bounded.is_object()) {
+        json::Object members;
+        for (auto const& item: bounded.as_object()) {
+            members.emplace_back(item.first, item.second);
+        }
+        members.emplace_back("error", json::Value(true));
+        bounded = json::Value(std::move(members));
+    }
     return ToolResult{bounded, document_summary(bounded), false};
 }
 
@@ -345,7 +382,7 @@ struct QueryCall {
     }
 
     int max_results() const {
-        return get_int(arguments, "max_results", tooling::MAX_RESULTS, 0, tooling::HARD_CAP);
+        return get_int(arguments, "max_results", tooling::MAX_RESULTS, 1, tooling::HARD_CAP);
     }
 
   private:
@@ -1407,8 +1444,17 @@ ToolResult tool_type_of(Workspace& workspace, json::Value const& params) {
 //
 // Every one of them reads the file the call names, builds the index of it (the module and the
 // modules it imports), runs its query and answers the document the query writes. A file the
-// workspace refuses, a file that cannot be read and a file that did not parse are an isError result
-// (the message of the workspace or "cannot read <file>"), never a protocol error.
+// workspace refuses and a file that cannot be read are an isError result (the message of the
+// workspace or "cannot read <file>"), never a protocol error. A file that parsed with syntax errors
+// is indexed too: its answer carries "error": true (sema never ran on it, so its names are the ones
+// its statements bind).
+
+// whether the index of the call was made out of a file that did not parse: the entry module of the
+// index is the one the tool read, and its analysis left a record
+bool partial(tooling::SourceIndex const& index) {
+    tooling::ModuleSource const* entry = index.entry();
+    return entry != nullptr && entry->error;
+}
 
 ToolResult tool_find_definition(Workspace& workspace, json::Value const& params) {
     try {
@@ -1433,7 +1479,8 @@ ToolResult tool_find_definition(Workspace& workspace, json::Value const& params)
         }
 
         return query_result(tooling::find_definition(*call.index, String(symbol.c_str()), line, col,
-                                                     call.max_results()));
+                                                     call.max_results()),
+                            partial(*call.index));
     } catch (std::exception const& error) {
         return error_result(error.what());
     }
@@ -1452,7 +1499,8 @@ ToolResult tool_find_references(Workspace& workspace, json::Value const& params)
         }
 
         return query_result(tooling::find_references(*call.index, String(symbol.c_str()),
-                                                     String(kind.c_str()), call.max_results()));
+                                                     String(kind.c_str()), call.max_results()),
+                            partial(*call.index));
     } catch (std::exception const& error) {
         return error_result(error.what());
     }
@@ -1466,7 +1514,8 @@ ToolResult tool_callers(Workspace& workspace, json::Value const& params) {
         int         depth    = get_int(call.arguments, "depth", 1, 1, tooling::MAX_DEPTH);
 
         return query_result(tooling::callers(*call.index, String(function.c_str()), depth,
-                                             call.max_results()));
+                                             call.max_results()),
+                            partial(*call.index));
     } catch (std::exception const& error) {
         return error_result(error.what());
     }
@@ -1480,7 +1529,8 @@ ToolResult tool_callees(Workspace& workspace, json::Value const& params) {
         int         depth    = get_int(call.arguments, "depth", 1, 1, tooling::MAX_DEPTH);
 
         return query_result(tooling::callees(*call.index, String(function.c_str()), depth,
-                                             call.max_results()));
+                                             call.max_results()),
+                            partial(*call.index));
     } catch (std::exception const& error) {
         return error_result(error.what());
     }
@@ -1494,7 +1544,8 @@ ToolResult tool_call_paths(Workspace& workspace, json::Value const& params) {
         std::string to   = require_string(call.arguments, "to");
 
         return query_result(tooling::call_paths(*call.index, String(from.c_str()),
-                                                String(to.c_str()), call.max_results()));
+                                                String(to.c_str()), call.max_results()),
+                            partial(*call.index));
     } catch (std::exception const& error) {
         return error_result(error.what());
     }
@@ -1507,7 +1558,8 @@ ToolResult tool_unused(Workspace& workspace, json::Value const& params) {
         std::string scope;
         get_string(call.arguments, "scope", scope);
 
-        return query_result(tooling::unused(*call.index, String(scope.c_str()), call.max_results()));
+        return query_result(tooling::unused(*call.index, String(scope.c_str()), call.max_results()),
+                            partial(*call.index));
     } catch (std::exception const& error) {
         return error_result(error.what());
     }

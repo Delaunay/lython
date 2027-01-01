@@ -18,7 +18,7 @@ using Document = json::Value;
 
 // the tail every answer carries: `truncated`, `total`, `max_results`, `unresolved`. The six tools
 // end with this and with nothing else, so they cannot drift
-json::Object bounded_result(int total, int returned, int max_results, Array<String> const& notes,
+json::Object bounded_result(int total, int max_results, Array<String> const& notes,
                             bool cut = false) {
     json::Object members;
     // `truncated`: the query stopped before it had read all of the entries (a bound, a node
@@ -46,10 +46,13 @@ json::Object bounded_result(int total, int returned, int max_results, Array<Stri
     return members;
 }
 
-// the members of an answer, with the tail of `bounded_result`
-json::Value result(json::Object members, int total, int returned, int max_results,
-                   Array<String> const& notes, bool cut = false) {
-    json::Object tail = bounded_result(total, returned, max_results, notes, cut);
+// the members of an answer, with the tail of `bounded_result`. `total` counts every entry the
+// query found and `truncated` says whether the answer stopped before it had read them all: both are
+// counted by the query itself, before it moves its entries into the document (a count read out of a
+// moved array is a zero, and an answer would say "truncated" for one entry)
+json::Value result(json::Object members, int total, int max_results, Array<String> const& notes,
+                   bool cut = false) {
+    json::Object tail = bounded_result(total, max_results, notes, cut);
     for (auto& member: tail) {
         members.push_back(std::move(member));
     }
@@ -1144,7 +1147,7 @@ json::Value find_definition(SourceIndex const& index, String const& symbol, int 
     // the notes of the index (`sys` is provided by the runtime, the calls the index could not
     // resolve) are notes of the answer, not entries of it: the answer holds every definition of
     // the name, so it is not truncated whatever the notes say
-    return result(std::move(members), total, int(definitions.size()), limit, notes);
+    return result(std::move(members), total, limit, notes);
 }
 
 json::Value find_references(SourceIndex const& index, String const& symbol, String const& kind,
@@ -1199,14 +1202,15 @@ json::Value find_references(SourceIndex const& index, String const& symbol, Stri
     for (std::size_t i = 0; i < kept.size() && int(use_docs.size()) < limit; ++i) {
         use_docs.push_back(use_json(kept[i]));
     }
+    // counted before `use_docs` is moved into the document: a count read out of a moved array is 0
+    int const shown = int(use_docs.size());
 
     json::Object members;
     members.emplace_back("symbol", Document(std::string(symbol.data(), symbol.size())));
     members.emplace_back("kind", Document(std::string(kind.data(), kind.size())));
     members.emplace_back("definitions", Document(std::move(definition_docs)));
     members.emplace_back("uses", Document(std::move(use_docs)));
-    return result(std::move(members), total, int(use_docs.size()), limit, notes,
-                  total > int(use_docs.size()));
+    return result(std::move(members), total, limit, notes, total > shown);
 }
 
 json::Value callers(SourceIndex const& index, String const& function, int depth, int max_results) {
@@ -1241,7 +1245,7 @@ json::Value callers(SourceIndex const& index, String const& function, int depth,
     // `total` counts the edges the traversal read and `shown` the ones the answer holds: the bound
     // is the one of `max_results`, and `truncated` says whether the answer stopped before it had
     // read every edge of the call graph
-    return result(std::move(members), answer.total, answer.shown, limit, notes, answer.cut);
+    return result(std::move(members), answer.total, limit, notes, answer.cut);
 }
 
 json::Value callees(SourceIndex const& index, String const& function, int depth, int max_results) {
@@ -1275,7 +1279,7 @@ json::Value callees(SourceIndex const& index, String const& function, int depth,
     members.emplace_back("depth", json::Value(level));
     members.emplace_back("callees", Document(std::move(answer.groups)));
     members.emplace_back("edges", Document(std::move(answer.edges)));
-    return result(std::move(members), answer.total, answer.shown, limit, notes, answer.cut);
+    return result(std::move(members), answer.total, limit, notes, answer.cut);
 }
 
 json::Value call_paths(SourceIndex const& index, String const& from, String const& to,
@@ -1385,8 +1389,11 @@ json::Value call_paths(SourceIndex const& index, String const& from, String cons
     json::Object members;
     members.emplace_back("from", Document(std::string(from.data(), from.size())));
     members.emplace_back("to", Document(std::string(to.data(), to.size())));
+    // `total` counts every path the search found and `truncated` says it stopped before it had
+    // read them all: `path_docs` holds at most `limit` of them, so the answer is cut when it found
+    // more than it holds
     members.emplace_back("paths", Document(std::move(path_docs)));
-    return result(std::move(members), total, int(path_docs.size()), limit, notes, truncated || left);
+    return result(std::move(members), total, limit, notes, truncated || left);
 }
 
 json::Value unused(SourceIndex const& index, String const& scope, int max_results) {
@@ -1496,7 +1503,7 @@ json::Value unused(SourceIndex const& index, String const& scope, int max_result
     members.emplace_back("imports", Document(std::move(import_docs)));
     members.emplace_back("variables", Document(std::move(variable_docs)));
     // `total` counts every unused definition of the module, `shown` the ones the answer holds
-    return result(std::move(members), total, shown, limit, notes, cut);
+    return result(std::move(members), total, limit, notes, cut);
 }
 
 }  // namespace tooling

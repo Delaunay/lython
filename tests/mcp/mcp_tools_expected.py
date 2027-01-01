@@ -32,91 +32,114 @@ FIXTURE = re.compile(r"/trace\.py$")
 TOOLS = ["outline", "show", "diagnostics", "type_of", "find_definition", "find_references",
          "callers", "callees", "call_paths", "unused"]
 
-
 def fail(what: str, line: str) -> int:
     print("mcp tools: %s\n  %s" % (what, line))
     return 1
 
+def document(result: dict) -> dict:
+    """the `structuredContent` of a reply, {} when there is none: a missing branch of a check is a
+    readable failure below, never a KeyError Traceback out of the checker"""
+    found = result.get("structuredContent")
+    return found if isinstance(found, dict) else {}
+
+def text(result: dict) -> str:
+    """the text of the result of a call: the first entry of `content`, "" when there is none"""
+    content = result.get("content")
+    if isinstance(content, list) and content and isinstance(content[0], dict):
+        return content[0].get("text", "")
+    return ""
 
 def check(result: dict, line: str) -> int:
     """the checks of one `tools/call` reply, keyed on the id of the request"""
     identifier = result["id"]
+    answer = document(result)
     if identifier == 3:
         # find_definition: the definition of `target`, with the signature printed from the def
-        definitions = result["structuredContent"]["definitions"]
+        definitions = answer.get("definitions", [])
         if len(definitions) != 1:
             return fail("find_definition answered %d definitions" % len(definitions), line)
         found = definitions[0]
-        if found["name"] != "target" or found["kind"] != "function":
+        if found.get("name") != "target" or found.get("kind") != "function":
             return fail("find_definition answered %s" % json.dumps(found), line)
-        if found["signature"] != "def target(a, b = 1)":
-            return fail("find_definition answered the signature %r" % found["signature"], line)
-        if not FIXTURE.search(found["file"]):
-            return fail("find_definition named %r" % found["file"], line)
+        if found.get("signature") != "def target(a, b = 1)":
+            return fail("find_definition answered the signature %r" % found.get("signature"), line)
+        if not FIXTURE.search(found.get("file", "")):
+            return fail("find_definition named %r" % found.get("file"), line)
     elif identifier == 4:
         # find_references: the call of `target` from `middle`, the source line it is on
-        uses = result["structuredContent"]["uses"]
+        uses = answer.get("uses", [])
         if len(uses) != 1:
             return fail("find_references answered %d uses" % len(uses), line)
         use = uses[0]
-        if use["kind"] != "call" or use["enclosing"] != "middle":
+        if use.get("kind") != "call" or use.get("enclosing") != "middle":
             return fail("find_references answered %s" % json.dumps(use), line)
-        if use["line"] != "    target(1)":
-            return fail("find_references answered the line %r" % use["line"], line)
-        if not use["resolved"] or use["target"]["name"] != "target":
+        if use.get("line") != "    target(1)":
+            return fail("find_references answered the line %r" % use.get("line"), line)
+        if not use.get("resolved") or use.get("target", {}).get("name") != "target":
             return fail("find_references did not resolve the use", line)
+        # the tail: one use, one definition, the answer holds all of them, so it is not truncated
+        if answer.get("total") != 1:
+            return fail("find_references answered the total %r" % answer.get("total"), line)
+        if answer.get("truncated") is not False:
+            return fail("find_references answered truncated %r" % answer.get("truncated"), line)
     elif identifier == 5:
         # callers, depth 2: `middle` at depth 1, `start` and `Box.open` at depth 2
-        callers = result["structuredContent"]["callers"]
-        by_name = {caller["name"]: caller for caller in callers}
+        callers = answer.get("callers", [])
+        by_name = {caller.get("name"): caller for caller in callers}
         if by_name.get("middle", {}).get("depth") != 1:
             return fail("callers did not answer `middle` at depth 1", line)
         if by_name.get("start", {}).get("depth") != 2:
             return fail("callers did not answer `start` at depth 2", line)
-        sites = by_name["middle"]["sites"]
-        if len(sites) != 1 or sites[0]["arguments"] != "(1)":
+        sites = by_name.get("middle", {}).get("sites", [])
+        if len(sites) != 1 or sites[0].get("arguments") != "(1)":
             return fail("callers answered the sites %s" % json.dumps(sites), line)
     elif identifier == 6:
         # callees of `start`: `middle`
-        callees = result["structuredContent"]["callees"]
-        if [callee["name"] for callee in callees] != ["middle"]:
+        callees = answer.get("callees", [])
+        if [callee.get("name") for callee in callees] != ["middle"]:
             return fail("callees answered %s" % json.dumps(callees), line)
     elif identifier == 7:
         # call_paths: the chain `start -> middle -> target`
-        paths = result["structuredContent"]["paths"]
+        paths = answer.get("paths", [])
         if paths != [["start", "middle", "target"]]:
             return fail("call_paths answered %s" % json.dumps(paths), line)
     elif identifier == 8:
         # unused: `never_used` is the definition nothing refers to, `Box` is never instantiated
-        document = result["structuredContent"]
-        names = [entry["name"] for entry in document["functions"]]
+        names = [entry.get("name") for entry in answer.get("functions", [])]
         if "never_used" not in names:
             return fail("unused did not answer `never_used`: %s" % json.dumps(names), line)
         if "target" in names or "middle" in names:
             return fail("unused answered a definition that is used: %s" % json.dumps(names), line)
-        if [entry["name"] for entry in document["classes"]] != ["Box"]:
-            return fail("unused answered %s" % json.dumps(document["classes"]), line)
+        if [entry.get("name") for entry in answer.get("classes", [])] != ["Box"]:
+            return fail("unused answered %s" % json.dumps(answer.get("classes")), line)
     elif identifier == 9:
         # a `depth` out of the range of the query: an isError result, not a protocol error
         if "structuredContent" in result:
             return fail("the out of range call answered a document", line)
-        if result["content"][0]["text"] != "parameter 'depth' must be between 1 and 5":
-            return fail("the out of range call answered %r" % result["content"][0]["text"], line)
+        if text(result) != "parameter 'depth' must be between 1 and 5":
+            return fail("the out of range call answered %r" % text(result), line)
     elif identifier == 10:
+        # a `max_results` of 0: the bound is at least 1, an isError result
+        if "structuredContent" in result:
+            return fail("max_results 0 answered a document", line)
+        if text(result) != "parameter 'max_results' must be between 1 and 500":
+            return fail("max_results 0 answered %r" % text(result), line)
+    elif identifier == 11:
         # an unknown tool: an isError result (the method `tools/call` exists, the tool does not)
         if "structuredContent" in result:
             return fail("the unknown tool answered a document", line)
-        if result["content"][0]["text"] != "unknown tool: no_such_tool":
-            return fail("the unknown tool answered %r" % result["content"][0]["text"], line)
+        if text(result) != "unknown tool: no_such_tool":
+            return fail("the unknown tool answered %r" % text(result), line)
+    else:
+        return fail("the checker knows no call of id %r" % identifier, line)
     return 0
-
 
 def main() -> int:
     # the replies come on stdin: a run of the checker by hand reads the file it is given
     stream = open(sys.argv[1], encoding="utf-8") if len(sys.argv) > 1 else sys.stdin
     got = [line for line in stream.read().split("\n") if line]
-    if len(got) != 10:
-        print("mcp tools: %d replies, 10 expected" % len(got))
+    if len(got) != 11:
+        print("mcp tools: %d replies, 11 expected" % len(got))
         for line in got:
             print("  got: %s" % line)
         return 1
@@ -166,7 +189,6 @@ def main() -> int:
         if code:
             return code
     return 0
-
 
 if __name__ == "__main__":
     sys.exit(main())
