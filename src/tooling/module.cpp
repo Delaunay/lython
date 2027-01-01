@@ -62,9 +62,14 @@ String resolve_module(SourceIndex const& index, String const& module, String con
     // the directory of the entry file, canonical: the index loads it under the path it was given,
     // and a caller that confined that path to a root (the MCP server) must not be led out of it by
     // a link the root holds. `weakly_canonical` resolves the links of the directory the file sits
-    // in without requiring the file itself to exist
+    // in without requiring the file itself to exist.
+    //
+    // `entry_dir` is already a directory (`entry_directory` cuts the file name off), so it is not
+    // walked up one level: `.parent_path()` there looked the modules up in the parent of the entry
+    // directory, which answers a module that sits one level above the root of a confined caller and
+    // loses the module a file of a subdirectory imports beside it
     std::error_code err;
-    fs::path        directory = fs::weakly_canonical(fs::path(entry_dir.c_str()).parent_path(), err);
+    fs::path        directory = fs::weakly_canonical(fs::path(entry_dir.c_str()), err);
     String          base = err ? String() : String(directory.generic_string().c_str());
 
     String found = in(base);

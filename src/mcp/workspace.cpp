@@ -69,6 +69,16 @@ Workspace::Workspace(std::string root): root_dir(std::move(root)) {
     ImportLib::instance()->runtime_module = [](String const& name) {
         return rvm::provides_module(std::string(name.c_str()));
     };
+    // the root is given to the cache once, here, and `ImportLib::search_cwd` is left false: the
+    // server confines its imports to the root whatever the directory the process runs in
+}
+
+// the canonical root: the root as the disk sees it, so a root reached through a link is looked up
+// under its target and the paths of the modules the index reads are the ones of the root
+std::string Workspace::canonical_root() const {
+    std::error_code error;
+    fs::path        canonical = fs::weakly_canonical(fs::path(root_dir), error);
+    return error ? fs::path(root_dir).generic_string() : canonical.generic_string();
 }
 
 void Workspace::add_import_path(std::string const& path) {
@@ -80,17 +90,11 @@ void Workspace::add_import_path(std::string const& path) {
 
 std::vector<std::string> Workspace::import_search() const {
     std::vector<std::string> out;
-    std::error_code          error;
-    fs::path                 base(root_dir);
-    fs::path                 canonical = fs::weakly_canonical(base, error);
-    if (error) {
-        canonical = base;
-    }
     // the root first: the files of the root import each other, and a module the root holds is the
     // one an import of the root names. The canonical path is the one the index is given, so the
     // lookup and the confinement of the tools agree (a root reached through a link is looked up
     // under its target)
-    out.push_back(canonical.generic_string());
+    out.push_back(canonical_root());
     for (std::string const& path: import_dirs) {
         out.push_back(path);
     }
@@ -248,12 +252,7 @@ FileAnalysis const& Workspace::file(std::string const& path) {
 }
 
 FileAnalysis const& Workspace::analyse(std::string const& path, std::string& confined) {
-    fs::path base(root_dir);
-    std::error_code error;
-    fs::path base_canonical = fs::weakly_canonical(base, error);
-    if (error) {
-        base_canonical = base;
-    }
+    std::string const root_text = canonical_root();
 
     // the path as the caller addressed it: the cache is keyed on it, the confined path on the disk
     //
@@ -276,15 +275,15 @@ FileAnalysis const& Workspace::analyse(std::string const& path, std::string& con
         return entry.analysis;
     }
 
-    fs::path joined = base_canonical / asked;
-    fs::path target = fs::weakly_canonical(joined, error);
+    std::error_code error;
+    fs::path        joined = fs::path(root_text.c_str()) / asked;
+    fs::path        target = fs::weakly_canonical(joined, error);
     if (error) {
         target = joined;
     }
 
     // confined to the root: the canonical target is the root or sits under it
     std::string target_text = target.generic_string();
-    std::string root_text   = base_canonical.generic_string();
     if (target_text != root_text && target_text.compare(0, root_text.size() + 1, root_text + "/") != 0) {
         entry.analysis.error = "path is outside the workspace: " + path;
         return entry.analysis;
@@ -350,8 +349,9 @@ std::unique_ptr<tooling::SourceIndex> Workspace::index(std::string const& path) 
             // the confined path: the same one the analysis read, canonical, so the index and the
             // cache agree on the file and on the names of its modules
             std::error_code error;
-            fs::path        joined = fs::weakly_canonical(fs::path(root_dir) / path, error);
-            confined = error ? analysis.path : joined.generic_string();
+            fs::path        joined = fs::path(canonical_root().c_str()) / path;
+            fs::path        target = fs::weakly_canonical(joined, error);
+            confined = error ? analysis.path : target.generic_string();
         }
     }
     if (!refused.empty()) {
@@ -366,16 +366,14 @@ std::unique_ptr<tooling::SourceIndex> Workspace::index(std::string const& path) 
     };
     // the imports of the index are looked up in the root and in the `--path` values and nowhere
     // else: the working directory of the process is not an import path here, so an import of a
-    // file of the root cannot reach out of it
-    built->imports().search_cwd = false;
+    // file of the root cannot reach out of it (`search_cwd` was set to false by the constructor of
+    // the workspace, once, on this same cache)
     for (std::string const& dir: import_search()) {
         built->imports().add_to_path(String(dir.c_str()));
     }
     // the process wide cache of the analyses (the one `Workspace::file` reads through) holds the
     // same paths: the confinement of the imports is the confinement of the server, whatever the
-    // analysis reads them through. Its own working directory lookup is dropped with it, so a module
-    // of the directory the process runs in is not answered by a file outside the root
-    ImportLib::instance()->search_cwd = false;
+    // analysis reads them through
     for (std::string const& dir: import_search()) {
         ImportLib::instance()->add_to_path(String(dir.c_str()));
     }

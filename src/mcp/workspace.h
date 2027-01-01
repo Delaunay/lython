@@ -94,6 +94,10 @@ class Workspace
     // the root the paths are confined to and looked up in
     std::string const& root() const { return root_dir; }
 
+    // the root as the disk sees it: `weakly_canonical(root_dir)`, so a root reached through a link
+    // is confined and looked up under its target
+    std::string canonical_root() const;
+
     // the extra import path the server was given (`lython mcp --path`)
     void add_import_path(std::string const& path);
 

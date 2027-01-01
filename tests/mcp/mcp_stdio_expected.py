@@ -201,7 +201,7 @@ EXPECTED = [
     '{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2025-06-18","serverInfo":'
     '{"name":"lython","version":"<hash>"},"capabilities":{"tools":{}}}}',
     '{"jsonrpc":"2.0","id":2,"result":' + OUTLINE_TOOL + SHOW_TOOL + DIAGNOSTICS_TOOL +
-    TYPE_OF_TOOL + USAGE_TOOLS + '',
+    TYPE_OF_TOOL + USAGE_TOOLS,
     '{"jsonrpc":"2.0","id":3,"result":{}}',
     '{"jsonrpc":"2.0","id":6,"result":{"content":[{"type":"text","text":"2 error(s), 0 '
     'warning(s)"}],"isError":false,"structuredContent":' + ALL + '}}',

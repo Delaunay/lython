@@ -194,10 +194,17 @@ A path is resolved against ``--root`` and must stay under it: an absolute path, 
 escaping the root, are refused with ``path is outside the workspace: <path>``. The refusal is kept
 as the entry of that path, so the second call answers it from the cache without resolving the path
 again. The root itself is added to the import paths, so the files of the root import each other
-wherever the server was started. The imports are looked up in those paths and nowhere else:
-``ImportLib::search_cwd`` is false on the cache of the process and on the import library of every
-index, so the working directory of the process is not an import path and an import of a file of the
-root is answered by the module of the root, never by a file of that name the process runs beside.
+wherever the server was started, and a file of a subdirectory imports the module that sits beside
+it (the lookup is in the directory of the entry file, not in its parent). The imports are looked up
+in those paths and nowhere else: ``ImportLib::search_cwd`` is false on the cache of the process and
+on the import library of every index, so the working directory of the process is not an import path
+and an import of a file of the root is answered by the module of the root, never by a file of that
+name the process runs beside.
+
+A symbolic link inside the root that points out of it is refused like any other path that leaves
+the root, and the index does not read the file the link points to: the module an import of it names
+is looked up under the path inside the root, so the answer names that path and the file outside is
+never parsed.
 
 What is not implemented
 -----------------------
