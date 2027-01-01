@@ -41,7 +41,9 @@
 //    shape the program does not have is reported as a skip (a run where every mutant is skipped
 //    fails)
 //  * FUZZ_mutations_strict_cli — the same mutants through the CLI contract: `rvm::VM` with
-//    `strict_sema` and a file name that is not `<...>`, what `lython rvm --strict` does
+//    `strict_sema` and a file name that is not `<...>`, what `lython rvm --strict` does. The
+//    seeded sweep is the breadth, the checked-in corpus (`mutation_base.py`) and the text level
+//    pin (`mutation_strict.txt`) are what the case can never check nothing on
 //  * FUZZ_mutations_corpus — the checked-in corpus of tests/fuzz/cases: the mutation semantics
 //    pinned on one program, whatever the generator does
 //
@@ -365,12 +367,23 @@ StrictOutcome analyse_strict(String const& code) {
 
     result.refused   = true;
     result.formatted = String(error.formatted.c_str());
-    // the last line of `report_strict`: "<n> error(s) (--strict)"
+    // the count of `report_strict` (src/rvm/vm.cpp): `error.formatted` is
+    // `all + "<n> error(s) (--strict)"` and `all` ends with the newline of the last diagnostic
+    // line, so the count is not on a line of its own -- the digits are read from the suffix, not
+    // from the text after the last newline (hardening: a report that lost the suffix is a report
+    // with no count at all, and that must not read as a count of 0)
     std::string text(error.formatted);
-    std::size_t newline = text.rfind('\n');
-    if (newline != std::string::npos) {
-        std::string last = text.substr(newline + 1);
-        result.errors    = last.empty() ? 0 : std::strtoul(last.c_str(), nullptr, 10);
+    std::string suffix = " error(s) (--strict)";
+    std::size_t count  = text.rfind(suffix);
+    if (count != std::string::npos && count > 0) {
+        std::size_t begin = count;
+        while (begin > 0 && text[begin - 1] >= '0' && text[begin - 1] <= '9') {
+            begin -= 1;
+        }
+        if (begin < count) {
+            std::string digits = text.substr(begin, count - begin);
+            result.errors      = std::strtoul(digits.c_str(), nullptr, 10);
+        }
     }
     return result;
 }
@@ -430,6 +443,53 @@ void info_mutant(Mutant const& mutant, Program const& base, String const& note) 
          + to_string(int(base.seed)) + " -d " + to_string(base.max_depth) + " -b "
          + to_string(base.budget) + ", or fuzzer " + String(base.rule.c_str()) + " -r " + name
          + ".path");
+}
+
+// one check of the CLI contract on one mutant the parser accepted and sema refused: the program
+// is refused by `rvm --strict`, the report names the file and the line of the record, and the
+// count it ends with is the count of the blocking diagnostics of the analysis
+void check_strict_report(Mutant const& mutant, Program const& base, Outcome const& o,
+                         StrictOutcome const& strict) {
+    String note = mutation_note(mutant, o, base);
+
+    if (!strict.refused) {
+        info_mutant(mutant, base, note + "\n`rvm --strict` accepted the mutant");
+    }
+    REQUIRE(strict.refused);
+
+    // the report names the file the CLI was given
+    std::string report(strict.formatted.data(), strict.formatted.size());
+    std::string file = "fuzz_mutant.py:";
+    if (report.find(file) == std::string::npos) {
+        info_mutant(mutant, base,
+                    note + "\nthe report does not name the file:\n" + strict.formatted);
+    }
+    REQUIRE(report.find(file) != std::string::npos);
+
+    // ... and the line of the record, when the record has one
+    if (o.lineno > 0) {
+        std::string where = file + std::to_string(o.lineno) + ": ";
+        if (report.find(where) == std::string::npos) {
+            info_mutant(mutant, base, note + "\nthe report has no " + String(where.c_str())
+                                                    + " line:\n" + strict.formatted);
+        }
+        REQUIRE(report.find(where) != std::string::npos);
+    }
+
+    // the count: the digits of the suffix, and a report that carries none is a parse that read
+    // nothing (a wrong parse must not pass silently)
+    REQUIRE(strict.errors > 0);
+    if (strict.errors != count_blocking(o.diagnostics)) {
+        info_mutant(mutant, base, note + "\nstrict report:\n" + strict.formatted);
+    }
+    REQUIRE(strict.errors == count_blocking(o.diagnostics));
+    // the report really ends with that count: the wording of `report_strict` is the contract
+    std::string line = std::to_string(int(strict.errors)) + " error(s) (--strict)";
+    if (report.find(line) == std::string::npos) {
+        info_mutant(mutant, base, note + "\nthe report has no " + String(line.c_str())
+                                            + " line:\n" + strict.formatted);
+    }
+    REQUIRE(report.find(line) != std::string::npos);
 }
 
 TEST_CASE("FUZZ_no_crash", "[fuzz]") {
@@ -624,11 +684,159 @@ TEST_CASE("FUZZ_mutations", "[fuzz]") {
 // is not a `<...>` pseudo file, what `lython rvm --strict file.py` does (the `--strict` path of
 // `report_strict`, src/rvm/vm.cpp). The mutants the parser refuses are not strict-checked (the
 // compiler stops on the parse), the ones sema refuses are: the program is refused, the report
-// names the file and the line, and it ends with "<n> error(s) (--strict)"
+// names the file and the line, and it ends with "<n> error(s) (--strict)".
+//
+// The seeded sweep below is the breadth. The checked-in corpus (tests/fuzz/cases/mutation_base.py,
+// read the way FUZZ_mutations_corpus reads it) is what the case can never check nothing on: its
+// `annotation_type` and `call_arity` mutants parse and are sema-refused on every run, whatever
+// the generator writes. tests/fuzz/cases/mutation_strict.txt pins the exact report lines of one
+// of them, so the wording of the `--strict` report is part of the contract too.
 TEST_CASE("FUZZ_mutations_strict_cli", "[fuzz]") {
     std::size_t checked = 0;
     std::size_t skipped = 0;
 
+    // ---- the checked-in corpus: the mutants that are there on every run ----------------------
+    {
+        std::filesystem::path cases = std::filesystem::path(_SOURCE_DIRECTORY) / "tests" / "fuzz"
+                                   / "cases";
+        MutationSource source =
+            fuzz::read_case(String((cases / "mutation_base.py").string().c_str()));
+        if (source.code.empty()) {
+            FAIL("tests/fuzz/cases/mutation_base.py was not read");
+        }
+        REQUIRE(!source.code.empty());
+
+        Outcome clean = fuzz::analyse_text(source.code);
+        if (!clean.diagnostics.empty()) {
+            FAIL("the corpus program is not clean: " + first_diagnostic(clean));
+        }
+        REQUIRE(clean.diagnostics.empty());
+
+        // the two mutations the corpus program is of the shape of and that sema refuses: the
+        // strict path must be reached on both, on every run of the case
+        for (fuzz::Mutation which: {fuzz::Mutation::AnnotationType, fuzz::Mutation::CallArity}) {
+            String  kind = String(fuzz::mutation_name(which));
+            Program base = base_of(source);
+            DYNAMIC_SECTION(String("corpus ") + kind) {
+                Mutant mutant = fuzz::mutate(source, which);
+                if (!mutant.applied) {
+                    info_mutant(mutant, base, "the corpus mutation " + kind + " was not applied");
+                }
+                REQUIRE(mutant.applied);
+                REQUIRE(mutant.code != source.code);
+
+                Outcome o = fuzz::analyse_text(mutant.code);
+                String  note = mutation_note(mutant, o, base);
+                if (!o.parsed) {
+                    info_mutant(mutant, base, note + "\nthe parser refuses the corpus mutant");
+                }
+                REQUIRE(o.parsed);
+                if (!has_blocking(o.diagnostics)) {
+                    info_mutant(mutant, base, note + "\nthe corpus mutant is accepted");
+                }
+                REQUIRE(has_blocking(o.diagnostics));
+
+                StrictOutcome strict = analyse_strict(mutant.code);
+                check_strict_report(mutant, base, o, strict);
+                checked += 1;
+            }
+        }
+
+        // ---- the text level pin: the exact report lines of one corpus mutant ----------------
+        // the file holds the mutation name, the code, the line and the name of the record, then
+        // the two lines `report_strict` must print for it: "<file>:<line>: <message>" and
+        // "<n> error(s) (--strict)" (the count with no newline before it)
+        std::ifstream pin((cases / "mutation_strict.txt").string());
+        if (!pin.is_open()) {
+            FAIL("tests/fuzz/cases/mutation_strict.txt was not opened");
+        }
+        REQUIRE(pin.is_open());
+
+        std::string  line;
+        String       kind;
+        String       code;
+        String       line_text;
+        String       name;
+        Array<String> pinned;
+        bool         header = false;
+        while (std::getline(pin, line)) {
+            if (line.empty() || line[0] == '#') {
+                continue;
+            }
+            if (!header) {
+                std::istringstream fields(line);
+                fields >> kind >> code >> line_text >> name;
+                header = true;
+                continue;
+            }
+            pinned.push_back(String(line.c_str()));
+        }
+        if (!header || pinned.size() < 2) {
+            FAIL("tests/fuzz/cases/mutation_strict.txt holds no pinned report lines");
+        }
+        REQUIRE(header);
+        REQUIRE(pinned.size() >= 2);
+
+        DYNAMIC_SECTION(String("pin ") + kind) {
+            fuzz::Mutation which = fuzz::Mutation::Count;
+            for (int i = 0; i < int(fuzz::Mutation::Count); i++) {
+                if (kind == String(fuzz::mutation_name(fuzz::Mutation(i)))) {
+                    which = fuzz::Mutation(i);
+                }
+            }
+            if (which == fuzz::Mutation::Count) {
+                FAIL("the pin names a mutation that does not exist: " + kind);
+            }
+            REQUIRE(which != fuzz::Mutation::Count);
+
+            Mutant mutant = fuzz::mutate(source, which);
+            Program base  = base_of(source);
+            if (!mutant.applied) {
+                info_mutant(mutant, base, "the pinned mutation " + kind + " was not applied");
+            }
+            REQUIRE(mutant.applied);
+
+            Outcome o = fuzz::analyse_text(mutant.code);
+            String  note = mutation_note(mutant, o, base);
+            if (!has_blocking(o.diagnostics)) {
+                info_mutant(mutant, base, note + "\nthe pinned mutant is accepted");
+            }
+            REQUIRE(has_blocking(o.diagnostics));
+            // the record of the pinned mutant is the record the pin names
+            if (o.code != code) {
+                info_mutant(mutant, base, note);
+            }
+            REQUIRE(o.code == code);
+            int expect_line = std::atoi(std::string(line_text.data(), line_text.size()).c_str());
+            if (o.lineno != expect_line) {
+                info_mutant(mutant, base, note);
+            }
+            REQUIRE(o.lineno == expect_line);
+
+            StrictOutcome strict = analyse_strict(mutant.code);
+            check_strict_report(mutant, base, o, strict);
+
+            // the two lines the pin holds, in order: the record line and the count line
+            std::string record = "fuzz_mutant.py:" + std::to_string(o.lineno) + ": "
+                               + std::string(o.message.data(), o.message.size());
+            if (record != std::string(pinned[0].data(), pinned[0].size())) {
+                info_mutant(mutant, base, note + "\nthe report line is not the pinned one:\n"
+                                            + String(record.c_str()) + "\npinned:\n" + pinned[0]);
+            }
+            REQUIRE(record == std::string(pinned[0].data(), pinned[0].size()));
+
+            std::string count_line = std::to_string(int(strict.errors)) + " error(s) (--strict)";
+            if (count_line != std::string(pinned[1].data(), pinned[1].size())) {
+                info_mutant(mutant, base,
+                            note + "\nthe count line is not the pinned one:\n"
+                                         + String(count_line.c_str()) + "\npinned:\n" + pinned[1]);
+            }
+            REQUIRE(count_line == std::string(pinned[1].data(), pinned[1].size()));
+            checked += 1;
+        }
+    }
+
+    // ---- the seeded sweep: the breadth ------------------------------------------------------
     for (unsigned seed: MUTATION_SEEDS) {
         Program base = fuzz::generate_program(String("typed_program"), seed, TYPED_DEPTH, TYPED_BUDGET);
 
@@ -668,28 +876,18 @@ TEST_CASE("FUZZ_mutations_strict_cli", "[fuzz]") {
                 REQUIRE(has_blocking(o.diagnostics));
 
                 StrictOutcome strict = analyse_strict(mutant.code);
-                if (!strict.refused) {
-                    info_mutant(mutant, base, mutation_note(mutant, o, base)
-                                                  + "\n`rvm --strict` accepted the mutant");
-                }
-                REQUIRE(strict.refused);
-
-                if (count_blocking(o.diagnostics) != strict.errors) {
-                    info_mutant(mutant, base, mutation_note(mutant, o, base)
-                                                  + "\nstrict report:\n" + strict.formatted);
-                }
-                REQUIRE(strict.errors == count_blocking(o.diagnostics));
+                check_strict_report(mutant, base, o, strict);
                 checked += 1;
             }
         }
     }
 
     INFO("mutants checked: " + to_string(int(checked)) + ", skipped: " + to_string(int(skipped)));
-    // no "every mutant was skipped" FAIL here and no line pin: this case is the CLI contract
-    // only, `FUZZ_mutations` already checks the record of every mutant. What it checks is that a
-    // mutant the parser accepts is refused by `rvm --strict` and that the report counts the same
-    // errors as the analysis. Part 3 of daca4ce250ed owns this case (the shape of its report and
-    // the mutants it skips)
+    // the corpus and the pin are checked before the sweep, so a run that checked nothing is a
+    // run in which even the checked-in program gave no mutant: the case must be red
+    if (checked == 0) {
+        FAIL("no mutant reached the strict path, FUZZ_mutations_strict_cli checked nothing");
+    }
 }
 
 // the checked-in corpus (tests/fuzz/cases/mutation_corpus.txt): one small program and, per
