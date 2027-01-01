@@ -104,7 +104,13 @@ def word_range(line, start, name):
 
 
 def same_file(uri, path):
-    """Does `uri` name the file `path`? The uri is compared as a path, whatever the prefix."""
+    """Does `uri` name the file `path`? The uri is compared as a path, whatever the prefix.
+
+    TODO b7b7f8818417: this is a workaround, not the contract. `file_uri` (src/lsp/navigation.cpp)
+    writes `"file://" + <absolute path>`, so on posix a file the importer answers is
+    `file:////tmp/x.py` while the same file under the uri the client opened it is
+    `file:///tmp/x.py`. When that is fixed, compare the uris as the strings they are and drop this.
+    """
     prefix = "file://"
     if not uri or not uri.startswith(prefix):
         return False
@@ -119,12 +125,15 @@ def same_file(uri, path):
 def uri_of(path):
     """The uri the client opens the file `path` under.
 
-    The server does not always answer with that one: a definition of another module is answered
-    with the uri of the file the importer read it from (`ImportLib::module_file`,
-    src/lsp/navigation.cpp), which on posix is the path of that file made absolute —
-    `file:////tmp/x.py` for the importer and `file:///tmp/x.py` for the client, the same file
-    written twice. The uris are therefore compared as paths, by `same_file` above, and the expected
-    answer is the list `normalised` reads out of the answer of the server.
+    The server does not always answer with that one: a location it builds itself (a definition of
+    another module, a reference of a document that imports one) carries the uri of the file the
+    importer read, made absolute and prefixed with `file://` (``file_uri``,
+    src/lsp/navigation.cpp), which on posix is `file:////tmp/x.py` — the same file the client wrote
+    as `file:///tmp/x.py`. Measured in the flow below: the references of the imported name are
+    `file:////…/main.py` (both of them, the use and the word of the import), while the definition of
+    that use and the declaration of the references are `file:///…/pkg/greeter.py`. The uris are
+    therefore compared as paths, by `same_file` above (TODO b7b7f8818417), and the expected answer is
+    the list `normalised` reads out of the answer of the server.
     """
     return "file:///" + path.replace(os.sep, "/")
 
@@ -256,13 +265,14 @@ def normalised(answer, places):
 
     Each entry of `places` is (the file, the line, the column, the word) a location of the answer
     must be, in the order the flow expects it: a location that is not one of them, or one whose uri
-    is not the uri of that file, fails the check instead of passing it. The answer of a request that
-    has nothing to answer (`null`) is the empty list. The uri of each location is the one the client
-    wrote for that file (`uri_of`), so the list of the answer is the list of the uris the flow
-    expects.
+    is not the uri of that file, fails the check instead of passing it. The uri of each location is
+    the one the client wrote for that file (`uri_of`), so the list of the answer is the list of the
+    uris the flow expects.
+
+    An answer that is not a list is not read: `null` (a definition or a references request that has
+    nothing to answer) is asserted by the caller itself, next to the request it belongs to, so a
+    request the server answers with `null` is never read as an empty array.
     """
-    if answer is None:
-        answer = []
     assert isinstance(answer, list), "the answer of a navigation request is a list: %r" % (answer,)
     assert len(answer) == len(places), "the answer has %d locations, not %d: %r" % (
         len(answer), len(places), answer)
@@ -286,12 +296,15 @@ def read_notification(client):
 
 
 def hover_of(client, request_id, uri, line, column):
-    """The hover of a position: (the value it shows, its range)."""
+    """The hover of a position: (the value it shows, its range, the kind of its contents).
+
+    A position with nothing to show answers `null`, so all three are None then.
+    """
     client.send(hover(request_id, uri, line, column))
     reply, _ = client.wait_reply(request_id)
     result = reply.get("result")
     contents = result.get("contents", {}) if result else {}
-    return contents.get("value"), result.get("range") if result else None
+    return contents.get("value"), result.get("range") if result else None, contents.get("kind")
 
 
 def definition_of(client, request_id, uri, line, column):
@@ -411,9 +424,10 @@ def flow(process, main_uri, package_uri, main_file, package_file,
     # the hover of the use of the imported name: the signature of the function of the package and
     # its docstring, with the range of that word in this document
     #   MAIN[4] == '    return greet("world")\n'
-    value, span = hover_of(client, 2, main_uri, 4, used_column)
+    value, span, kind = hover_of(client, 2, main_uri, 4, used_column)
     ok &= check("hover value", value, GREET_HOVER)
     ok &= check("hover range", span, word_range(4, used_column, "greet"))
+    ok &= check("hover kind", kind, "markdown")
 
     # the definition of that use: the `def` of the other document, not the word of the import
     #   MAIN[4] == '    return greet("world")\n'
@@ -440,8 +454,9 @@ def flow(process, main_uri, package_uri, main_file, package_file,
                 normalised(definition_of(client, 6, main_uri, 3, main_column),
                            [(main_file, 3, main_column, "main")]),
                 [main_uri])
+    # a name that is used nowhere has no reference: the answer is `null`, not an empty array
     ok &= check("references of a name that is used nowhere",
-                normalised(references_of(client, 7, main_uri, 3, main_column), []), [])
+                references_of(client, 7, main_uri, 3, main_column), None)
     ok &= check("references of a name that is used nowhere, with the declaration",
                 normalised(references_of(client, 8, main_uri, 3, main_column, True),
                            [(main_file, 3, main_column, "main")]),
@@ -471,22 +486,25 @@ def flow(process, main_uri, package_uri, main_file, package_file,
 
     # the hover of the name that is not defined any more: nothing to show, and no definition either
     #   SECOND[1] == '    return greet("world")\n'
-    value, span = hover_of(client, 10, main_uri, 1, used_column)
+    value, span, kind = hover_of(client, 10, main_uri, 1, used_column)
     ok &= check("hover of an undefined name", value, None)
     ok &= check("hover range of an undefined name", span, None)
+    ok &= check("hover kind of an undefined name", kind, None)
     ok &= check("definition of an undefined name", definition_of(client, 11, main_uri, 1,
                                                                  used_column), None)
 
     # didClose: the document is forgotten, a hover on it has nothing to show
     client.send(did_close(main_uri))
-    value, span = hover_of(client, 12, main_uri, 4, used_column)
+    value, span, kind = hover_of(client, 12, main_uri, 4, used_column)
     ok &= check("hover of a closed document", value, None)
     ok &= check("hover range of a closed document", span, None)
+    ok &= check("hover kind of a closed document", kind, None)
     # the package is still open: its definition is still answered
-    value, span = hover_of(client, 13, package_uri, 3, definition_column)
+    value, span, kind = hover_of(client, 13, package_uri, 3, definition_column)
     ok &= check("hover of the package after the close", value, GREET_HOVER)
     ok &= check("hover range of the package after the close", span,
                 word_range(3, definition_column, "greet"))
+    ok &= check("hover kind of the package after the close", kind, "markdown")
 
     # shutdown, then the exit notification of the base protocol: the server ends on the stream
     client.send({"jsonrpc": "2.0", "id": 14, "method": "shutdown"})
