@@ -214,6 +214,37 @@ def narrow_builtin_arity(v: i32 | str) -> i32:
 
 # >> error:: TypeError: int() accepts 1 positional sub-pattern (2 given)
 
+# a class pattern nested in an `as` or in an `|` is analysed against the type its own pattern
+# narrows the subject to already: `case str() | bytes() as sb` binds `sb` as a `str | bytes`,
+# `case 1 | 2 as t` on a `bool | int | str` keeps the subject (the pattern narrows nothing)
+# > 
+# >> code
+def narrow_or(v: i32 | str | bytes) -> i32:
+    match v:
+        case str() | bytes() as sb:
+            d: i32 = sb
+            return 0
+        case int() | float() as n:
+            e: str = n
+            return 1
+    return -1
+# <<
+
+# >> error:: TypeError: expression `d` of type `i32` is not compatible with expression `sb` of type `str | bytes`
+# >> error:: TypeError: expression `e` of type `str` is not compatible with expression `n` of type `i32`
+
+# > 
+# >> code
+def narrow_or_values(v: bool | int | str) -> i32:
+    match v:
+        case 1 | 2 as t:
+            f: str = t
+            return 0
+    return -1
+# <<
+
+# >> error:: TypeError: expression `f` of type `str` is not compatible with expression `t` of type `bool | int | str`
+
 # a mapping pattern on a subject that is not a mapping: the keys and the values are not known,
 # the sub-patterns are not typed and `rest` is a dict of unknown values
 # > 

@@ -158,8 +158,21 @@ struct SemanticAnalyser: public BaseVisitor<SemanticAnalyser, false, SemaVisitor
     // type of the value matched by the pattern being analysed (nullptr when unknown)
     Array<TypeExpr*> match_subjects;
 
+    // the class patterns whose type is being worked out right now. A class pattern nested in an
+    // `as` or in an `|` is analysed against the type its own pattern narrows the subject to, and
+    // working that type out again would ask the same question: the pattern is not narrowed twice
+    Array<MatchClass*> narrowing_patterns;
+
     TypeExpr* match_subject() const {
         return match_subjects.empty() ? nullptr : match_subjects[match_subjects.size() - 1];
+    }
+    bool narrowing(MatchClass* pattern) const {
+        for (MatchClass* other: narrowing_patterns) {
+            if (other == pattern) {
+                return true;
+            }
+        }
+        return false;
     }
     void exec_pattern(Pattern* pattern, TypeExpr* subject, int depth) {
         match_subjects.push_back(subject);
@@ -180,6 +193,16 @@ struct SemanticAnalyser: public BaseVisitor<SemanticAnalyser, false, SemaVisitor
 
     // the builtin type of the stub a class pattern names (`case int(x)`, `case str(x)`)
     TypeExpr* stub_class_of(MatchClass* pattern);
+
+    // the type a class pattern narrows the subject to: the members of the subject it can match
+    // (`case int(x)` on an `i32 | str` narrows it to `i32`, `case str() | bytes()` on an
+    // `i32 | str | bytes` binds its capture as a `str | bytes`), the class of the pattern
+    // otherwise
+    TypeExpr* narrowed_pattern_type(MatchClass* pattern, int depth);
+
+    // the members of a union subject a pattern can match (all of them when the pattern does not
+    // narrow it, none when it can match none of them)
+    Array<TypeExpr*> narrowed_members(Pattern* pattern, TypeExpr* subject, int depth);
 
     // the type the class pattern narrows the subject to: a class of the program, or a builtin
     // type of the stub (`case int(x)` narrows the subject to an int)
