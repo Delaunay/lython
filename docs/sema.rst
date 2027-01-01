@@ -441,6 +441,40 @@ checker would (python ignores them). The element type of an annotated container 
 (``xs: list[i32]`` then ``xs[0] = "a"`` or ``xs.append("a")``), and so are the parameter defaults
 and the return type of a function.
 
+A class whose only constructor is ``object``'s
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+The annotated fields of a class body do not build an instance: a class with fields and no
+``__init__`` of its own takes no argument, as python says and as the register VM raises
+(``VM::prepare_construct``). Sema reports the arguments of such a call (``E-type-arity``), the
+instance type of the class is unchanged, so ``p.x`` keeps the type of the field.
+
+.. code-block:: python
+
+   class Point:
+       x: i32
+       y: i32
+
+   a = Point()            # ok, an instance of Point with no value in its fields
+   b = Point(0, 1)        # TypeError: Point() takes no arguments
+   c = Point(x=0, y=1)    # TypeError: Point() takes no arguments
+
+* the fields of the body, the fields of a base class, a field written with a value
+  (``y: str = "s"``), ``__slots__`` and ``ClassVar`` change nothing: the call takes no argument
+  either way
+* the classes sema does not model (a decorator, a metaclass, ``__getattr__``, a base it does not
+  know, a ``splice()`` of the ``comptime`` module in the body: the members of such a class are
+  made at compile time) and the classes of ``builtins.pyi`` keep python's own rule: the arguments
+  of their constructors are checked against the declarations of the stub
+* a constructor set from outside the class body is not seen by sema, the report is skipped: the
+  name ``__init__`` or ``__new__`` is stored somewhere in the module (``C.__init__ = init``,
+  ``setattr(C, "__init__", init)``, an ``__init_subclass__`` of a base, a dynamic
+  ``setattr(C, name, init)``), or the module stores attributes anywhere (``__dict__``, ``getattr``,
+  ``vars``, ...). ``C(1)`` is then accepted, as python and the register VM run it
+* the name of the class is bound more than once in the scope of the call (a class of an ``if`` /
+  ``else``, a redefinition): the class the call builds is not necessarily the one sema checked,
+  the report is skipped
+
 The errors do not cascade: the uses of a value of unknown type are not reported again. A name sema
 could not resolve (``undefined_name``: a ``NameError``; a module name of ``if TYPE_CHECKING:`` is
 not reported and is unknown too) gives an unknown type: ``undefined_name.foo``,
