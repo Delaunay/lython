@@ -104,6 +104,33 @@ def fun():
 # >> error:: SyntaxError: name 'x' is nonlocal and global
 
 
+# > sema: a module variable only a global statement declares
+# >> code
+def setup():
+    global counter
+    counter = 0
+def read() -> i32:
+    return counter + 1
+def bad() -> str:
+    return counter
+# <<
+
+# >> error:: TypeError: expression `counter` of type `i32` is not compatible with type `str`
+
+
+# > sema: a module variable declared global is bound once with one type
+# >> code
+def setup():
+    global counter
+    counter = 0
+def other():
+    global counter
+    counter = "s"
+# <<
+
+# >> error:: TypeError: expression `counter` of type `i32` is not compatible with expression `"s"` of type `str`
+
+
 # > sema: an annotated name cannot be global
 # >> code
 x = 1

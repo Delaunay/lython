@@ -200,8 +200,13 @@ for: only the intentional runtime errors and the annotation violations (python i
 * [ ] Canonical types for annotations (list[i32] -> Array[i32]) are internal, the AST keeps the user annotation
 * [ ] `in` / user comparisons can pass sema with no native_operator set: the tree evaluator
       gives up on them (`is` compares the values), the codegen does not handle them
-* [ ] `global x` for a module variable that does not exist yet binds it locally in sema: the
-      other functions see `x` with an unknown type
+* [x] `global x` for a module variable that does not exist yet bound it locally in sema: the
+      other functions saw `x` with an unknown type. Done: the names a `global` statement of the
+      module declares are bound before its body is analysed (like the forward references), the
+      first binding of one of them gives it its type and the other functions use that type
+      (`SemanticAnalyser::module`, `collect_global_declarations`), `del x` of such a name unbinds
+      the module binding instead of hiding it (`deletestmt`). Tests `SEMA_Global`,
+      `rvm.global_declared_first`; docs/sema.rst, Forward references
 * [ ] SEMA_* tests with no assertions left: InvalidStatement (a case needs a parse error, which
       the parser round trip tests reject), SEMA_Match_Details (empty), and the internal nodes
       (Exported, Placeholder, the *Type nodes, XML) that do not come from python source
