@@ -1240,10 +1240,10 @@ std::string VM::repr(TValue v) {
         return std::string(v.as<MemoryView>()->view.released() ? "<released memory at " : "<memory at ") +
                address(v.o) + ">";
     case ObjType::Long: {
-        // the decimal digits of a big int: the conversion divides the value again and again
-        std::string digits = v.as<Long>()->value.to_string();
-        tick_bytes(digits.size());
-        return digits;
+        // the decimal digits of a big int: the conversion divides the value again and again, so
+        // charge it from the size of the value, before it runs (VM::tick_big_int)
+        tick_big_int(v.as<Long>()->value);
+        return v.as<Long>()->value.to_string();
     }
     case ObjType::BoxedFloat: return float_repr(v.as<BoxedFloat>()->value);
     case ObjType::Ellipsis: return "Ellipsis";

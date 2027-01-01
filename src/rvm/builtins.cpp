@@ -350,9 +350,10 @@ static std::string format_big(VM& vm, lython::BigInt const& value, FormatSpec co
     default: break;
     }
 
+    // the digits of a big int: the conversion divides the value again and again, so charge it
+    // from the size of the value, before it runs (VM::tick_big_int)
+    vm.tick_big_int(value, base);
     std::string digits = value.abs().to_string(base);
-    // the decimal digits of a big int: the conversion divides the value again and again
-    vm.tick_bytes(digits.size());
     if (s.type == 'X') {
         std::transform(digits.begin(), digits.end(), digits.begin(), ::toupper);
     }
@@ -3949,11 +3950,9 @@ static int64_t str_search(VM& vm, TValue bound, CallArgs const& args, const char
         return -1;
     }
     std::string_view view(s->data.data() + lo, hi - lo);
-    // the search itself is C++, no safe point runs during it. Charge it per 256 bytes scanned
-    // (a scan of a megabyte is microseconds), plus one step per byte of the input: that bounds
-    // the bytes of a search that never scans the whole input, a quadratic one, without making
-    // the search of a small input of a folded program cost anything
-    vm.tick_native(view.size() / 256);
+    // the search itself is C++, no safe point runs during it. Charge the bytes of the input, one
+    // step per 256 of them: a scan of a megabyte is microseconds and the size limit already
+    // bounds it, the charge only makes it count against the budget
     vm.tick_native(view.size());
     std::size_t pos = reverse ? view.rfind(sub) : view.find(sub);
     return pos == std::string::npos ? -1 : char_index(s, lo + pos);
@@ -5544,8 +5543,9 @@ METHOD(int_to_bytes) {
     std::string out(n, '\0');
     BigInt      mask(0xff);
     for (std::size_t i = 0; i < n; i++) {
-        // one shift of a value that grows: quadratic in n
-        vm.tick_native();
+        // one shift of a value that shrinks: the i-th iteration moves a value of n - i bytes, so
+        // the work of the loop is quadratic in n and the charge grows with it
+        vm.tick_native(1 + (n - i) / 64);
         char byte = char((value & mask).to_int64());
         out[little ? i : n - 1 - i] = byte;
         value                       = value.shr(8);
@@ -5582,8 +5582,9 @@ METHOD(int_from_bytes) {
     std::size_t        n      = bytes.size();
     BigInt             value(0);
     for (std::size_t i = 0; i < n; i++) {
-        // one shift of a value that grows: quadratic in n
-        vm.tick_native();
+        // one shift of a value that grows: the i-th iteration moves a value of i bytes, so the
+        // work of the loop is quadratic in n and the charge grows with it
+        vm.tick_native(1 + i / 64);
         unsigned char byte = (unsigned char)(bytes[little ? n - 1 - i : i]);
         value              = value.shl(8) + BigInt(int64_t(byte));
     }
