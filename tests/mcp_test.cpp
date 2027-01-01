@@ -9,6 +9,7 @@
 #include "mcp/tools.h"
 #include "mcp/workspace.h"
 #include "os/files.h"
+#include "sema/importlib.h"
 
 #include <filesystem>
 #include <fstream>
@@ -22,7 +23,7 @@ using namespace lython::mcp;
 namespace {
 
 // the fixture of the `lython_mcp` ctest: one clean file, one that does not parse, one importing a
-// module that is not there
+// module that is not there, one package module and one line of 311 characters
 std::string fixture_root() {
     return (fs::path(LY_MCP_FIXTURE) / "proj").generic_string();
 }
@@ -41,9 +42,9 @@ void write_file(std::string const& path, std::string const& text) {
     out << text;
 }
 
-// the number of UTF-8 characters of a text: the continuation bytes of a multi byte sequence are
-// not characters of their own (the bound of the tools counts characters, src/mcp/tools.cpp)
-std::size_t utf8_length(std::string const& text) {
+// the number of UTF-8 code points of a text: the continuation bytes of a multi byte sequence are
+// not code points of their own (the bound of the tools counts code points, src/mcp/tools.cpp)
+std::size_t code_point_length(std::string const& text) {
     std::size_t count = 0;
     for (unsigned char byte: text) {
         if ((byte & 0xC0) != 0x80) {
@@ -51,6 +52,45 @@ std::size_t utf8_length(std::string const& text) {
         }
     }
     return count;
+}
+
+// the longest line of a text, without its line ending
+std::string longest_line(std::string const& text) {
+    std::string longest;
+    std::size_t   start = 0;
+    while (start <= text.size()) {
+        std::size_t const end = text.find('\n', start);
+        std::size_t const stop = end == std::string::npos ? text.size() : end;
+        if (text.compare(start, stop - start, "\r") != 0 && stop - start > longest.size()) {
+            longest = text.substr(start, stop - start);
+        }
+        if (end == std::string::npos) {
+            break;
+        }
+        start = end + 1;
+    }
+    return longest;
+}
+
+// the bound of one line, written out here so the assertion of the long line does not only repeat
+// the numbers of the fixture: the `limit` code points of the text and `...`, cut on a code point
+// boundary (src/mcp/tools.cpp, bounded_text)
+std::string bounded_of(std::string const& text, std::size_t limit) {
+    if (code_point_length(text) <= limit) {
+        return text;
+    }
+    std::size_t cut  = 0;
+    std::size_t seen = 0;
+    while (cut < text.size() && seen < limit) {
+        if ((static_cast<unsigned char>(text[cut]) & 0xC0) != 0x80) {
+            seen += 1;
+        }
+        cut += 1;
+        while (cut < text.size() && (static_cast<unsigned char>(text[cut]) & 0xC0) == 0x80) {
+            cut += 1;
+        }
+    }
+    return text.substr(0, cut) + "...";
 }
 
 // the codes of a list of records, in order
@@ -1095,8 +1135,8 @@ TEST_CASE("MCP_usage_tracing_tools") {
     Workspace workspace(fixture_root());
 
     // the document of one call, as `tool_call` writes it
-    auto query = [&](std::string const& name, std::string const& arguments) {
-        json::Value answer = tool_call(workspace, json::parse(
+    auto query = [&](Workspace& on, std::string const& name, std::string const& arguments) {
+        json::Value answer = tool_call(on, json::parse(
                                          R"({"name": ")" + name + R"(", "arguments": )" + arguments + "}"));
         REQUIRE(answer.find("isError")->as_bool() == false);
         return *answer.find("structuredContent");
@@ -1142,64 +1182,120 @@ TEST_CASE("MCP_usage_tracing_tools") {
         REQUIRE(codes_of(indexed->diagnostics()) == std::vector<std::string>{"E-syntax"});
 
         // a file that parsed cleanly carries no such flag
-        json::Value clean = query("find_references", R"({"file": "pkg/mod.py", "symbol": "top"})");
+        json::Value clean = query(workspace, "find_references", R"({"file": "pkg/mod.py", "symbol": "top"})");
         REQUIRE(clean.find("error") == nullptr);
+
+        // the imports of the index are looked up in the root and nowhere else: the working directory
+        // of the process is not an import path, so an import of a file of the root is answered by the
+        // module of the root and not by the file of that name the process runs beside. The root of
+        // the case holds `escapes.py`, which imports `leak`; the root holds `leak.py` too, and the
+        // same module is written one level up, outside the root, with another value: the import must
+        // read the one of the root
+        std::string root = scratch_root("lython_mcp_confinement");
+        write_file(root + "/escapes.py", "import leak\n\n\ndef use():\n    return leak.value\n");
+        write_file(root + "/leak.py", "value = 1\n");
+        write_file((fs::path(root) / ".." / "leak.py").generic_string(), "value = 2\n");
+
+        Workspace confined(root);
+        std::unique_ptr<tooling::SourceIndex> index = confined.index("escapes.py");
+        REQUIRE(index != nullptr);
+        // the module of the root is the one the import reads: the definition of the name is the one
+        // the root holds, and nothing of the query is left unresolved
+        json::Value imported = query(confined, "find_references",
+                                     R"({"file": "escapes.py", "symbol": "leak"})");
+        json::Array const& definitions = member_array(imported, "definitions");
+        REQUIRE(definitions.size() == 1);
+        REQUIRE(member_text(definitions[0], "file").find("leak.py") != std::string::npos);
+        REQUIRE(member_array(imported, "unresolved").empty());
+        // and the source the index answers with is the one of the root: the use is on the line the
+        // file of the root writes, not on one of the module outside it
+        REQUIRE(member_text(member_array(imported, "uses")[0], "line") == "    return leak.value");
+        // the module the index read is the one of the root: its own file is the one it was read
+        // from, and the module outside the root was not read at all
+        bool   from_root = false;
+        bool   escaped   = false;
+        for (tooling::ModuleSource* source: index->modules()) {
+            std::string file(source->file.c_str());
+            from_root = from_root || file.find("leak.py") != std::string::npos;
+            escaped   = escaped || (file.find("leak.py") == std::string::npos &&
+                                    file.find("escapes.py") == std::string::npos);
+        }
+        REQUIRE(from_root);
+        REQUIRE_FALSE(escaped);
+
+        fs::remove_all(root);
+        fs::remove(fs::path(root) / ".." / "leak.py");
     }
 
-    SECTION("the source line of a use is bounded to 200 characters") {
-        // the fixture of tests/mcp/proj/long_line.py: one line of 311 characters -- the 15 of the
+    SECTION("the source line of a use is bounded to 200 code points") {
+        // the fixture of tests/mcp/proj/long_line.py: one line of 311 code points -- the 15 of the
         // call and of the comment it opens in ASCII, the 296 after it two bytes each (607 bytes in
-        // all). The bound counts characters and cuts on a character boundary, so the answer holds
-        // 200 characters and "...": 203 UTF-8 characters and 387 bytes, not 200 bytes, which would
-        // leave the sequence the cut lands in half read. The file parses cleanly and imports
-        // nothing, so the fixture keeps its "2 error(s), 0 warning(s)" however many files it holds
-        json::Value answer = query("find_references",
+        // all). The bound counts code points and cuts on a code point boundary, so the answer holds
+        // 200 code points and "...": 203 UTF-8 code points and 388 bytes, not the 203 bytes a bound
+        // that counted bytes would have answered (200 + 3), which would leave the sequence the cut
+        // lands in half read. The file parses cleanly and imports nothing, so the fixture keeps its
+        // "2 error(s), 0 warning(s)" however many files it holds
+        json::Value answer = query(workspace, "find_references",
                                    R"({"file": "long_line.py", "symbol": "wide"})");
         json::Array const& uses = member_array(answer, "uses");
         REQUIRE(uses.size() == 1);
         // the file parses cleanly: the answer carries no `error` flag
         REQUIRE(answer.find("error") == nullptr);
         std::string const line = member_text(uses[0], "line");
-        REQUIRE(utf8_length(line) == 203);
+        REQUIRE(code_point_length(line) == 203);
         REQUIRE(line.compare(0, 11, "    wide(1)") == 0);
-        // the answer holds the 200 characters of the line and the three bytes of "...": the first
-        // 14 characters are the ASCII of the call and of the comment it opens, the next 185 are two
-        // bytes each, then the three bytes of "..." -- 387 bytes in all, one byte more than a bound
-        // that counted bytes would have answered (200 + 3)
-        REQUIRE(line.size() == 14 + 185 * 2 + 3);
+        // the answer holds the 200 code points of the line and the three bytes of "...": the first
+        // 15 code points are the ASCII of the call and of the comment it opens, the next 185 are
+        // two bytes each (370 bytes), then the three bytes of "..." -- 388 bytes in all, one byte
+        // more than a bound that counted bytes would have answered (200 + 3)
+        REQUIRE(line.size() == 15 + 185 * 2 + 3);
         REQUIRE(line.compare(line.size() - 3, 3, "...") == 0);
-        // the cut landed on a character boundary: the 200 characters before the "..." are whole
-        // characters (a cut inside a sequence would make `utf8_length` count the continuation
-        // bytes), the whole answer is valid UTF-8 (no sequence is left half read anywhere in it),
-        // and the 200th character is the one the cut stopped in front of: the byte before it is the
-        // continuation of the one before that, the byte after it is the first byte of the sequence
-        // the cut left out
-        REQUIRE(utf8_length(line.substr(0, line.size() - 3)) == 200);
+        // the cut landed on a code point boundary: the 200 code points before the "..." are whole
+        // code points (a cut inside a sequence would make `code_point_length` count the continuation
+        // bytes), and no sequence of the answer is left half read
+        REQUIRE(code_point_length(line.substr(0, line.size() - 3)) == 200);
+        // and the answer is the bound of the fixture itself, read back out of the file: the same
+        // three numbers as above, measured instead of written, so the fixture and the assertion
+        // cannot drift apart
+        std::ifstream fixture(fs::path(LY_MCP_FIXTURE) / "proj" / "long_line.py",
+                              std::ios::binary);
+        REQUIRE(fixture.good());
+        std::string const source = std::string(std::istreambuf_iterator<char>(fixture),
+                                               std::istreambuf_iterator<char>());
+        std::string const longest = longest_line(source);
+        REQUIRE(code_point_length(longest) == 311);
+        REQUIRE(longest.size() == 607);
+        REQUIRE(line == bounded_of(longest, 200));
+        // the line the index answers with is the source line itself: the bound is the only thing
+        // between it and the answer, so a line that is already short is answered verbatim
+        json::Value short_line = query(workspace, "find_references",
+                                       R"({"file": "pkg/mod.py", "symbol": "top"})");
+        REQUIRE(member_text(member_array(short_line, "uses")[0], "line") == "    top(v)");
     }
 
     SECTION("the queries answer what the index holds") {
-        json::Value definitions = query("find_definition", R"({"file": "pkg/mod.py", "symbol": "C.m"})");
+        json::Value definitions = query(workspace, "find_definition", R"({"file": "pkg/mod.py", "symbol": "C.m"})");
         REQUIRE(member_text(member_array(definitions, "definitions")[0], "qualified_name") == "C.m");
 
-        json::Value references = query("find_references", R"({"file": "pkg/mod.py", "symbol": "top"})");
+        json::Value references = query(workspace, "find_references", R"({"file": "pkg/mod.py", "symbol": "top"})");
         REQUIRE(member_array(references, "definitions").size() == 1);
         REQUIRE(member_array(references, "uses").size() == 1);
         REQUIRE(member_text(member_array(references, "uses")[0], "kind") == "call");
         REQUIRE(member_text(member_array(references, "uses")[0], "line") == "    top(v)");
 
-        json::Value callers = query("callers", R"({"file": "pkg/mod.py", "function": "top"})");
+        json::Value callers = query(workspace, "callers", R"({"file": "pkg/mod.py", "function": "top"})");
         REQUIRE(member_array(callers, "callers").size() == 1);
         REQUIRE(member_text(member_array(callers, "callers")[0], "name") == "use");
 
-        json::Value callees = query("callees", R"({"file": "pkg/mod.py", "function": "use"})");
+        json::Value callees = query(workspace, "callees", R"({"file": "pkg/mod.py", "function": "use"})");
         REQUIRE(member_array(callees, "callees").size() == 1);
         REQUIRE(member_text(member_array(callees, "callees")[0], "name") == "top");
 
-        json::Value paths = query("call_paths",
+        json::Value paths = query(workspace, "call_paths",
                                   R"({"file": "pkg/mod.py", "from": "<module>", "to": "top"})");
         REQUIRE(member_array(paths, "paths").empty());
 
-        json::Value unused = query("unused", R"({"file": "pkg/mod.py"})");
+        json::Value unused = query(workspace, "unused", R"({"file": "pkg/mod.py"})");
         REQUIRE_FALSE(member_array(unused, "functions").empty());
     }
 

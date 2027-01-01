@@ -172,18 +172,21 @@ String ImportLib::lookup_module(StringRef const& module_path, Array<String> cons
 
      bool is_mod = false;
 
-    std::string cwd;
-    files::getcwd(cwd);
-    String path = String(cwd.c_str());
+    // the working directory first (python's own rule), unless the cache was told not to search it
+    if (search_cwd) {
+        std::string cwd;
+        files::getcwd(cwd);
+        String path = String(cwd.c_str());
 
-    auto path_mod = is_module(
-        module_frags,                           //
-        path,     //
-        is_mod                                  //
-    );
+        auto path_mod = is_module(
+            module_frags,                           //
+            path,     //
+            is_mod                                  //
+        );
 
-    if (is_mod) {
-        return path_mod;
+        if (is_mod) {
+            return path_mod;
+        }
     }
 
     for (auto const& path: paths) {
@@ -226,7 +229,6 @@ Array<String> ImportLib::paths() const {
     std::lock_guard<std::recursive_mutex> lock(mutex);
     return syspaths;
 }
-
 
 bool ImportLib::is_imported(StringRef const& modulepath) const {
     std::lock_guard<std::recursive_mutex> lock(mutex);

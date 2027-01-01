@@ -11,7 +11,12 @@
 #include "rvm/library.h"
 #include "tooling/module.h"
 
+#include "os/files.h"
 #include "sema/importlib.h"
+
+#include <filesystem>
+
+namespace fs = std::filesystem;
 
 using namespace lython;
 using namespace lython::tooling;
@@ -23,17 +28,25 @@ String fixture(String const& name) {
 }
 
 // the modules the runtime provides are not read: the index does not set the hook of the process
-// wide ImportLib (see docs/tooling.rst), the caller does, like `lython lint` does
+// wide ImportLib (see docs/tooling.rst), the caller does, like `lython lint` does. The working
+// directory of the process is searched first by default (python's own rule,
+// ImportLib::lookup_module): it is searched again whatever a test before this one did to the cache
 struct RuntimeModules {
     std::function<bool(String const&)> previous;
+    bool                                previous_cwd;
 
     RuntimeModules() {
         previous = ImportLib::instance()->runtime_module;
         ImportLib::instance()->runtime_module = [](String const& name) {
             return rvm::provides_module(std::string(name.c_str()));
         };
+        previous_cwd    = ImportLib::instance()->search_cwd;
+        ImportLib::instance()->search_cwd = true;
     }
-    ~RuntimeModules() { ImportLib::instance()->runtime_module = previous; }
+    ~RuntimeModules() {
+        ImportLib::instance()->runtime_module = previous;
+        ImportLib::instance()->search_cwd     = previous_cwd;
+    }
 };
 
 // the definitions of `name` in the symbol table
@@ -68,6 +81,9 @@ TEST_CASE("Tooling_Symbol_Table") {
     RuntimeModules runtime;
 
     SourceIndex index;
+    // the directory of the fixture is an import path of the index: its own import library is a
+    // fresh one (SourceIndex::SourceIndex), it does not inherit the paths of the cache
+    index.imports().add_to_path(String(_SOURCE_DIRECTORY) + "/tests/tooling");
     ModuleSource* entry = index.load(fixture("fixture.py"));
     REQUIRE(entry != nullptr);
     REQUIRE(index.entry() == entry);
@@ -150,6 +166,9 @@ TEST_CASE("Tooling_Uses") {
     RuntimeModules runtime;
 
     SourceIndex index;
+    // the directory of the fixture is an import path of the index: its own import library is a
+    // fresh one (SourceIndex::SourceIndex), it does not inherit the paths of the cache
+    index.imports().add_to_path(String(_SOURCE_DIRECTORY) + "/tests/tooling");
     index.load(fixture("fixture.py"));
     index.load_imports();
     index.build();
@@ -246,6 +265,9 @@ TEST_CASE("Tooling_Call_Graph") {
     RuntimeModules runtime;
 
     SourceIndex index;
+    // the directory of the fixture is an import path of the index: its own import library is a
+    // fresh one (SourceIndex::SourceIndex), it does not inherit the paths of the cache
+    index.imports().add_to_path(String(_SOURCE_DIRECTORY) + "/tests/tooling");
     index.load(fixture("fixture.py"));
     index.load_imports();
     index.build();
@@ -296,6 +318,9 @@ TEST_CASE("Tooling_Imports") {
     RuntimeModules runtime;
 
     SourceIndex index;
+    // the directory of the fixture is an import path of the index: its own import library is a
+    // fresh one (SourceIndex::SourceIndex), it does not inherit the paths of the cache
+    index.imports().add_to_path(String(_SOURCE_DIRECTORY) + "/tests/tooling");
     index.load(fixture("fixture.py"));
     REQUIRE(index.load_imports());
     index.build();
@@ -343,6 +368,9 @@ TEST_CASE("Tooling_Multiple_Modules") {
     // two modules that define the same name keep both definitions: the table is keyed by
     // "module.name", the entry module is the empty one
     SourceIndex index;
+    // the directory of the fixture is an import path of the index: its own import library is a
+    // fresh one (SourceIndex::SourceIndex), it does not inherit the paths of the cache
+    index.imports().add_to_path(String(_SOURCE_DIRECTORY) + "/tests/tooling");
     index.load(fixture("shadow.py"));
     index.load_imports();
     index.build();
@@ -393,6 +421,9 @@ TEST_CASE("Tooling_Nested_Shape") {
     RuntimeModules runtime;
 
     SourceIndex index;
+    // the directory of the fixture is an import path of the index: its own import library is a
+    // fresh one (SourceIndex::SourceIndex), it does not inherit the paths of the cache
+    index.imports().add_to_path(String(_SOURCE_DIRECTORY) + "/tests/tooling");
     index.load(fixture("shapes.py"));
     index.load_imports();
     index.build();
@@ -448,6 +479,9 @@ TEST_CASE("Tooling_Syntax_Error") {
     RuntimeModules runtime;
 
     SourceIndex index;
+    // the directory of the fixture is an import path of the index: its own import library is a
+    // fresh one (SourceIndex::SourceIndex), it does not inherit the paths of the cache
+    index.imports().add_to_path(String(_SOURCE_DIRECTORY) + "/tests/tooling");
     ModuleSource* entry = index.load(fixture("broken.py"));
     REQUIRE(entry != nullptr);
     REQUIRE(entry->error);
@@ -464,6 +498,9 @@ TEST_CASE("Tooling_Syntax_Error") {
 
 TEST_CASE("Tooling_Missing_File") {
     SourceIndex index;
+    // the directory of the fixture is an import path of the index: its own import library is a
+    // fresh one (SourceIndex::SourceIndex), it does not inherit the paths of the cache
+    index.imports().add_to_path(String(_SOURCE_DIRECTORY) + "/tests/tooling");
     REQUIRE(index.load("/no/such/file.py") == nullptr);
     REQUIRE(index.modules().empty());
     REQUIRE(index.entry() == nullptr);
@@ -472,6 +509,9 @@ TEST_CASE("Tooling_Method_Calls") {
     RuntimeModules runtime;
 
     SourceIndex index;
+    // the directory of the fixture is an import path of the index: its own import library is a
+    // fresh one (SourceIndex::SourceIndex), it does not inherit the paths of the cache
+    index.imports().add_to_path(String(_SOURCE_DIRECTORY) + "/tests/tooling");
     index.load(fixture("methods.py"));
     index.load_imports();
     index.build();

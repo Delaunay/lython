@@ -182,8 +182,10 @@ A file that parsed with syntax errors is indexed too: the answer carries ``"erro
 records of the parser are still in the diagnostics of the index.
 
 The source lines those tools answer with (the ``line`` of a use, the ``arguments`` of a call site)
-are the source of the file, bounded to 200 **characters** and cut on a character boundary, so a
-pathological line neither blows the reply nor leaves a UTF-8 sequence half read.
+are the source of the file, bounded to 200 **code points** and cut on a code point boundary, so a
+pathological line neither blows the reply nor leaves a UTF-8 sequence half read: the answer holds
+the 200 code points of the line and ``...``, which is 203 code points whatever the line is made of.
+A line that is already short is answered verbatim.
 
 The path confinement
 --------------------
@@ -192,9 +194,10 @@ A path is resolved against ``--root`` and must stay under it: an absolute path, 
 escaping the root, are refused with ``path is outside the workspace: <path>``. The refusal is kept
 as the entry of that path, so the second call answers it from the cache without resolving the path
 again. The root itself is added to the import paths, so the files of the root import each other
-wherever the server was started. The imports of the usage tracing tools are looked up in the same
-paths and nowhere else: the working directory of the process is not an import path, so an import of
-a file of the root cannot reach out of it.
+wherever the server was started. The imports are looked up in those paths and nowhere else:
+``ImportLib::search_cwd`` is false on the cache of the process and on the import library of every
+index, so the working directory of the process is not an import path and an import of a file of the
+root is answered by the module of the root, never by a file of that name the process runs beside.
 
 What is not implemented
 -----------------------

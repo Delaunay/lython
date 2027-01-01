@@ -118,6 +118,12 @@ public:
     // the paths the modules are looked up in (the PYTHONPATH of the process and add_to_path)
     Array<String> paths() const;
 
+    // false: the working directory of the process is not searched (lookup_module looks the module
+    // up in `paths` and nowhere else). An embedding that confines its reads to a directory sets it
+    // on its own cache: a module looked up in the directory the process happens to run in would
+    // answer a file its caller was never allowed to read. True by default, the python rule
+    bool search_cwd = true;
+
     // the file `modulepath` was read from, empty when the cache did not read it from a file (a
     // module of the runtime, a module that was not found, a module that was added). The file is
     // the one recorded when the module was read (ImportedLib::file), so the paths of the cache do

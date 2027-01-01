@@ -288,9 +288,9 @@ std::string expr_text(ExprNode const* node) {
     return node == nullptr ? std::string() : text_of(node);
 }
 
-// the number of UTF-8 characters of a text: the continuation bytes of a multi byte sequence are
-// not characters of their own, so they are not counted
-std::size_t text_length(std::string const& text) {
+// the number of UTF-8 code points of a text: the continuation bytes of a multi byte sequence are
+// not code points of their own, so they are not counted
+std::size_t code_point_length(std::string const& text) {
     std::size_t count = 0;
     for (unsigned char byte: text) {
         if ((byte & 0xC0) != 0x80) {
@@ -303,17 +303,18 @@ std::size_t text_length(std::string const& text) {
 // the text of one line of a query answer: the `line` of a use and the `arguments` of a call site
 // are the source of the file, and one pathological line must not blow the reply.
 //
-// The bound counts **characters**, not bytes, and the cut lands on a character boundary: a byte
+// The bound counts **code points**, not bytes, and the cut lands on a code point boundary: a byte
 // count would cut a line of non-ASCII text inside a UTF-8 sequence, and half of a character is not
-// a string a JSON client can read. The answer is then the `limit` characters of the text and `...`
+// a string a JSON client can read. The answer is then the `limit` code points of the text and `...`
 std::string bounded_text(std::string const& text, std::size_t limit = 200) {
-    if (text_length(text) <= limit) {
+    if (code_point_length(text) <= limit) {
         return text;
     }
-    // the byte index just past the `limit`-th character: the bytes before it are whole characters,
-    // so the cut lands on a character boundary and no UTF-8 sequence is left half read. The index
-    // is walked over the bytes, counting the ones that start a sequence (the continuation ones,
-    // (byte & 0xC0) == 0x80, are not characters)
+    // the byte index just past the `limit`-th code point: the bytes before it are whole code
+    // points, so the cut lands on a code point boundary and no UTF-8 sequence is left half read.
+    // The index is walked over the bytes, counting the ones that start a sequence (the continuation
+    // ones, (byte & 0xC0) == 0x80, are not code points); a counted code point is walked over whole,
+    // continuation bytes and all, so the sequence the count stopped on is never left half read
     std::size_t cut  = 0;
     std::size_t seen = 0;
     while (cut < text.size() && seen < limit) {
@@ -321,6 +322,9 @@ std::string bounded_text(std::string const& text, std::size_t limit = 200) {
             seen += 1;
         }
         cut += 1;
+        while (cut < text.size() && (static_cast<unsigned char>(text[cut]) & 0xC0) == 0x80) {
+            cut += 1;
+        }
     }
     return text.substr(0, cut) + "...";
 }
