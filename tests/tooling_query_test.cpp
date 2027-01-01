@@ -29,14 +29,24 @@ String fixture(String const& name) {
 // wide ImportLib, the caller does, like `lython lint` does
 struct RuntimeModules {
     std::function<bool(String const&)> previous;
+    bool                                previous_cwd;
 
     RuntimeModules() {
         previous = ImportLib::instance()->runtime_module;
         ImportLib::instance()->runtime_module = [](String const& name) {
             return rvm::provides_module(std::string(name.c_str()));
         };
+        // the modules of the fixture are read from the directory of the fixture: that directory is
+        // an import path of the cache, so the fixture is read whatever the working directory of the
+        // process is (the working directory is searched first by default, python's own rule,
+        // ImportLib::lookup_module, and another test may have turned that off)
+        previous_cwd    = ImportLib::instance()->search_cwd;
+        ImportLib::instance()->search_cwd = true;
     }
-    ~RuntimeModules() { ImportLib::instance()->runtime_module = previous; }
+    ~RuntimeModules() {
+        ImportLib::instance()->runtime_module = previous;
+        ImportLib::instance()->search_cwd     = previous_cwd;
+    }
 };
 
 // the fixture of the queries: `queries.py` (the calls, the alias, the recursion, the callback)
@@ -44,6 +54,11 @@ struct Queried {
     SourceIndex index;
 
     Queried() {
+        // the directory of the fixture is an import path of the index: its own import library is a
+        // fresh one (SourceIndex::SourceIndex), it does not inherit the paths of the cache
+        // the directory of the fixture is an import path of the index: its own import library is a
+    // fresh one (SourceIndex::SourceIndex), it does not inherit the paths of the cache
+    index.imports().add_to_path(String(_SOURCE_DIRECTORY) + "/tests/tooling");
         index.load(fixture("queries.py"));
         index.load_imports();
         index.build();
@@ -262,6 +277,9 @@ TEST_CASE("Query_Find_References") {
         // `local()` of the fixture binds its own `f` (a parameter): the uses of that `f` are uses
         // of the parameter, and a match by name would count them as uses of the module level `f`
         SourceIndex index;
+        // the directory of the fixture is an import path of the index: its own import library is a
+    // fresh one (SourceIndex::SourceIndex), it does not inherit the paths of the cache
+    index.imports().add_to_path(String(_SOURCE_DIRECTORY) + "/tests/tooling");
         index.load(fixture("shadow.py"));
         index.load_imports();
         index.build();
@@ -384,6 +402,9 @@ TEST_CASE("Query_Callers") {
         // `f0` calls `f1` .. `f9`, every one of them calls `leaf` ten times: read backwards from
         // `leaf` at depth 2 the group of `f1` holds its one call site and not one per path
         SourceIndex index;
+        // the directory of the fixture is an import path of the index: its own import library is a
+    // fresh one (SourceIndex::SourceIndex), it does not inherit the paths of the cache
+    index.imports().add_to_path(String(_SOURCE_DIRECTORY) + "/tests/tooling");
         index.load(fixture("fanout.py"));
         index.build();
         index.collect();
@@ -492,6 +513,9 @@ TEST_CASE("Query_Callers") {
         // `deep` reaches `f` through thirteen calls: with a budget of its own the search stopped
         // before the last levels, the budget is the one of `max_results`
         SourceIndex index;
+        // the directory of the fixture is an import path of the index: its own import library is a
+    // fresh one (SourceIndex::SourceIndex), it does not inherit the paths of the cache
+    index.imports().add_to_path(String(_SOURCE_DIRECTORY) + "/tests/tooling");
         index.load(fixture("queries.py"));
         index.build();
         index.collect();
@@ -606,6 +630,10 @@ TEST_CASE("Query_Callees") {
 struct Graph {
     SourceIndex index;
     Graph() {
+        // the directory of the fixture is an import path of the index (see Queried)
+        // the directory of the fixture is an import path of the index: its own import library is a
+    // fresh one (SourceIndex::SourceIndex), it does not inherit the paths of the cache
+    index.imports().add_to_path(String(_SOURCE_DIRECTORY) + "/tests/tooling");
         index.load(fixture("graph.py"));
         index.build();
         index.collect();
@@ -789,6 +817,9 @@ TEST_CASE("Query_Unused") {
         // `class K: x = 4; def m(self): return x`: the body of `m` reads `self` and `x`, names the
         // index cannot account for, so `K` is not read by them and is reported as unused
         SourceIndex index;
+        // the directory of the fixture is an import path of the index: its own import library is a
+    // fresh one (SourceIndex::SourceIndex), it does not inherit the paths of the cache
+    index.imports().add_to_path(String(_SOURCE_DIRECTORY) + "/tests/tooling");
         index.load(fixture("methods.py"));
         index.build();
         index.collect();
@@ -798,6 +829,9 @@ TEST_CASE("Query_Unused") {
 
     SECTION("a name of __all__ is exported") {
         SourceIndex index;
+        // the directory of the fixture is an import path of the index: its own import library is a
+    // fresh one (SourceIndex::SourceIndex), it does not inherit the paths of the cache
+    index.imports().add_to_path(String(_SOURCE_DIRECTORY) + "/tests/tooling");
         index.load(fixture("alias.py"));
         index.build();
         index.collect();
@@ -811,6 +845,9 @@ TEST_CASE("Query_Unused") {
         // `kept = "kept"` and `__all__ = ("kept",)` of the entry module: nothing refers to either
         // of them, `kept` is exported and `dropped` is not
         SourceIndex index;
+        // the directory of the fixture is an import path of the index: its own import library is a
+    // fresh one (SourceIndex::SourceIndex), it does not inherit the paths of the cache
+    index.imports().add_to_path(String(_SOURCE_DIRECTORY) + "/tests/tooling");
         index.load(fixture("exported.py"));
         index.build();
         index.collect();
@@ -829,6 +866,9 @@ TEST_CASE("Query_Unused") {
         // `all_imported.py`: `__all__ = ("exported_m",)` of the module the entry one imports. The
         // name of the module is exported, the one of the entry module is not
         SourceIndex index;
+        // the directory of the fixture is an import path of the index: its own import library is a
+    // fresh one (SourceIndex::SourceIndex), it does not inherit the paths of the cache
+    index.imports().add_to_path(String(_SOURCE_DIRECTORY) + "/tests/tooling");
         index.load(fixture("all_imported.py"));
         index.load(fixture("all_imported.py"), "all_imported");
         index.load_imports();
@@ -841,6 +881,9 @@ TEST_CASE("Query_Unused") {
 
     SECTION("a list __all__ is read as well as a tuple one") {
         SourceIndex index;
+        // the directory of the fixture is an import path of the index: its own import library is a
+    // fresh one (SourceIndex::SourceIndex), it does not inherit the paths of the cache
+    index.imports().add_to_path(String(_SOURCE_DIRECTORY) + "/tests/tooling");
         index.load(fixture("all_list.py"));
         index.build();
         index.collect();
@@ -853,6 +896,9 @@ TEST_CASE("Query_Unused") {
         // a string, a tuple and a list: each of them exports its name and leaves `dead_*` unused
         for (char const* name: {"all_string.py", "all_tuple.py", "all_list.py"}) {
             SourceIndex index;
+            // the directory of the fixture is an import path of the index: its own import library is a
+    // fresh one (SourceIndex::SourceIndex), it does not inherit the paths of the cache
+    index.imports().add_to_path(String(_SOURCE_DIRECTORY) + "/tests/tooling");
             index.load(fixture(name));
             index.build();
             index.collect();
@@ -868,6 +914,9 @@ TEST_CASE("Query_Unused") {
         // `all_user.py` reads `all_imported.dead_m`: the definition of the module is read, so it is
         // not unused, and the module that defines it exports `exported_m`
         SourceIndex index;
+        // the directory of the fixture is an import path of the index: its own import library is a
+    // fresh one (SourceIndex::SourceIndex), it does not inherit the paths of the cache
+    index.imports().add_to_path(String(_SOURCE_DIRECTORY) + "/tests/tooling");
         index.load(fixture("all_user.py"));
         index.load(fixture("all_imported.py"), "all_imported");
         index.load_imports();
@@ -885,6 +934,9 @@ TEST_CASE("Query_Unused") {
     SECTION("the call sites of a name are the sites of the group of its caller") {
         // `g` calls `f` three times: its group holds the three sites, with the arguments as written
         SourceIndex index;
+        // the directory of the fixture is an import path of the index: its own import library is a
+    // fresh one (SourceIndex::SourceIndex), it does not inherit the paths of the cache
+    index.imports().add_to_path(String(_SOURCE_DIRECTORY) + "/tests/tooling");
         index.load(fixture("sites.py"));
         index.build();
         index.collect();
@@ -932,6 +984,9 @@ TEST_CASE("Query_Unused") {
     SECTION("a module that writes what the index cannot see is left out") {
         for (char const* name: {"dynamic_names.py", "dynamic_attributes.py", "dynamic_vars.py"}) {
             SourceIndex index;
+            // the directory of the fixture is an import path of the index: its own import library is a
+    // fresh one (SourceIndex::SourceIndex), it does not inherit the paths of the cache
+    index.imports().add_to_path(String(_SOURCE_DIRECTORY) + "/tests/tooling");
             index.load(fixture(name));
             index.build();
             index.collect();
