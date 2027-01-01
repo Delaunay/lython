@@ -1166,6 +1166,8 @@ void VM::set_optimize(int level) {
             }
         }
     }
+}
+
 // the directories the importer searches, in order. Once prepare_sys filled sys.path the live
 // list is the answer (the program may have appended a directory of its own); before it, the list
 // prepare_sys will build. The same list serves prepare_sys and the sema of `--strict`
