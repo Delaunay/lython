@@ -251,10 +251,12 @@ Four ctests run these, all with the label ``fuzz``: ``fuzz`` runs the whole ``fu
 ``fuzz.mutations`` runs ``FUZZ_mutations`` alone (the sweep), and ``fuzz.mutations.strict_cli``
 and ``fuzz.mutations.corpus`` run the other two. Reproducing a failure is the same as for a
 generated program: the case names the rule, the seed and the limits, and writes the mutant to
-``fuzz_failures/`` next to the binary (``LY_FUZZ_DIR=<dir>`` moves it). ``fuzzer <rule> -s <seed>
--d <depth> -b <budget>`` gives the program the mutant came from back, and ``fuzzer <rule> -r
-<name>.path`` replays the saved mutant itself, path and limits included; ``lython lint`` on it
-shows the diagnostic that was expected or not.
+``fuzz_failures/`` next to the binary (``LY_FUZZ_DIR=<dir>`` moves it). The mutant itself is
+``fuzz_failures/<mutation>_<rule>_<seed>.py`` -- ``lython lint`` on that file shows the diagnostic
+that was expected or not. Its ``.path`` is the decision path of the *program it came from*, so
+both ways of getting that program back give the source, not the mutant: ``fuzzer <rule> -s <seed>
+-d <depth> -b <budget>``, or ``fuzzer <rule> -r <name>.path`` with the limits the mutant was made
+with read back from the file.
 
 The CPython oracle
 ------------------
