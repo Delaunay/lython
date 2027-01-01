@@ -45,7 +45,7 @@ the base protocol answers ``null``).
 The tools
 ---------
 
-``tools/list`` writes the table of the six tools, each with the JSON schema of its parameters.
+``tools/list`` writes the table of the tools, each with the JSON schema of its parameters.
 ``tools/call`` takes ``{"name": ..., "arguments": {...}}`` and answers with a result object::
 
    {"content":[{"type":"text","text":<the summary>}],
@@ -208,6 +208,20 @@ keeps one ``SemanticAnalyser`` per imported module for the life of the process, 
 server would leak one analyser per import per file. The modules the root's files *import* do go
 through it, which parses and analyses them once and keeps them: a known, bounded cost.
 
+The usage tracing tools (``find_definition``, ``find_references``, ``callers``, ``callees``,
+``call_paths``, ``unused``) read the code query library instead of the cache
+(:doc:`tooling`): each of them builds one ``SourceIndex`` per request -- one ``unique_ptr``, freed
+with the call, never cached and never a static -- with its **own** ``ImportLib`` (the process wide
+cache is never touched, so a module the index loads is never parsed twice and never freed by it).
+A file that parsed with syntax errors is indexed too: the answer carries ``"error": true`` and the
+records of the parser are still in the diagnostics of the index.
+
+The source lines those tools answer with (the ``line`` of a use, the ``arguments`` of a call site)
+are the source of the file, bounded to 200 **code points** and cut on a code point boundary, so a
+pathological line neither blows the reply nor leaves a UTF-8 sequence half read: the answer holds
+the 200 code points of the line and ``...``, which is 203 code points whatever the line is made of.
+A line that is already short is answered verbatim.
+
 The path confinement
 --------------------
 
@@ -215,7 +229,28 @@ A path is resolved against ``--root`` and must stay under it: an absolute path, 
 escaping the root, are refused with ``path is outside the workspace: <path>``. The refusal is kept
 as the entry of that path, so the second call answers it from the cache without resolving the path
 again. The root itself is added to the import paths, so the files of the root import each other
-wherever the server was started.
+wherever the server was started, and a file of a subdirectory imports the module that sits beside
+it (the lookup is in the directory of the entry file, not in its parent). The imports are looked up
+in those paths and nowhere else: ``ImportLib::search_cwd`` is false on the cache of the process and
+on the import library of every index, so the working directory of the process is not an import path
+and an import of a file of the root is answered by the module of the root, never by a file of that
+name the process runs beside.
+
+A symbolic link inside the root that points out of it is refused like any other path that leaves
+the root. The imports are confined too (``ImportLib::confined_to``, set by the server on the cache
+of the process and on the import library of every index): a module the lookup found is read only
+when its canonical path -- the links of the file and of every directory it sits in resolved -- sits
+under one of the confined directories, so neither a link to a file outside nor a link to a directory
+outside is read, and the import is a ``ModuleNotFoundError`` of the analysis of the file that
+imports it. The same rule answers the directories of the imports as namespace packages: a directory
+of the root that is a link out of it is not a package of the root.
+
+The confined directories are the ``--root`` and every ``--path`` the server was given, canonical
+(``weakly_canonical``); a module sits under ANY of them, not under all. ``add_to_path`` adds a
+directory to the confinement of a cache that is confined, so a module of a ``--path`` directory
+outside the root is read -- the server gives the same paths to the cache of the process and to the
+import library of every index -- while a module of the working directory, of ``PYTHONPATH`` or of
+any other directory is not.
 
 What is not implemented
 -----------------------
