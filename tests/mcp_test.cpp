@@ -12,6 +12,8 @@
 
 #include <filesystem>
 #include <fstream>
+#include <functional>
+#include <set>
 #include <string>
 
 namespace fs = std::filesystem;
@@ -59,12 +61,64 @@ json::Array const& member_array(json::Value const& value, char const* key) {
     return member->as_array();
 }
 
+// the members of a document, read one after the other: the values of an array are not const, so
+// the members are looked up through a const cast (`json::Value::find` is const only, and the
+// references it returns outlive the temporary the caller may have made of the member above)
+json::Value& member_of(json::Value const& value, char const* key) {
+    json::Value const* member = value.find(key);
+    REQUIRE(member != nullptr);
+    return const_cast<json::Value&>(*member);
+}
+
+// the array of a member of a JSON object, by reference
+json::Array& member_list(json::Value const& value, char const* key) {
+    json::Value& member = member_of(value, key);
+    REQUIRE(member.is_array());
+    return member.as_array();
+}
+
+// the array of a member that holds an array of nodes: the export writes a single node as the node
+// itself, so the caller reads the one node case as well (the array is built here, so it is held by
+// the caller)
+json::Array node_list(json::Value const& value, char const* key) {
+    json::Value& member = member_of(value, key);
+    if (member.is_array()) return member.as_array();
+    REQUIRE(member.is_object());
+    json::Array one = json::Array();
+    one.push_back(member);
+    return one;
+}
+
+// the kind of a node, or a marker when the value is not a node
+std::string kind_of(json::Value const& value);
+
 // the text of a member of a JSON object (an absent or a non string member fails the REQUIRE)
 std::string member_text(json::Value const& value, char const* key) {
     json::Value const* member = value.find(key);
     REQUIRE(member != nullptr);
-    REQUIRE(member->is_string());
+    if (!member->is_string()) {
+        FAIL("member '" << key << "' is not a string (a node? kind=" << kind_of(value) << ")");
+        return {};
+    }
     return member->as_string();
+}
+
+// the kind of a node, or a marker when the value is not a node
+std::string kind_of(json::Value const& value) {
+    if (!value.is_object()) {
+        return "<not an object>";
+    }
+    json::Value const* kind = value.find("kind");
+    if (kind == nullptr || !kind->is_string()) {
+        return "<not a node>";
+    }
+    return kind->as_string();
+}
+
+// the text of a JSON value that is a string itself (an array of names, a list of codes)
+std::string text_of(json::Value const& value) {
+    REQUIRE(value.is_string());
+    return value.as_string();
 }
 
 }  // namespace
@@ -396,13 +450,14 @@ TEST_CASE("MCP_tool_diagnostics") {
 
     SECTION("the tool table and the call") {
         json::Array tools = tool_descriptions();
-        // the table of the server: `outline`, `show`, `diagnostics` and `type_of`, every one with
-        // its schema
-        REQUIRE(tools.size() == 4);
+        // the table of the server: `outline`, `show`, `diagnostics`, `type_of` and `ast`, every one
+        // with its schema
+        REQUIRE(tools.size() == 5);
         REQUIRE(member_text(tools[0], "name") == "outline");
         REQUIRE(member_text(tools[1], "name") == "show");
         REQUIRE(member_text(tools[2], "name") == "diagnostics");
         REQUIRE(member_text(tools[3], "name") == "type_of");
+        REQUIRE(member_text(tools[4], "name") == "ast");
         for (json::Value const& tool: tools) {
             REQUIRE_FALSE(member_text(tool, "description").empty());
         }
@@ -429,6 +484,12 @@ TEST_CASE("MCP_tool_diagnostics") {
         // the parameters are all optional: a call gives either a position or a symbol
         REQUIRE(type_schema.find("required")->as_array().empty());
 
+        // `ast` reads one file: its only parameter is required
+        json::Value const& ast_schema = *tools[4].find("inputSchema");
+        REQUIRE(member_text(*ast_schema.find("properties")->find("file"), "type") == "string");
+        REQUIRE(member_array(ast_schema, "required").size() == 1);
+        REQUIRE(text_of(ast_schema.find("required")->as_array()[0]) == "file");
+
         Workspace workspace(fixture_root());
         json::Value call = json::parse(R"({"name": "diagnostics",
                                           "arguments": {"file": "clean.py"}})");
@@ -443,6 +504,95 @@ TEST_CASE("MCP_tool_diagnostics") {
         json::Value unknown = tool_call(workspace, json::parse(R"({"name": "nope"})"));
         REQUIRE(unknown.find("isError")->as_bool());
         REQUIRE(member_text(unknown.find("content")->as_array()[0], "text") == "unknown tool: nope");
+    }
+}
+
+TEST_CASE("MCP_tool_ast") {
+    outlog().disable_all();
+
+    // the AST of one file of the workspace as the JSON document of src/ast_json.h: the ids are the
+    // ones the parser gave the analysis the workspace keeps, so they are the ones `outline` and
+    // `type_of` name
+    Workspace workspace(fixture_root());
+
+    SECTION("the document of a file") {
+        ToolResult result = tool_ast(workspace, json::parse(R"({"file": "clean.py"})"));
+
+        REQUIRE_FALSE(result.is_error);
+        REQUIRE(member_text(result.structured, "file") == "clean.py");
+        REQUIRE(result.structured.find("parsed")->as_bool());
+        // the summary counts the nodes of the document, not the nodes of the tree: the GC tree of
+        // the module also holds the nodes the analysis made (the type expressions, the temporaries),
+        // and the document of `VALUE = 1` holds six -- the module, the expression of the comment of
+        // the first line, the comment, the assign, the name it binds and the constant
+        REQUIRE(result.summary == "6 node(s)");
+
+        json::Value const& document = *result.structured.find("ast");
+        REQUIRE(member_text(document, "kind") == "Module");
+        REQUIRE(document.find("id")->as_int() == 1);
+        // the module holds the assign of `VALUE = 1`; the fields are the named ones, so `fields`
+        // maps a field name to its value
+        json::Array& body = member_list(member_of(document, "fields"), "body");
+        REQUIRE(body.size() == 2);
+        REQUIRE(member_text(body[1], "kind") == "Assign");
+        // the assign holds its target and its value, each written as the node itself: a field that
+        // holds one node is the node, a field that holds several is an array of them
+        json::Object const& assign_fields = member_of(body[1], "fields").as_object();
+        json::Array targets = node_list(assign_fields, "targets");
+        REQUIRE(targets.size() == 1);
+        REQUIRE(member_text(targets[0], "kind") == "Name");
+        // the name the assign binds is written with the type sema gave it
+        REQUIRE(member_text(targets[0], "type") == "i32");
+        json::Array value = node_list(assign_fields, "value");
+        REQUIRE(member_text(value[0], "kind") == "Constant");
+        // the ids of the document are unique: the module, the comment and its expression, the
+        // assign, the name it binds and the constant. The walk goes through the nodes: a field that
+        // holds one node is the node, a field that holds several is an array of them, and a field
+        // that holds a value that is not a node (a name, a number) has no `kind`
+        std::set<int64> ids;
+        std::function<void(json::Value const&)> collect = [&](json::Value const& value) {
+            if (value.is_object()) {
+                if (value.find("kind") != nullptr) {
+                    json::Value const* id = value.find("id");
+                    REQUIRE(id != nullptr);
+                    REQUIRE(id->is_int());
+                    ids.insert(id->as_int());
+                    json::Object const& fields = member_of(value, "fields").as_object();
+                    for (auto const& member: fields) {
+                        collect(member.second);
+                    }
+                    return;
+                }
+                // not a node: an object of plain values (a range, a position)
+                for (auto const& member: value.as_object()) {
+                    collect(member.second);
+                }
+                return;
+            }
+            if (value.is_array()) {
+                for (auto const& item: value.as_array()) {
+                    collect(item);
+                }
+            }
+        };
+        collect(document);
+        REQUIRE(ids.size() == 6);
+        // the ids are the ones the parser gave the analysis: the module is the first node
+        REQUIRE(member_of(document, "id").as_int() == 1);
+    }
+
+    SECTION("a file that did not parse, and a file the workspace refuses") {
+        ToolResult broken = tool_ast(workspace, json::parse(R"({"file": "syntax.py"})"));
+        REQUIRE(broken.is_error);
+        REQUIRE(broken.summary.find("syntax errors") != std::string::npos);
+
+        ToolResult outside = tool_ast(workspace, json::parse(R"({"file": "/etc/passwd"})"));
+        REQUIRE(outside.is_error);
+        REQUIRE(outside.summary.find("outside the workspace") != std::string::npos);
+
+        ToolResult missing = tool_ast(workspace, json::parse(R"({})"));
+        REQUIRE(missing.is_error);
+        REQUIRE(missing.summary.find("'file'") != std::string::npos);
     }
 }
 

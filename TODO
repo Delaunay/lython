@@ -102,8 +102,9 @@ for: only the intentional runtime errors and the annotation violations (python i
       annotations, `Box[i32]` is `Box`
 * [ ] Calls of the functions of the program are checked without changing the AST, then
       reorder_arguments still rewrites the call (keywords to positional) for the tree evaluator
-* [ ] lython: a class with annotated fields and no `__init__` is built from its fields
-      (`Point(0, 1)`), python would reject it; its constructor arguments are not checked
+* [x] A class whose only constructor is `object`'s takes no argument (python's rule, the one the
+      register VM raises): `class Point: x: i32` and `Point(0, 1)` is `TypeError: Point() takes no
+      arguments` (docs/sema.rst, "A class whose only constructor is ``object``'s")
 * [ ] Protocols are satisfied by the presence of the methods (their signatures are not compared)
 * [x] Native classes: the attributes of a native class are the members of its metadata
       (meta::ReflectionTrait / register_member), typed by sema with the sema name of the C++ type of

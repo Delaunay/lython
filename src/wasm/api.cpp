@@ -24,6 +24,11 @@
 //   ly.lowered(code)      // {ok, output, error}  the A-normal form the compiler gets
 //   ly.sema(code)         // {ok, output, error, diagnostics}  the errors of the semantic analysis
 //                          //   (types, names); `diagnostics` is their JSON document
+//   ly.ast(code)          // {ok, output, error}  the AST of the code as a JSON document
+//                          //   (one object per node: its stable id, its kind, its range, the type
+//                          //   sema gave it, its fields); `output` the JSON text of that document
+//   ly.ast_json(code)      // the JSON text of the same document, and nothing else: a string when
+//                          //   the code parses, false when it does not (the error of the parser)
 //   ly.disassemble(code)  // {ok, output, error}  the bytecode of the register VM
 //   ly.capabilities()     // the names of the capabilities a Session can grant
 //
@@ -60,6 +65,7 @@
 // freezes the page when it runs on the main thread of a browser.
 
 #include "ast/ops.h"
+#include "ast_json.h"
 #include "diagnostics_json.h"
 #include "lexer/buffer.h"
 #include "lexer/lexer.h"
@@ -657,6 +663,71 @@ val sema(std::string const& code) {
     return result;
 }
 
+// the AST of the code as a JSON document (src/ast_json.h): one object per node, with the stable id
+// the parser gave it, its kind, its range, the type sema gave it and its fields. `output` is the
+// JSON text of that document; when the code does not parse (or the analysis of it does not end) the
+// error of the parser (or of the analysis) is `error` and `output` is empty.
+//
+// The code is parsed and analysed: sema writes the types onto the nodes the document reads, so a
+// `Name` of the document holds its type. The records of the analysis are not part of the document,
+// `ly.sema(code)` gives them.
+//
+// The document is the text and nothing but the text: a page reads it with `JSON.parse`, so no JSON
+// value crosses the embind boundary here (`json::Value` is not a registered embind type).
+std::string ast_document(std::string const& code, std::string& error) {
+    // the lexer is kept: the ranges of the document are the locations of the source
+    StringBuffer    reader(lython::String(code.c_str()), lython::String("<playground>"));
+    Lexer           lex(reader);
+    Parser          parser(lex);
+    lython::Module* mod = parser.parse_module();
+    StringStream    ss;
+    if (parser.has_errors()) {
+        parser.show_diagnostics(ss);
+        error = std::string("SyntaxError: ") + ss.str().c_str();
+        delete mod;
+        return "";
+    }
+    try {
+        SemanticAnalyser analyser;
+        analyser.exec(mod, 0);
+    } catch (RecursionDepthError const& err) {
+        error = std::string("RecursionError: ") + err.what();
+        delete mod;
+        return "";
+    }
+    std::string output;
+    try {
+        output = ast_to_json(mod);
+    } catch (std::exception const& err) {
+        // the export of a module the passes did not make (a node of a kind it does not write)
+        error = std::string("AstJsonError: ") + err.what();
+        delete mod;
+        return "";
+    }
+    delete mod;
+    return output;
+}
+
+val ast(std::string const& code) {
+    quiet();
+    std::string error;
+    std::string output = ast_document(code, error);
+    return text_result(error.empty(), output, error);
+}
+
+// the same document as text and nothing else: the string of the document, or false when the code
+// does not parse (the error of the parser then). `ly.ast` answers the same text with the ok and the
+// error of the analysis next to it
+val ast_json(std::string const& code) {
+    quiet();
+    std::string error;
+    std::string output = ast_document(code, error);
+    if (!error.empty()) {
+        return val(false);
+    }
+    return val(output);
+}
+
 // the bytecode of the register VM
 val disassemble(std::string const& code) {
     quiet();
@@ -704,6 +775,8 @@ EMSCRIPTEN_BINDINGS(lython) {
     emscripten::function("tokens", &tokens);
     emscripten::function("lowered", &lowered);
     emscripten::function("sema", &sema);
+    emscripten::function("ast", &ast);
+    emscripten::function("ast_json", &ast_json);
     emscripten::function("disassemble", &disassemble);
     emscripten::function("capabilities", &capability_list);
     emscripten::constant("suspending", bool(LY_WASM_JSPI));
