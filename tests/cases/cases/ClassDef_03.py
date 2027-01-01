@@ -277,6 +277,37 @@ c = C(1)
 class C:
     x: i32
 
+def mk():
+    return C(1)
+
+class C:
+    def __init__(self, a: i32):
+        self.a = a
+
+d = mk().a
+# <<
+
+# > 
+# >> code
+class C:
+    pass
+
+class K:
+    def m(self):
+        return C(1)
+
+class C:
+    def __init__(self, a: i32):
+        self.a = a
+
+d = K().m().a
+# <<
+
+# > 
+# >> code
+class C:
+    x: i32
+
 y = 1
 c = C(1)
 # <<

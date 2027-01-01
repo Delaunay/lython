@@ -1073,7 +1073,9 @@ TypeExpr* SemanticAnalyser::class_call(Call* n, ClassDef* cls, CallArgs const& a
         bool stored_ctor = attribute_may_exist(cls, StringRef("__init__")) ||
                            attribute_may_exist(cls, StringRef("__new__"));
         // the name of the class is bound more than once (a class of an `if` / `else`, a
-        // redefinition): the class the call builds is not necessarily the one checked
+        // redefinition): the class the call builds is not necessarily the one checked. The forward
+        // reference of another definition counts (a function body sees the class defined below
+        // it), the one of this class is its own binding
         int bound = 0;
         for (int i = int(bindings.bindings.size()) - 1; i >= 0; i--) {
             if (i < bindings.hidden_end && i >= bindings.hidden_begin) {
@@ -1081,7 +1083,7 @@ TypeExpr* SemanticAnalyser::class_call(Call* n, ClassDef* cls, CallArgs const& a
                 continue;
             }
             BindingEntry const& entry = bindings.bindings[i];
-            bound += !entry.forward && entry.name == cls->name;
+            bound += entry.name == cls->name && (!entry.forward || entry.value != cls);
         }
         // a starred argument that is empty is fine, any other argument is a TypeError
         if (!stored_ctor && bound == 1 && (!args.positional.empty() || !args.keywords.empty())) {
