@@ -695,6 +695,9 @@ struct ThreadJob {
     std::size_t memory_cap     = 0;
     std::size_t max_output     = 0;
     std::size_t max_object_size = 0;
+    // the optimize level of the parent (VM::optimize): the thread compiles its own code, so it
+    // must strip the asserts and fold `__debug__` the same way the parent does
+    int                                  optimize = 0;
     // the coverage of the parent (rvm/coverage.h): the thread records into it too, so the report
     // of the run holds the lines the thread ran. The thread has its own prototypes (its own VM):
     // they are snapshotted into the shared record before its VM is gone (FileCoverage::snapshot)
@@ -897,6 +900,8 @@ void thread_main(std::shared_ptr<ThreadState> state) {
         vm.memory_cap       = job.memory_cap;
         vm.max_output       = job.max_output;
         vm.max_object_size  = job.max_object_size;
+        // the asserts of the thread are stripped like the ones of the parent (ANormalForm::optimize)
+        vm.set_optimize(job.optimize);
         vm.coverage     = job.coverage;
         vm.main_source  = job.main_source;
         // not the bootstrap below: a thread of this thread finds the same main module
@@ -1097,6 +1102,7 @@ TValue thread_ctor(VM& vm, TValue, CallArgs const& args) {
     job.memory_cap       = vm.memory_cap;
     job.max_output       = vm.max_output;
     job.max_object_size  = vm.max_object_size;
+    job.optimize     = vm.optimize;
     // the coverage of the parent (rvm/coverage.h): the thread measures into the same record. The
     // writers lock `Coverage::mutex` (coverage.h), so the thread and the parent
     // may compile and snapshot at the same time

@@ -154,6 +154,14 @@ struct ExprNode: public CommonAttributes, public Node {
     NodeFamily family() const override { return NodeFamily::Expression; }
 
     bool is_leaf() override { return false; }
+
+    // the whole expression was written between parentheses: `(a if b else c)`, `(a < b)`,
+    // `(a and b)`, `(lambda: 1)`, `(x := 1)`, `(yield)`, `(*a)`. python's parser treats them as
+    // an atom (`bitwise_or`), an unparenthesized one is not: `a if b else c = 1` gets no "Maybe
+    // you meant '==' instead of '='" (see SemanticAnalyser::check_target). Only an expression
+    // read by `parse_expression` can be parenthesized: the targets go through `parse_operand`,
+    // where a `(a)` group is unwrapped by the parser itself
+    bool parenthesized = false;
 };
 
 enum class ConversionKind : int8_t
@@ -558,7 +566,9 @@ struct Constant: public ExprNode {
 struct Placeholder: public ExprNode {
     Placeholder(): ExprNode(NodeKind::Placeholder) {}
 
-    ExprNode* expr;
+    // a default is needed: a node made by new_object is not filled in by the parser, and the
+    // passes that read it (the printer, ast::equal) would dereference garbage
+    ExprNode* expr = nullptr;
 
     bool is_leaf() { return true; }
 };
@@ -744,15 +754,12 @@ struct Await: public ExprNode {
 #undef Yield
 struct Yield: public ExprNode {
     Optional<ExprNode*> value;
-    // `(yield)`: python's message for an assignment to it is not the one of `x = yield = 1`
-    bool parenthesized = false;
 
     Yield(): ExprNode(NodeKind::Yield) {}
 };
 
 struct YieldFrom: public ExprNode {
     ExprNode* value = nullptr;
-    bool      parenthesized = false;  // (yield from x)
 
     YieldFrom(): ExprNode(NodeKind::YieldFrom) {}
 };
@@ -961,6 +968,10 @@ struct TypeParam {
     ExprNode*  bound = nullptr;  // T: int, T: (int, str)
 };
 
+// the type variable of a type parameter (PEP 695), see TypeVarType below
+struct TypeVarType;
+typedef Array<TypeVarType*> TypeVarTypes;
+
 struct FunctionDef: public StmtNode {
     Identifier          name;
     Array<TypeParam>    type_params;  // def f[T]()
@@ -986,6 +997,11 @@ struct FunctionDef: public StmtNode {
     // (def f[T](): the annotation scope returns `f` without binding it, see ANormalForm)
     Identifier store_as;
 
+    // SEMA: the type variable of each of `type_params` (the same order, nullptr for a parameter
+    // sema does not model: `*Ts`, `**P`). One node per definition, made under the module sema
+    // analyses: `T` of `def f[T]` and `T` of `def g[T]` are two different types
+    TypeVarTypes param_types;
+
     // LOWERING: an annotation scope (PEP 695): the type parameters of `def f[T]`, `class C[T]`,
     // `type X[T]`, the value of a type alias, the bound of a type parameter. In a class body
     // it sees the class namespace (python's __classdict__), its nested annotation scopes too
@@ -1003,6 +1019,8 @@ struct AsyncFunctionDef: public FunctionDef {};
 struct ClassDef: public StmtNode {
     Identifier          name;
     Array<TypeParam>    type_params;  // class C[T]
+    // SEMA: the type variable of each of `type_params` (see FunctionDef::param_types)
+    TypeVarTypes param_types;
     Array<ExprNode*>    bases;
     Array<Keyword>      keywords;
     Array<Comment*>     comments;  // inside the parentheses of the bases and keywords
@@ -1175,9 +1193,12 @@ struct Attribute: public ExprNode {
 struct Exported: public ExprNode {
     Exported(): ExprNode(NodeKind::Exported) {}
 
-    struct Bindings* source;
-    struct Bindings* dest;
-    Node*            node;
+    // the bindings of the two sides and the node it wraps. A default is needed: a node made by
+    // new_object is not filled in by the parser (sema makes it), and the passes that read these
+    // (the printer, ast::equal) would dereference garbage
+    struct Bindings* source = nullptr;
+    struct Bindings* dest   = nullptr;
+    Node*            node   = nullptr;
 };
 
 struct Return: public StmtNode {
@@ -1349,6 +1370,9 @@ struct TypeAlias: public StmtNode {
     Array<TypeParam> type_params;
     ExprNode*        value = nullptr;
 
+    // SEMA: the type variable of each of `type_params` (see FunctionDef::param_types)
+    TypeVarTypes param_types;
+
     TypeAlias(): StmtNode(NodeKind::TypeAlias) {}
 };
 
@@ -1458,6 +1482,18 @@ struct BuiltinType: public ExprNode {
     StringRef name;
 
     NativeMacro native_macro;
+};
+
+// a type variable (PEP 695): the `T` of `def f[T](x: T) -> T`, of `class Box[T]`, of
+// `type Pair[T] = tuple[T, T]`. Sema makes one node per type parameter of a definition and binds
+// the name of the parameter to it, so an annotation that names `T` resolves to this node.
+// `def` is the definition the parameter belongs to: two `def f[T]` have two different `T`, and
+// equal() tells them apart by that pointer, not by the name
+struct TypeVarType: public ExprNode {
+    TypeVarType(): ExprNode(NodeKind::TypeVarType) {}
+
+    Identifier name;      // the parameter, as written (`T`)
+    StmtNode*  def = nullptr;  // the FunctionDef / ClassDef / TypeAlias that declared it
 };
 
 

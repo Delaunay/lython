@@ -42,6 +42,7 @@ ExprRet CPPGen::dicttype(DictType_t* n, int depth) { return ExprRet(); }
 ExprRet CPPGen::arraytype(ArrayType_t* n, int depth) { return ExprRet(); }
 ExprRet CPPGen::arrow(Arrow_t* n, int depth) { return ExprRet(); }
 ExprRet CPPGen::builtintype(BuiltinType_t* n, int depth) { return ExprRet(); }
+ExprRet CPPGen::typevartype(TypeVarType_t* n, int depth) { return ExprRet(); }
 ExprRet CPPGen::tupletype(TupleType_t* n, int depth) { return ExprRet(); }
 ExprRet CPPGen::settype(SetType_t* n, int depth) { return ExprRet(); }
 ExprRet CPPGen::classtype(ClassType_t* n, int depth) { return ExprRet(); }

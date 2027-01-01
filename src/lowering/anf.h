@@ -144,6 +144,13 @@ struct ANormalForm: public TreeWalk<ANormalForm, false, ANFVisitorTrait> {
     // `from __future__ import annotations`: the annotations are strings, never evaluated
     bool future_annotations = false;
 
+    // the optimize level of the code (python's -O, VM::optimize / CompileOptions::optimize):
+    // 1 and above strip the `assert` statements (ANF::assertstmt emits nothing, so neither the
+    // test nor its message is evaluated) and make `__debug__` the constant false (ANF::name),
+    // which drops an `if __debug__:` block from the compiled code (Compiler::compile_if).
+    // The fold pass does not do it: it is off under `lython rvm --no-fold`, the lowering never is
+    int optimize = 0;
+
     ModRet module(Module_t* n, int depth) override;
 
     // Expressions

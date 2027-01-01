@@ -113,6 +113,17 @@ argparse::ArgumentParser* RegisterVMCmd::parser() {
         .help("do not fold the constant expressions at compile time")
         .default_value(false)
         .implicit_value(true);
+    // python's -O / -OO. `-OO` is registered on its own: argparse would otherwise read it as two
+    // `-O` and throw a duplicate argument
+    p->add_argument("-O")
+        .help("optimize the code: the assert statements are left out and __debug__ is false "
+              "(python's -O)")
+        .default_value(false)
+        .implicit_value(true);
+    p->add_argument("-OO")
+        .help("optimize the code like -O (python's -OO; the docstrings are kept for now)")
+        .default_value(false)
+        .implicit_value(true);
     p->add_argument("--strict")
         .help("the sema diagnostics are errors: the program does not run when sema reports one")
         .default_value(false)
@@ -280,6 +291,10 @@ int RegisterVMCmd::main(argparse::ArgumentParser const& args) {
     std::unique_ptr<rvm::VM> made = sandbox ? rvm::VM::sandbox(options) : std::make_unique<rvm::VM>();
     rvm::VM&                 vm   = *made;
     vm.fold_constants = !args.get<bool>("--no-fold");
+    // -O / -OO: the asserts are stripped and __debug__ is false (VM::set_optimize)
+    if (args.get<bool>("-O") || args.get<bool>("-OO")) {
+        vm.set_optimize(args.get<bool>("-OO") ? 2 : 1);
+    }
     vm.strict_sema  = args.get<bool>("--strict");
     vm.trace        = args.get<bool>("--trace");
     vm.loop_backend = args.get<std::string>("--loop");
@@ -315,6 +330,8 @@ int RegisterVMCmd::main(argparse::ArgumentParser const& args) {
         }
         if (args.get<bool>("--lowered")) {
             ANormalForm anf;
+            // the same level the run compiles at: the lowered code shows the asserts gone
+            anf.optimize = vm.optimize;
             try {
                 Module* lowered = cast<Module>(anf.module(mod.get(), 0));
                 std::cout << str(lowered) << "\n";

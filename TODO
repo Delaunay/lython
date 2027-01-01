@@ -47,13 +47,17 @@ for: only the intentional runtime errors and the annotation violations (python i
       modules are dynamic on purpose) nor for exec / eval / compile strings. The VM's sema
       treats every import as a runtime module (unknown content): a missing module is not
       reported, even with --strict
-* [ ] Soundness rules are module wide and coarse: an attribute stored anywhere (`o.x = v`,
-      setattr(o, "x", v)) may exist on every class; `__dict__`, vars(o), a non literal setattr,
-      or a `__getattr__` assigned later make every attribute possible; exec / globals() / vars()
-      / `builtins.x = v` / `from m import *` (unknown m) make every name possible;
-      sys.modules / sys.meta_path / sys.path / `builtins.__import__ = hook` make every import
-      possible; `f.__defaults__ = ...` disables the missing-argument checks of the user
-      functions. A per class / per object analysis would keep more checks
+* [ ] Soundness rules are still coarse: done — an attribute stored on a class of the module
+      (`C.x = v`, `setattr(C, "x", v)`, where an undecorated `class C:` is the only binding of
+      `C` in the module) exists on the classes related to C by inheritance only (its subclasses,
+      and the bases it may be read through), and `f.__defaults__ = ...` (where an undecorated
+      `def f` is the only binding of `f`) relaxes the missing-argument checks of `f` only. Still
+      open: any other store (`self.x = v`, `it.x = v`) may exist on every class; `__dict__`,
+      vars(o), a non literal setattr, or a `__getattr__` assigned later make every attribute
+      possible; exec / globals() / vars() / `builtins.x = v` / `from m import *` (unknown m) make
+      every name possible; sys.modules / sys.meta_path / sys.path / `builtins.__import__ = hook`
+      make every import possible. A per object analysis (`self.x` per class, the type of the
+      owner of the store) would keep more checks
 * [ ] Type narrowing: sema reports false errors on the usual code for unions
       (`def f(x: int | None): if x is None: return 0; return x + 1`: unsupported operand Add).
       Needed: `is None`, isinstance, truthiness, `not` / `and` / `or`, assert, while, early
@@ -83,10 +87,25 @@ for: only the intentional runtime errors and the annotation violations (python i
       of its classes unchanged; writes into the elements of their other arrays (the arguments of
       a FunctionDef, ...) are not covered
 * [ ] Compile time SyntaxErrors are sema's (the lowering and the register VM compiler assert
-      them, EXPECT_VALID in src/rvm/compiler.cpp). Gap: the "here. Maybe you meant '==' instead
-      of '='?" of an invalid target approximates python's parser rule (the AST knows only the
-      parentheses of a yield: `(a, f()) = x` gets the suggestion, `(a if b else c) = 1` does
-      not)
+      them, EXPECT_VALID in src/rvm/compiler.cpp). The "here. Maybe you meant '==' instead of
+      '='?" follows python's rule (an operand on both sides of the `=`: `src/sema/sema.cpp`,
+      `is_target_operand` / `is_value_operand`, the parentheses in `ExprNode::parenthesized`).
+      What is left diverges from python:
+        - the parentheses of a target list are not in the AST, so the suggestion needs the
+          invalid target to be the whole target or the last element of a tuple: `f(), g() = x`
+          gets none (python does) and `(a, f()) = x` gets one (python does not). A
+          `parenthesized` flag on `TupleExpr` / `ListExpr` would settle both
+        - `(not a) = 1` gets the suggestion here, python does not (the parser does not mark the
+          group of a target: `parse_operand` unwraps `(a)` itself)
+        - `f() = ()` gets no suggestion, python does (an empty `()` is a `Literal`, not a
+          parenthesized node)
+        - `f() = a and b = 1` gets no suggestion, python does (the value of a chained assign is
+          not tested)
+        - `(*a) = 1` is "cannot use starred expression here" in python, "starred assignment
+          target must be in a list or tuple" here
+        - `x := 1 = 2` is "invalid syntax" in python, "cannot assign to named expression" here
+        - the parser rejects `f() = yield, 1` and `f() = a for a in b` (python reports them as
+          "cannot assign to function call")
 * [ ] builtins.pyi: modeled: `tuple[T, ...]` (a tuple of any length), the object types of the stub
       (range, generator[T], coroutine[T], dict_keys / dict_values / dict_items, ellipsis: not
       bound as names, types in the annotations), `Callable[..., R]` (the arguments are not known)
@@ -181,8 +200,13 @@ for: only the intentional runtime errors and the annotation violations (python i
 * [ ] Canonical types for annotations (list[i32] -> Array[i32]) are internal, the AST keeps the user annotation
 * [ ] `in` / user comparisons can pass sema with no native_operator set: the tree evaluator
       gives up on them (`is` compares the values), the codegen does not handle them
-* [ ] `global x` for a module variable that does not exist yet binds it locally in sema: the
-      other functions see `x` with an unknown type
+* [x] `global x` for a module variable that does not exist yet bound it locally in sema: the
+      other functions saw `x` with an unknown type. Done: the names a `global` statement of the
+      module declares are bound before its body is analysed (like the forward references), the
+      first binding of one of them gives it its type and the other functions use that type
+      (`SemanticAnalyser::module`, `collect_global_declarations`); a comprehension variable keeps
+      its own scope (`add_name`). Tests `SEMA_Global`, `rvm.global_declared_first`; docs/sema.rst,
+      Forward references
 * [ ] SEMA_* tests with no assertions left: InvalidStatement (a case needs a parse error, which
       the parser round trip tests reject), SEMA_Match_Details (empty), and the internal nodes
       (Exported, Placeholder, the *Type nodes, XML) that do not come from python source
@@ -482,7 +506,7 @@ Register VM (src/rvm)
 * [ ] compile / exec / eval (rvm/exec.cpp): the locals of exec / eval must be a dict or a dict
       subclass (python: any mapping); the `__builtins__` of the globals is not used (the builtins
       are the VM's: `exec(code, {'__builtins__': {}})` does not restrict them); compile() ignores
-      its flags (no ast output, no __future__ / PyCF_* flags), dont_inherit and optimize; exec's
+      its flags (no ast output, no __future__ / PyCF_* flags) and dont_inherit; exec's
       closure= is not supported; the code objects only have co_name, co_qualname, co_filename and
       co_firstlineno (no co_varnames, co_code, replace(), ...) and can not be compared by value;
       the messages and offsets of the SyntaxErrors come from the lython parser ("Expected an
