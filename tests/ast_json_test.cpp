@@ -625,12 +625,26 @@ TEST_CASE("AstJson_Programs") {
     }
 }
 
+// every node of the tree of one of the kinds the parser makes when it could not read a statement
+bool invalid_statement(Node* node) {
+    if (node->kind == NodeKind::InvalidStatement) {
+        return true;
+    }
+    for (GCObject* child: node->get_children()) {
+        if (Node* sub = dynamic_cast<Node*>(child)) {
+            if (invalid_statement(sub)) {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
 // The programs of tests/cases and tests/rvm read back as the same tree: the document of every
 // program is imported and the imported tree is equal to the parsed one and re-exports as the same
 // document. A program is skipped only when the import does not read a kind it does not read (the
-// statements with a body, the patterns of a `match`, the type expressions sema makes: part 2 of
-// the ticket) or when the document nests deeper than the recursion limit; anything else is a
-// failure
+// type expressions sema makes) or when the document nests deeper than the recursion limit;
+// anything else is a failure
 TEST_CASE("AstJson_Corpus") {
     std::filesystem::path root = std::filesystem::path(_SOURCE_DIRECTORY);
     std::vector<std::filesystem::path> programs;
@@ -645,6 +659,7 @@ TEST_CASE("AstJson_Corpus") {
     int  read = 0;
     int  skipped = 0;
     int  too_deep = 0;
+    int  invalid = 0;
     for (auto const& program: programs) {
         INFO(program.string());
         StringBuffer reader(read_file(program));
@@ -683,24 +698,32 @@ TEST_CASE("AstJson_Corpus") {
             FAIL("the document of the program is not a document");
         }
         ++read;
+        // a case file of the corpus is not a program: the parser could not read some of the
+        // statements of it and the document holds an InvalidStatement for each one. ast::equal
+        // never calls two InvalidStatement equal, so the check below is meaningless there
+        if (invalid_statement(tree.get())) {
+            ++invalid;
+            continue;
+        }
         // the same tree, and the same document again
         CHECK(equal(tree.get(), imported.get()));
         CHECK(ast_json(imported.get()) == document);
     }
-    // the corpus is read as far as the kinds of part 1 go: the statements with a body (a def, a
-    // class, a loop, a `with`, a `try`, an `import`) and the annotated assignment are part 2, so a
-    // program that holds one is skipped and the corpus is the programs that hold none of them
-    INFO("read " << read << ", skipped " << skipped << ", too deep " << too_deep);
-    CHECK(read > 5);
+    // the corpus: every program of the two folders that parses and that holds no kind the import
+    // does not read (the type expressions sema makes, the modules of an interactive session, the
+    // kinds of the VM). The case files of the corpus that the parser could not read are counted
+    // apart: their document holds an InvalidStatement and ast::equal never calls two of them equal
+    INFO("read " << read << ", skipped " << skipped << ", too deep " << too_deep
+                 << ", case files " << invalid);
+    CHECK(read > 100);
 }
 
 // The document of a program reads back as the same tree: every node of the imported tree is equal
 // to the node of the parsed one (ast::equal), the kinds are the same and the ids of the imported
 // tree are the ones the document names
 TEST_CASE("AstJson_RoundTrip") {
-    // a program with one node of every kind the import reads. The statements with a body (a def,
-    // a class, a loop, a `with`, a `try`, an `import`) and the annotated assignment are part 2,
-    // so the nodes here are the expressions and the simple statements of a program that holds them
+    // a program with one node of every kind the import reads: the expressions, the simple
+    // statements, the statements with a body, the patterns of a `match` and the type alias
     String const code = R"""(
 x += 1
 x -= 1
@@ -733,8 +756,70 @@ y = lambda *c, d, e=2: a
 print(  # a comment inside the brackets of a call
       1)
 x = 2  # the comment of a statement
-)"""
-;  // no annotated assignment here: it is part 2
+x: int = 1
+x: int
+if x:
+    pass
+elif y:
+    pass
+else:
+    pass
+while x:
+    pass
+else:
+    pass
+for i in x:
+    pass
+else:
+    pass
+with a as b, open("f"):
+    pass
+try:
+    pass
+except ValueError as e:
+    raise
+except TypeError:
+    pass
+else:
+    pass
+finally:
+    pass
+try:
+    pass
+except* (ValueError | TypeError):
+    pass
+assert x, "msg"
+import a.b as c
+from . import d
+from ..e import f as g  # noqa
+from .h import (  # a comment inside the brackets
+    i,
+    j,
+)
+def f[T](x: T) -> T:
+    "the docstring"
+    return x
+@deco  # a comment on the decorator
+async def g():
+    pass
+class C[T](Base, metaclass=M):
+    "the class"
+    x = 1
+type Alias[T] = list[T]
+match x:
+    case 1 | 2 as first:
+        pass
+    case [a, *rest]:
+        pass
+    case {"k": value, **extra}:
+        pass
+    case Point(x=1, y=2):
+        pass
+    case _:
+        pass
+<tag attr='1'/>
+a; b
+)""";
     Parsed const parsed = program(code);
     json::Value const& document = parsed.document;
     Module* const mod = parsed.module.get();
@@ -1035,8 +1120,10 @@ pass
     // a node without a kind, and a node whose kind is not a string
     throws("{}", "a node has a kind");
     throws(R"({"kind": 1})", "a node has a kind");
-    // a kind the import does not read: the statements with a body are part 2
-    throws(R"({"kind": "FunctionDef"})", "does not read the kind `FunctionDef`");
+    // a kind the import does not read: the type expressions sema makes, the modules of an
+    // interactive session and the kinds the VM makes
+    throws(R"({"kind": "DictType"})", "does not read the kind `DictType`");
+    throws(R"({"kind": "CondJump"})", "does not read the kind `CondJump`");
     // a member the node requires and the document does not hold
     throws(R"({"kind": "Name", "fields": {"ctx": "Load"}})", "the member `id` is missing");
     // a member of the wrong type: the id of a Name is a string, not an integer
@@ -1203,6 +1290,173 @@ pass
                               json::Value(json::Array{}))),
                               ImportOptions()),
                           Catch::Matchers::ContainsSubstring("keys"));
+    }
+
+    // the statements with a body and the patterns of a `match`: the members of the two are read
+    // like the ones of the expressions, and the ones the document may not hold are errors
+    {
+        // the program of the cases below: one statement of every kind the import reads, the
+        // patterns of a `match` and the type alias
+        Parsed const statements = program(R"""(
+if x:
+    pass
+elif y:
+    pass
+else:
+    pass
+while x:
+    pass
+else:
+    pass
+for i in x:
+    pass
+else:
+    pass
+with a as b:
+    pass
+try:
+    pass
+except ValueError as e:
+    raise
+except TypeError:
+    pass
+else:
+    pass
+finally:
+    pass
+try:
+    pass
+except* (ValueError | TypeError):
+    pass
+assert x, "msg"
+import a.b as c
+from . import d
+from ..e import f as g
+def f[T](x: T) -> T:
+    return x
+@deco
+async def g():
+    pass
+class C[T](Base, metaclass=M):
+    x = 1
+type Alias[T] = list[T]
+match x:
+    case 1 | 2 as first:
+        pass
+    case [a, *rest]:
+        pass
+    case {"k": value, **extra}:
+        pass
+    case Point(x=1, y=2):
+        pass
+    case _:
+        pass
+a; b
+)""")
+;
+        json::Value const& whole = statements.document;
+        Module* const     statements_root = statements.module.get();
+
+        // a member of the wrong type: the name of a def, the async of a def, the level of a
+        // relative import, the open of a sequence pattern
+        CHECK_THROWS_WITH(import_json(statements_root, json::dump(change_member(
+                              node_of(whole, "FunctionDef"), "name", json::Value(int64(1)))),
+                          ImportOptions()),
+                          Catch::Matchers::ContainsSubstring("`name` is an integer"));
+        CHECK_THROWS_WITH(import_json(statements_root, json::dump(change_member(
+                              node_of(whole, "FunctionDef"), "async",
+                              json::Value("yes"))),
+                          ImportOptions()),
+                          Catch::Matchers::ContainsSubstring("`async` is a string"));
+        CHECK_THROWS_WITH(import_json(statements_root, json::dump(change_member(
+                              node_of(whole, "ImportFrom"), "level",
+                              json::Value("."))),
+                          ImportOptions()),
+                          Catch::Matchers::ContainsSubstring("`level` is a string"));
+
+        // the two representations of an `if` must hold the same number of `elif`
+        {
+            json::Array tests = member_of(whole, "If", "tests").as_array();
+            tests.push_back(tests[0]);
+            CHECK_THROWS_WITH(import_json(statements_root, json::dump(change_member(
+                                  node_of(whole, "If"), "tests", json::Value(tests))),
+                              ImportOptions()),
+                              Catch::Matchers::ContainsSubstring("tests and"));
+        }
+
+        // the patterns of a `match`: a pattern is a node of the family of the patterns, and the
+        // kinds the import reads are the eight of them. The patterns are read by the member that
+        // holds one (read_pattern), so a document that holds one where no pattern is read is an
+        // error, and the members of a pattern are read like the ones of a node
+        CHECK_THROWS_WITH(import_json(statements_root, json::dump(change_element(
+                              node_of(whole, "Match"), "cases", json::Value(int64(1)))),
+                          ImportOptions()),
+                          Catch::Matchers::ContainsSubstring("a case is an object"));
+        CHECK_THROWS_WITH(import_json(mod, json::dump(node_of(whole, "MatchSequence")),
+                                      ImportOptions()),
+                          Catch::Matchers::ContainsSubstring("does not read the kind"));
+    }
+
+    // the patterns of a `match`, read on their own: import_node makes the node of the document of
+    // the kind it names, and a pattern is one of them
+    {
+        Parsed const patterns = program("match x:\n    case [a, *rest]:\n        pass\n");
+        json::Value const& whole = patterns.document;
+        Node* const        root = patterns.module.get();
+        json::Value const&    sequence = node_of(whole, "MatchSequence");
+        MatchSequence*        made = import_node<MatchSequence>(root, sequence);
+        REQUIRE(made != nullptr);
+        CHECK(made->patterns.size() == 2);
+        CHECK(made->open == '[');
+        // the members of the pattern are read like the ones of a node: a member of the wrong type
+        // is an error of that member, and a member the import does not read is one of the pattern
+        // (the members of a pattern are at the top of its "fields", like the ones of a node)
+        auto with_fields = [](json::Value const& node, std::string const& member,
+                              json::Value const& what) {
+            json::Object members;
+            for (auto const& entry: node.find("fields")->as_object()) {
+                members.emplace_back(entry.first,
+                                     entry.first == member ? what : entry.second);
+            }
+            json::Object outer;
+            for (auto const& entry: node.as_object()) {
+                outer.emplace_back(entry.first,
+                                   entry.first == "fields" ? json::Value(std::move(members))
+                                                           : entry.second);
+            }
+            return json::Value(std::move(outer));
+        };
+        // the text of the document of a pattern, one member of its fields changed: the pattern is
+        // read on its own here, so the document is read from the text of it
+        auto changed = [&](json::Value const& node, std::string const& member,
+                           json::Value const& what) {
+            return json::parse(json::dump(with_fields(node, member, what)));
+        };
+        CHECK_THROWS_WITH(
+            import_node<MatchSequence>(root, changed(sequence, "open", json::Value("[[")),
+                                       ImportOptions()),
+            Catch::Matchers::ContainsSubstring("`open` is a string and not a character"));
+        // a member of the fields of the pattern the import does not read: the members of a
+        // pattern are the ones of its "fields", and a member of them the import does not read is
+        // an error of the pattern
+        json::Object unread = sequence.find("fields")->as_object();
+        unread.emplace_back("zz", json::Value(int64(1)));
+        json::Object outer;
+        for (auto const& entry: sequence.as_object()) {
+            outer.emplace_back(entry.first,
+                               entry.first == "fields" ? json::Value(std::move(unread))
+                                                       : entry.second);
+        }
+        CHECK_THROWS_WITH(
+            import_node<MatchSequence>(root, json::parse(json::dump(json::Value(std::move(outer)))),
+                                       ImportOptions()),
+            Catch::Matchers::ContainsSubstring("did not read `zz`"));
+        // the name of a `case *rest`: an identifier or null
+        json::Value const& star = node_of(whole, "MatchStar");
+        CHECK_THROWS_WITH(
+            import_node<MatchStar>(root, changed(star, "name", json::Value(int64(1))),
+                                   ImportOptions()),
+            Catch::Matchers::ContainsSubstring("`name` is an integer"));
     }
 
     // the parts of an imaginary of the codec: an object of exactly `real` and `imaginary`
