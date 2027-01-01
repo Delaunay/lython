@@ -4,10 +4,17 @@
 
 #include "doctest/runner.h"
 
+#include "ast/ops.h"
 #include "doctest/extract.h"
+#include "lexer/buffer.h"
+#include "lexer/lexer.h"
+#include "parser/parser.h"
 #include "rvm/compiler.h"
 #include "rvm/library.h"
 #include "rvm/vm.h"
+#include "sema/importlib.h"
+#include "sema/sema.h"
+#include "utilities/object.h"
 
 #include <algorithm>
 #include <filesystem>
@@ -521,6 +528,358 @@ DoctestFailure failure_of(std::string const& id, DoctestExample const& example,
 }
 
 }  // namespace
+
+// ---------------------------------------------------------------------------
+// the examples, checked by sema
+// ---------------------------------------------------------------------------
+
+namespace {
+
+// the lines of the file `path` (an empty list when it can not be read: the printer then has no
+// source line of its own and prints the text of the statement)
+std::vector<std::string> file_lines(std::string const& path) {
+    std::string text;
+    if (!read_file(path, text)) {
+        return {};
+    }
+    return split_lines(text);
+}
+
+// the line `number` of `lines` (1-based, empty when it is out of range)
+std::string line_at(std::vector<std::string> const& lines, int number) {
+    if (number < 1 || size_t(number) > lines.size()) {
+        return "";
+    }
+    return lines[size_t(number - 1)];
+}
+
+// the names a statement binds: the target of an assignment, of an annotated assignment, of an
+// augmented assignment, of a `for`, the `as` names of a `with`, the names of a `global` /
+// `nonlocal` and of an `import`. A name bound anywhere in the snippet is bound by the snippet
+// itself: giving it the binding of the module would make the "one name, one type" rule report
+// the example (`x = "a"` of a module that has `x: int`).
+//
+// The names of a `def` / `class` are **not** one of them: the example calls the function the
+// module defines, and the binding of the module is the one that carries its signature (the
+// analyser of the example never analyses its body, so a binding it made itself would be an
+// empty arrow).
+void collect_bound_names(StmtNode* stmt, Dict<StringRef, bool>& bound);
+
+void collect_bound_names(ExprNode* target, Dict<StringRef, bool>& bound) {
+    if (target == nullptr) {
+        return;
+    }
+    switch (target->kind) {
+    case NodeKind::Name: {
+        Name* name = cast<Name>(target);
+        if (name != nullptr && name->id) {
+            bound[name->id] = true;
+        }
+        return;
+    }
+    case NodeKind::TupleExpr:
+    case NodeKind::ListExpr:
+        for (ExprNode* elt: cast<TupleExpr>(target)->elts) {
+            collect_bound_names(elt, bound);
+        }
+        return;
+    case NodeKind::Starred:
+        collect_bound_names(cast<Starred>(target)->value, bound);
+        return;
+    default: return;
+    }
+}
+
+void collect_bound_names(StmtNode* stmt, Dict<StringRef, bool>& bound) {
+    if (stmt == nullptr) {
+        return;
+    }
+    switch (stmt->kind) {
+    case NodeKind::Assign: {
+        Assign* assign = cast<Assign>(stmt);
+        if (assign != nullptr) {
+            for (ExprNode* target: assign->targets) {
+                collect_bound_names(target, bound);
+            }
+        }
+        break;
+    }
+    case NodeKind::AnnAssign: {
+        AnnAssign* ann = cast<AnnAssign>(stmt);
+        if (ann != nullptr) {
+            collect_bound_names(ann->target, bound);
+        }
+        break;
+    }
+    case NodeKind::AugAssign: {
+        AugAssign* aug = cast<AugAssign>(stmt);
+        if (aug != nullptr) {
+            collect_bound_names(aug->target, bound);
+        }
+        break;
+    }
+    case NodeKind::For: {
+        For* loop = cast<For>(stmt);
+        if (loop != nullptr) {
+            collect_bound_names(loop->target, bound);
+        }
+        break;
+    }
+    case NodeKind::With: {
+        With* with = cast<With>(stmt);
+        if (with != nullptr) {
+            for (WithItem& item: with->items) {
+                if (item.optional_vars.has_value()) {
+                    collect_bound_names(item.optional_vars.value(), bound);
+                }
+            }
+        }
+        break;
+    }
+    case NodeKind::Global: {
+        Global* global = cast<Global>(stmt);
+        if (global != nullptr) {
+            for (Identifier const& name: global->names) {
+                bound[name] = true;
+            }
+        }
+        break;
+    }
+    case NodeKind::Nonlocal: {
+        Nonlocal* outer = cast<Nonlocal>(stmt);
+        if (outer != nullptr) {
+            for (Identifier const& name: outer->names) {
+                bound[name] = true;
+            }
+        }
+        break;
+    }
+    case NodeKind::Import: {
+        Import* import = cast<Import>(stmt);
+        if (import != nullptr) {
+            for (Alias const& alias: import->names) {
+                bound[alias.asname.has_value() ? alias.asname.value() : alias.name] = true;
+            }
+        }
+        break;
+    }
+    case NodeKind::ImportFrom: {
+        ImportFrom* from = cast<ImportFrom>(stmt);
+        if (from != nullptr) {
+            for (Alias const& alias: from->names) {
+                bound[alias.asname.has_value() ? alias.asname.value() : alias.name] = true;
+            }
+        }
+        break;
+    }
+    default: break;
+    }
+}
+
+// the names of `tree` that are not bound by it: the free names of an example, the ones its
+// analysis has to be given from the bindings of the module. A name bound anywhere in the snippet
+// (a parameter, an assignment, a `for`, a `with`, a `def`) is bound by the snippet itself, and
+// giving it the binding of the module would make the "one name, one type" rule report the
+// example (`x = "a"` of a module that has `x: int`).
+void free_names(Node* tree, Dict<StringRef, bool>& bound, Array<StringRef>& out);
+
+// the children of a node: the arrays of a node (`Array<StmtNode*> body`, `Array<ExprNode*>
+// args`, ...) are not the children of its GC object, the tree is walked by kind. Anything else
+// is walked through the children of the object (the operands of a BinOp, the value of an
+// Attribute, the members of a Tuple): the objects sema makes from them belong to the analysis
+// that reads them, so the walk stays on the tree it was given.
+void free_children(Node* tree, Dict<StringRef, bool>& bound, Array<StringRef>& out);
+
+void free_children(Node* tree, Dict<StringRef, bool>& bound, Array<StringRef>& out) {
+    if (tree == nullptr) {
+        return;
+    }
+    switch (tree->kind) {
+    case NodeKind::Module: {
+        for (StmtNode* stmt: cast<Module>(tree)->body) {
+            free_names(stmt, bound, out);
+        }
+        return;
+    }
+    case NodeKind::Expr: {
+        Expr* expression = cast<Expr>(tree);
+        if (expression != nullptr) {
+            free_names(expression->value, bound, out);
+        }
+        return;
+    }
+    case NodeKind::Assign: {
+        Assign* assign = cast<Assign>(tree);
+        if (assign != nullptr) {
+            free_names(assign->value, bound, out);
+        }
+        return;
+    }
+    case NodeKind::Call: {
+        Call* call = cast<Call>(tree);
+        if (call == nullptr) {
+            return;
+        }
+        free_names(call->func, bound, out);
+        for (ExprNode* argument: call->args) {
+            free_names(argument, bound, out);
+        }
+        for (Keyword& keyword: call->keywords) {
+            free_names(keyword.value, bound, out);
+        }
+        return;
+    }
+    case NodeKind::Name:
+    case NodeKind::Constant:
+        return;
+    default: break;
+    }
+    for (GCObject* child: tree->get_children()) {
+        free_names((Node*)child, bound, out);
+    }
+}
+
+void free_names(Node* tree, Dict<StringRef, bool>& bound, Array<StringRef>& out) {
+    if (tree == nullptr) {
+        return;
+    }
+    if (tree->kind == NodeKind::Name) {
+        Name* name = cast<Name>(tree);
+        if (name == nullptr || name->shared || !name->id) {
+            return;
+        }
+        if (bound.find(name->id) != bound.end()) {
+            return;
+        }
+        bound[name->id] = true;
+        out.push_back(name->id);
+        return;
+    }
+    // a statement binds its own names (an assignment, a `for`, a `def`, an `import`): they are
+    // not free names of the example
+    if (tree->family() == NodeFamily::Statement) {
+        collect_bound_names((StmtNode*)tree, bound);
+    }
+    free_children(tree, bound, out);
+}
+
+// the bindings of the module `module` are copied into the analyser `sema`, one per name of
+// `names`: the value and the type of a name of the module are the ones every example sees, so a
+// name keeps the type the module gave it in every example of the docstring (the ticket's "one
+// name, one type"). The forward references of the module are skipped: they are bindings of the
+// module, not of an example, and the definition they name is bound by the copy of the same name
+// below them.
+void seed_bindings(SemanticAnalyser& sema, Bindings const& module_bindings,
+                   Array<StringRef> const& names) {
+    Bindings& all = const_cast<Bindings&>(module_bindings);
+    for (StringRef const& name: names) {
+        BindingEntry const* entry = all.find(name);
+        if (entry == nullptr || entry->forward) {
+            continue;
+        }
+        sema.bindings.add(entry->name, entry->value, entry->type, entry->type_id, entry->store_id);
+    }
+}
+
+}  // namespace
+
+Array<Diagnostic> check_doctest_block(DoctestBlock const& block,
+                                      Bindings const& bindings,
+                                      AbstractLexer* lexer,
+                                      Dict<FunctionDef*, Array<StringRef>> const* parameter_names) {
+    Array<Diagnostic> out;
+    std::string const path = to_std(block.filename);
+    std::vector<std::string> const lines = file_lines(path);
+
+    for (DoctestExample const& example: block.examples) {
+        // `# doctest: +SKIP`: the example is not run, so it is not checked either
+        if (example.directive.skip || block.module_default.skip) {
+            continue;
+        }
+        String const source = example.source;
+        if (strip_right(strip_left(to_std(source))).empty()) {
+            continue;
+        }
+
+        // the example is parsed as its own module: its lines are the lines of the snippet, the
+        // `>>>` of the example on line 1
+        std::string const text = to_std(source);
+        StringBuffer      reader(text, to_string("<doctest>"));
+        Lexer             lex(reader);
+        Parser            parser(lex);
+        std::unique_ptr<Module> snippet(parser.parse_module());
+        if (parser.has_errors() || snippet == nullptr) {
+            // the example does not parse: the run of its examples reports it (the compiler says
+            // it), sema has nothing to say of it
+            continue;
+        }
+
+        // one analyser per example, seeded from the bindings of the module: a name keeps the type
+        // the module gave it, and what this example binds does not reach the next one
+        ImportLib* lib = ImportLib::instance();
+        lib->runtime_module = [](String const& name) {
+            return rvm::provides_module(std::string(name.c_str()));
+        };
+
+        // what sema makes from the shared builtin types belongs to this analysis (as analyse_code
+        // and the runner of `lython tests` do)
+        GCObject* previous_owner = GCObject::shared_owner();
+        GCObject::shared_owner() = snippet.get();
+
+        SemanticAnalyser sema(lib);
+        sema.rewrite_calls = false;
+        // the example is analysed as a module of its own, like the module of the file is: the
+        // statements of its body are analysed at the top level (the bodies of its `def` / `class`
+        // are deferred to the end of the analysis, `module()`), so the names it binds are the
+        // names of the module and the "one name, one type" rule sees one scope
+        struct OwnerGuard {
+            SemanticAnalyser& self;
+            Module*           saved = self.own;
+            ~OwnerGuard() { self.own = saved; }
+        } owner{sema, snippet.get()};
+
+        // the names the example reads and the module binds: they keep the type of the module
+        Dict<StringRef, bool> bound;
+        Array<StringRef>      free;
+        for (StmtNode* stmt: snippet->body) {
+            free_names(stmt, bound, free);
+        }
+        seed_bindings(sema, bindings, free);
+
+        // the module owns the map of the parameters of its declarations: the analyser of the
+        // example reads it, the messages of the calls of the example name the parameters of the
+        // declarations of the module
+        if (parameter_names != nullptr) {
+            sema.parameter_names = *parameter_names;
+        }
+        try {
+            sema.exec(snippet.get(), 0);
+        } catch (RecursionDepthError const&) {
+            // the example is too deeply nested to be analysed: nothing is reported of it
+        }
+
+        // the records of this example, reported at the file of the module and at the line of its
+        // `>>>`: the nodes were analysed in a snippet, so their own lines are the ones of that
+        // snippet (1, 2, ...) and not the ones of the file. The records are read before the
+        // analysis is over: they hold nodes of the snippet and of the types it made
+        std::string const file = to_std(block.filename);
+        {
+            // the file of the records is the one of the module the example was read from: the
+            // analyser of the example reads the snippet, its own file is not the one of the file
+            for (Diagnostic const& diagnostic: sema.diagnostics(nullptr)) {
+                Diagnostic record = diagnostic;
+                record.file       = to_string(file);
+                record.line_file  = to_string(file);
+                record.line       = example.line;
+                record.line_text  = to_string(line_at(lines, example.line));
+                out.push_back(record);
+            }
+        }
+
+        GCObject::shared_owner() = previous_owner;
+    }
+    return out;
+}
 
 DoctestResult run_doctest_block(rvm::VM& vm, DoctestBlock const& block, rvm::Dict* globals,
                                 DoctestRunnerOptions const& options) {

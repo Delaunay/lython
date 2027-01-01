@@ -17,8 +17,11 @@
 // python source, the `>>>` blocks of a .rst / .md file); the standard library is never doctested.
 //
 
+#include "ast/nodes.h"
+#include "diagnostics.h"
 #include "dtypes.h"
 #include "doctest/extract.h"
+#include "sema/bindings.h"
 
 #include <cstddef>
 #include <string>
@@ -30,6 +33,8 @@ namespace rvm {
 struct VM;
 struct Dict;
 }  // namespace rvm
+
+class AbstractLexer;
 
 // the records of the extraction and of the results use the allocator of the project
 // (dtypes.h), like the rest of the language
@@ -75,6 +80,24 @@ struct DoctestRunnerOptions {
     // the command line, python's doctest module globals)
     DoctestDirective directives;
 };
+
+// The diagnostics of the examples of one block, checked by sema against the bindings of the
+// module the examples run in: every example is parsed and analysed in its own analyser seeded
+// from those bindings, so a name keeps the type the module gave it in every example and an
+// example that rebinds a name does not poison the next one. Each error is reported at the file
+// of the module and at the line of the `>>>` of its example (`Diagnostic::line_file`, `line`
+// and `line_text`), not at the line of the snippet it was analysed from.
+//
+// `lexer` reads the source of the module: it prints the records of the module they are reported
+// against (nullptr: the printer has no source line of its own).
+//
+// `parameter_names` is the map of the parameters of the declarations of the module (the module
+// owns it, see SemanticAnalyser::parameter_names): the messages of the calls of the examples
+// name the parameters of the declarations of the module.
+Array<Diagnostic> check_doctest_block(DoctestBlock const& block, Bindings const& bindings,
+                                      AbstractLexer* lexer = nullptr,
+                                      Dict<FunctionDef*, Array<StringRef>> const* parameter_names =
+                                          nullptr);
 
 // Runs the examples of one block in its own namespace: the entries of `globals` are copied into a
 // new dict (python's doctest makes a copy of the globals of the module it tests, so the examples

@@ -545,6 +545,26 @@ only: the text printers print the message, which carries that line too.
 ``has_blocking``): a warning is reported and does not stop the program (``lython lint --strict``
 fails on the warnings too, nothing emits one yet).
 
+The examples of the docstrings of a module are checked by sema too, against the bindings of the
+module they are written in (``lython tests``, the doctest runner of ``src/doctest/runner.cpp``):
+every ``>>>`` example is parsed as its own module and analysed by a new ``SemanticAnalyser`` seeded
+from the bindings of the module, so a name keeps the type the module gave it in every example and
+an example that rebinds a name does not poison the next one. A doctest may not rebind a module
+name with another type: what the check says of the examples of one docstring is the type of the
+name the module gave it.
+
+Each record of an example is reported at the file of the module and at the line of its ``>>>``,
+never at the line of the snippet it was analysed from (the example is analysed as a module of its
+own, its ``>>>`` on line 1): ``Diagnostic::line_file``, ``line`` and ``line_text`` hold them, the
+printers print the line of the file and shift the range of the record by the indentation of that
+line, and ``diagnostics_json`` writes ``line_file`` / ``line`` only for a record that was remapped
+(a record that was not keeps the document it had before, byte for byte). ``lython tests --strict``
+is where a bad example is a diagnostic of the run: the records are printed like the ones of the
+module are, the file counts as broken and its tests are not collected, the exit status is the one
+of a file that could not be collected. ``lython lint``, the language server and TIDE see the same
+records through the same ``Diagnostic``; ``lython rvm --strict`` is a flag of the VM, which does
+not run doctests, and says nothing of the examples.
+
 The codes of the errors of sema are the ones of their class (the ones of a ``TypeError`` are the
 ones of what it reports):
 

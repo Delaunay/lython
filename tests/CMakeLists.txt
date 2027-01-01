@@ -1327,6 +1327,32 @@ SET_TESTS_PROPERTIES(lython_tests_strict PROPERTIES
   PASS_REGULAR_EXPRESSION "lython tests: .*test_strict.py.*NameError: name 'undefined_name' is not defined.*1 error.*no tests found.*status=2"
   FAIL_REGULAR_EXPRESSION "did not pass")
 
+# --strict and the examples: an example the sema of the module rejects is a diagnostic of the run,
+# printed like the ones of the module are and at the line of its `>>>` (the line of the snippet the
+# example was analysed from is not the one of the file), the `^` under the expression of that line.
+# The file counts as broken: its tests are not collected, the exit status is 2
+ADD_TEST(
+  NAME lython_tests_doctest_strict
+  WORKING_DIRECTORY .
+  COMMAND sh -c "\"$0\" tests \"${CMAKE_SOURCE_DIR}/tests/cli/tests/doctest_strict/test_doctest_strict.py\" --strict; echo status=$?"
+    ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/lython
+)
+SET_TESTS_PROPERTIES(lython_tests_doctest_strict PROPERTIES
+  PASS_REGULAR_EXPRESSION "lython tests: .*test_doctest_strict.py.*line 9, in <module>.* *\\| *>>> add\\(\"a\", \"b\"\\).* *\\| *\\^+.*.*TypeError: expression `add\\(\"a\", \"b\"\\)`.*is not compatible with.*1 error\\(s\\) in the examples \\(--strict\\).*status=2"
+  FAIL_REGULAR_EXPRESSION "did not pass")
+
+# the same, in the JSON report: the record of an example carries the file and the line of its
+# `>>>` and not the ones of the snippet it was analysed from (Diagnostic::line_file / line)
+ADD_TEST(
+  NAME lython_tests_doctest_json
+  WORKING_DIRECTORY .
+  COMMAND sh -c "\"$0\" tests \"${CMAKE_SOURCE_DIR}/tests/cli/tests/doctest_strict/test_doctest_strict.py\" --json \"${CMAKE_CURRENT_BINARY_DIR}/doctest_report.json\"; echo status=$?; grep -A3 \\\"line_file\\\" \"${CMAKE_CURRENT_BINARY_DIR}/doctest_report.json\""
+    ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/lython
+)
+SET_TESTS_PROPERTIES(lython_tests_doctest_json PROPERTIES
+  PASS_REGULAR_EXPRESSION "\"line_file\": \"[^\"]*test_doctest_strict\\.py\",.*\"line\": 9"
+  FAIL_REGULAR_EXPRESSION "did not pass")
+
 # the alias of the command: `lython test` is `lython tests`
 ADD_TEST(
   NAME lython_test_alias

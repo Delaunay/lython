@@ -335,7 +335,19 @@ struct SemanticAnalyser: public BaseVisitor<SemanticAnalyser, false, SemaVisitor
     String operator_function(TypeExpr* expr_t, StringRef op);
 
     Arrow* functiondef_arrow(FunctionDef* n, StmtNode* class_t, int depth);
-    void   record_ctor_attributes(ClassDef* n, FunctionDef* ctor, int depth);
+
+    // the name of every parameter of the signature of a function of the program, in order: the
+    // messages of a call name the parameters of the declaration (`def add(a, b)`, `add("a")`),
+    // the arrow sema makes for a call does not know their names. The module owns the map, the
+    // analyser of an example of a docstring reads it (check_doctest_block)
+    Dict<FunctionDef*, Array<StringRef>> parameter_names;
+
+    Array<StringRef> const* arrow_parameter_names(FunctionDef* def) const {
+        auto found = parameter_names.find(def);
+        return found != parameter_names.end() ? &found->second : nullptr;
+    }
+
+    void record_ctor_attributes(ClassDef* n, FunctionDef* ctor, int depth);
 
     String generate_function_name(FunctionDef* n);
 
@@ -1040,7 +1052,8 @@ struct SemanticAnalyser: public BaseVisitor<SemanticAnalyser, false, SemaVisitor
     // and return cannot leave them
     Array<int> except_star_depth = Array<int>(1, 0);
 
-    void add_arguments(Arguments& args, Arrow*, ClassDef* def, int, bool first_is_class = false);
+    void add_arguments(Arguments& args, Arrow*, ClassDef* def, int, bool first_is_class = false,
+                       FunctionDef* owner = nullptr);
 
 #define FUNCTION_GEN(name, fun) virtual TypeExpr* fun(name* n, int depth);
 
