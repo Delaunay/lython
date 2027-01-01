@@ -984,12 +984,28 @@ struct Reader {
         }
         Node* definition = found_at->second;
         bool known = false;
-        for (NodeKind kind: kinds) {
-            known = known || kind == definition->kind;
+        for (NodeKind one: kinds) {
+            known = known || one == definition->kind;
         }
         if (!known) {
             throw AstJsonError(fmtstr("{}: `{}` holds {} and not {}", kind, name,
                                       str(definition->kind), kinds_text(kinds)));
+        }
+        // the name of the reference is checked against the name of the node it resolved to: an id
+        // that is not the one of the definition the document names (a stale id, an id of another
+        // tree) would otherwise resolve to whatever node holds that number, and the type would
+        // silently belong to another definition
+        String found_name;
+        switch (definition->kind) {
+        case NodeKind::ClassDef: found_name = str(((ClassDef*)definition)->name); break;
+        case NodeKind::FunctionDef: found_name = str(((FunctionDef*)definition)->name); break;
+        case NodeKind::TypeAlias: found_name = str(((TypeAlias*)definition)->name); break;
+        default: break;
+        }
+        if (found_name.empty() || std::string(found_name.begin(), found_name.end()) != named) {
+            throw AstJsonError(fmtstr(
+                "{}: `{}` names the definition `{}` and the node with that id is `{}`",
+                kind, name, named, str(definition->kind).data()));
         }
         return static_cast<StmtNode*>(definition);
     }
@@ -1467,7 +1483,9 @@ Pattern*  read_pattern(Reader& reader, json::Value const& value);
 Arg       read_arg(Reader& reader, json::Value const& value);
 Arguments read_arguments(Reader& reader, json::Value const& value);
 // the arguments of a type: the `argtypes` of a FunctionType and the `args` of an Arrow are the
-// types of the arguments, an array of node documents
+// types of the arguments, an array of node documents. An argument of a type may be null: the
+// argument of an arrow sema built holds the type of each parameter and none for a parameter it has
+// no type of (a parameter of a generic def whose annotation is a type variable of another module)
 Array<ExprNode*> read_type_arguments(Reader& reader, json::Value const& value,
                                      std::string const& kind);
 Keyword   read_keyword(Reader& reader, json::Value const& value);
@@ -1543,11 +1561,20 @@ Arguments read_arguments(Reader& reader, json::Value const& value) {
 
 // the arguments of a type: the `argtypes` of a FunctionType and the `args` of an Arrow hold the
 // types of the arguments and not the arguments themselves, so the document holds an array of node
-// documents and the import reads one node per argument, exactly as the export writes them
+// documents and the import reads one node per argument, exactly as the export writes them.
+//
+// An element may be null: sema builds an arrow whose argument is the type of a parameter and none
+// for a parameter it has no type of (an unannotated parameter of a generic def, a parameter whose
+// annotation is a type variable of a module that was not analysed), and the export writes that
+// argument as null. The imported arrow holds a null there, as the one sema built does
 Array<ExprNode*> read_type_arguments(Reader& reader, json::Value const& value,
                                      std::string const& kind) {
     Array<ExprNode*> types;
     for (json::Value const& item: value.as_array()) {
+        if (item.is_null()) {
+            types.push_back(nullptr);
+            continue;
+        }
         if (!item.is_object()) {
             throw AstJsonError(fmtstr("{}: an argument of a type is an object", kind));
         }
@@ -1877,7 +1904,10 @@ void read(Reader& reader, Attribute* n) {
 }
 void read(Reader& reader, Subscript* n) {
     n->value = reader.required_node("value");
-    n->slice = reader.required_node("slice");
+    // the slice may be null: sema builds a subscript whose slice is the type of an argument it has
+    // no type of (`Iterable[<no type>]` of an unannotated parameter of a generic def), and the
+    // export writes that slice as null
+    n->slice = reader.node("slice");
     n->ctx = optional_expr_context(reader, "ctx");
     reader.finish();
 }
@@ -2220,31 +2250,36 @@ void read(Reader& reader, FunctionType* n) {
 // the type expressions: sema makes them and the parser does not, so a document of a module that
 // was only parsed holds none of them. They are read here all the same: a tool that reads the
 // document of an analysed module (a hover over an annotation, a definition that crosses a module)
-// reads the tree it is given, and a kind the import refuses there is a kind it drops
+// reads the tree it is given, and a kind the import refuses there is a kind it drops.
+//
+// The slots below are read as the ones sema fills: a type of an element of a container is null for
+// an empty literal (`x = []` is an ArrayType with no value, `{}` a DictType with no key and no
+// value), the tuple type of an empty tuple holds no element, and an argument of an arrow is null
+// for a parameter sema has no type of. The import reads those as null, as the tree sema made them
 void read(Reader& reader, DictType* n) {
-    n->key = reader.required_node("key");
-    n->value = reader.required_node("value");
+    n->key = reader.node("key");
+    n->value = reader.node("value");
     reader.finish();
 }
 void read(Reader& reader, ArrayType* n) {
-    n->value = reader.required_node("value");
+    n->value = reader.node("value");
     reader.finish();
 }
 void read(Reader& reader, SetType* n) {
-    n->value = reader.required_node("value");
+    n->value = reader.node("value");
     reader.finish();
 }
 void read(Reader& reader, TupleType* n) {
-    n->types = reader.expr_nodes("types");
-    if (n->types.empty()) {
-        throw AstJsonError("TupleType: a tuple type holds the types of its elements");
-    }
+    // the types of the elements: null for an element of a type sema does not know, and no element
+    // at all for the type of an empty tuple (`()`), which is a tuple type of no element
+    n->types = reader.nullable_nodes<ExprNode>("types");
     n->variadic = reader.boolean("variadic");
     reader.finish();
 }
 void read(Reader& reader, Arrow* n) {
     // the arguments of a type are the types of its arguments (the arguments of an arrow sema built
-    // -- names, defaults, kwonly -- are not in the document)
+    // -- names, defaults, kwonly -- are not in the document). An argument is null for a parameter
+    // sema has no type of
     n->args = read_type_arguments(reader, reader.array_of("args"), "Arrow");
     n->returns = reader.node("returns");
     n->variadic = reader.boolean("variadic");
@@ -2268,10 +2303,18 @@ void read(Reader& reader, TypeVarType* n) {
     n->name = reader.identifier("name");
     // the definition the parameter belongs to: two `def f[T]` hold two different T, and equal()
     // tells them apart by that pointer. It is a reference to the definition, looked up in the tree
-    // the import is making, and only a definition declares a type variable
-    n->def = reader.definition_ref("def", "the definition of a type variable",
-                                  {NodeKind::FunctionDef, NodeKind::ClassDef,
-                                   NodeKind::TypeAlias});
+    // the import is making, and only a definition declares a type variable.
+    //
+    // Null when the document holds none: sema copies a type across modules without its def
+    // (LY_COPY_TYPE, src/sema/sema.cpp), so a type variable of a definition of another module has
+    // no def and the export writes no `def` for it. The imported type variable holds none too
+    // (docs/ast.rst)
+    json::Value const* reference = reader.optional("def");
+    if (reference != nullptr && !reference->is_null()) {
+        n->def = reader.definition_ref("def", "the definition of a type variable",
+                                       {NodeKind::FunctionDef, NodeKind::ClassDef,
+                                        NodeKind::TypeAlias});
+    }
     reader.finish();
 }
 
@@ -2451,7 +2494,8 @@ void read_location(T* node, Reader& reader) {
 
 // the `type` member of a node: a Name node holding the printed type (ImportOptions::import_types).
 // Lossy: a printed type is not a type expression, the sema types of the imported tree are not
-// filled in, and only the type of a Name can hold one (a FunctionDef holds an Arrow)
+// filled in, and only the type of a Name can hold one (the type of a FunctionDef is an Arrow and
+// the type of a ClassDef a ClassType: the text of the type of a def is read back nowhere)
 void read_type(Node* node, Reader& reader) {
     json::Value const* type = reader.optional("type");
     if (!reader.options.import_types || type == nullptr || !type->is_string()) {
@@ -2715,50 +2759,63 @@ Node* import_node(Node* root, json::Value const& value, ImportOptions const& opt
         [&] { return import_any(root, value, options, 0, "", &definitions); });
 }
 
-std::unique_ptr<Module> import_module(json::Value const& value, ImportOptions const& options,
-                                     Module* into) {
-    // the module of a tree the document is read into: the document is read into that module and
-    // the module the caller gets is that one, so a reference the document holds for a definition
-    // of that tree (the `def` of a ClassType and of a TypeVarType) names a node of it. The module
-    // is not made here: the caller owns it and deletes it
-    if (into != nullptr) {
-        std::map<uint32, Node*> definitions;
-        if (options.assign_ids) {
+// the nodes of the tree `root`, by the id the document gives them: a reference the document holds
+// for a definition of that tree (the `def` of a ClassType and of a TypeVarType) is looked up by
+// that number
+std::map<uint32, Node*> definition_ids(Node* root) {
+    std::map<uint32, Node*> definitions;
+    for (Node* node: tree_nodes(root)) {
+        if (node->id != 0) {
+            definitions[node->id] = node;
+        }
+    }
+    return definitions;
+}
+
+// the ids of the document are the ids of the nodes: the sequence of NodeIds is opened for the time
+// the document is read (as Parser::parse_module does) and closed when it is read
+struct IdsOfTheDocument {
+    bool opened;
+    IdsOfTheDocument(ImportOptions const& options): opened(options.assign_ids) {
+        if (opened) {
             NodeIds::begin();
         }
-        struct CloseIds {
-            bool        opened;
-            ~CloseIds() {
-                if (opened) {
-                    NodeIds::end();
-                }
-            }
-        } close_ids{options.assign_ids};
-        // the nodes of the tree by the id the document gives them: the tree is the one of the
-        // caller, so every node of it that is numbered is looked up by that number
-        for (Node* node: tree_nodes(into)) {
-            if (node->id != 0) {
-                definitions[node->id] = node;
-            }
+    }
+    ~IdsOfTheDocument() {
+        if (opened) {
+            NodeIds::end();
         }
-        import_guarded([&] {
-            import_into<Module>(into, into, value, options, 0, "", &definitions);
-        });
-        return std::unique_ptr<Module>(into);
+    }
+};
+
+// the module of the document, made under `root` and read into it. The nodes of the document are
+// made under `root` (Node::new_object), the reference the document holds for a definition of that
+// tree is looked up in it, and the module is not owned by the import: the caller owns the tree and
+// deletes it. Null: the module of the document is made with `new`, like the one of
+// Parser::parse_module, and the caller owns that module
+Module* import_into_module(Module* root, json::Value const& value,
+                           ImportOptions const& options) {
+    IdsOfTheDocument const ids(options);
+    // the nodes of the tree by the id the document gives them: a reference the document holds for
+    // a definition of that tree is looked up here, so the type holds the definition of that tree
+    // and not a copy of it
+    std::map<uint32, Node*> definitions = definition_ids(root);
+    import_guarded(
+        [&] { import_into<Module>(root, root, value, options, 0, "", &definitions); });
+    return root;
+}
+
+// the module of the document, made with `new` like the module of Parser::parse_module: the caller
+// owns it and deletes it. `into` is a module of the tree the document is read into: the document
+// is read into that module and the caller owns it and deletes it, as it owns every tree
+std::unique_ptr<Module> import_module(json::Value const& value, ImportOptions const& options,
+                                     Module* into) {
+    if (into != nullptr) {
+        return std::unique_ptr<Module>(import_into_module(into, value, options));
     }
 
     // the module is made with `new`, like the one of Parser::parse_module: the caller owns it
-    if (options.assign_ids) {
-        NodeIds::begin();
-    }
-    struct CloseIds {
-        bool        opened;
-        ~CloseIds() {
-            if (opened) {
-                NodeIds::end();
-            }
-        }
-    } close_ids{options.assign_ids};
+    IdsOfTheDocument const ids(options);
 
     uint32 id = 0;
     if (options.assign_ids) {

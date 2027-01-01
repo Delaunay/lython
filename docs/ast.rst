@@ -125,6 +125,12 @@ owns it. ``import_module`` makes the module with ``new``, like ``Parser::parse_m
 owns that module and deletes it, and its children go with it. A document the import does not read
 throws and the module it made is freed with the partial tree under it: nothing leaks.
 
+``import_module`` with ``into`` reads the document into a module of the tree the caller already
+owns: the import takes no ownership of it and hands that module back, so the caller keeps owning it
+(the unique_ptr the function returns holds it as it is: take the pointer, do not let the unique_ptr
+delete it). The nodes the document makes are read into that module (its ``body`` is the body of the
+document), so the old body of ``into`` goes with the tree when the caller deletes it.
+
 The members the import does not read back
 -----------------------------------------
 
@@ -157,10 +163,24 @@ member              what the import reads back
                     ``AstJsonError``
 ``TypeVarType``     the name of the parameter and the definition it belongs to (``def``), read the
                     same way: two type variables of the same name of the same ``def f[T]`` are the
-                    same pointer in the imported tree, as they are in the parsed one
+                    same pointer in the imported tree, as they are in the parsed one. A type
+                    variable of a definition of another module holds no ``def`` (sema copies a type
+                    across modules without it, ``LY_COPY_TYPE``), the export writes no ``def`` for
+                    it and the import reads it as null. The ``name`` of the reference is checked
+                    against the name of the node its ``id`` resolved to: an id that is not the one
+                    of the definition the document names is an ``AstJsonError``
 ``Arrow``           the types of its arguments and ``variadic``; the arguments sema built are not
                     in the document
 =================== ========================================================================
+
+The members a type holds that may be null are read as null, as the tree sema made them: the type of
+an element of a container (``x = []`` is an ``ArrayType`` with no ``value``, ``{}`` a ``DictType``
+with no ``key`` and no ``value``), the elements of a ``TupleType`` (the type of an empty tuple is a
+tuple type of no element), an argument of an ``Arrow`` and the ``argtypes`` of a ``FunctionType``
+(the argument of a parameter sema has no type of) and the ``slice`` of a ``Subscript``. The
+``def`` of a ``TypeVarType`` and the class of a ``ClassType`` name a definition of the tree the
+document is read into: a reference to a definition that tree holds no node of (a builtin, a stub,
+a definition of another module) is an ``AstJsonError`` naming it.
 
 The patterns are read by the member that holds one (``read_pattern``): a document that holds a
 pattern where no pattern is read is an ``AstJsonError`` naming the kind. ``import_node<T>`` makes

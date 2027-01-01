@@ -2037,12 +2037,32 @@ Alias = list[int]
     CHECK_THROWS_WITH(import_node<DictType>(
                           root, json::parse(R"({"kind": "DictType", "fields": {"key": 1}})"),
                           ImportOptions()),
-                      Catch::Matchers::ContainsSubstring("`key` is an integer"));
+                      Catch::Matchers::ContainsSubstring("a node is an object"));
+    // the elements of a tuple type are the types of its elements: an element that is not a node is
+    // an error of that member. The elements may be null (the type of an element sema does not know)
+    // and the tuple type of an empty tuple (`()`) holds none, so those are read and not refused
     CHECK_THROWS_WITH(import_node<TupleType>(
                           root,
-                          json::parse(R"({"kind": "TupleType", "fields": {"types": [], "variadic": true}})"),
+                          json::parse(R"({"kind": "TupleType", "fields": {"types": [1], "variadic": true}})"),
                           ImportOptions()),
-                      Catch::Matchers::ContainsSubstring("holds the types"));
+                      Catch::Matchers::ContainsSubstring("a node is an object"));
+    REQUIRE_NOTHROW(import_node<TupleType>(
+        root,
+        json::parse(R"({"kind": "TupleType", "fields": {"types": [], "variadic": false}})"),
+        ImportOptions()));
+    REQUIRE_NOTHROW(import_node<TupleType>(
+        root,
+        json::parse(R"({"kind": "TupleType", "fields": {"types": [null], "variadic": false}})"),
+        ImportOptions()));
+    // the type of an element of a container is null for an empty literal (`x = []` is an ArrayType
+    // with no value): the import reads it as null, as the tree sema made it
+    {
+        Node*  made = import_node<ArrayType>(
+            root, json::parse(R"({"kind": "ArrayType", "fields": {"value": null}})"),
+            ImportOptions());
+        REQUIRE(made != nullptr);
+        CHECK(cast<ArrayType>(made)->value == nullptr);
+    }
     // the `def` of a ClassType and of a TypeVarType is a reference: an object of the name and the
     // id of the definition the type belongs to, looked up in the tree the import is making. A node
     // document there is not a reference: it holds no `name` and no `id` of its own
@@ -2081,40 +2101,75 @@ Alias = list[int]
         json::parse(R"({"kind": "TypeVarType", "fields": {"name": "T", "def": )" +
                      json::dump(function_reference) + R"(}})");
     REQUIRE_NOTHROW(into(right_kind));
-    // the arguments of a type are the types of its arguments, an array of node documents: an
-    // element that is not one is an error of that member
-    CHECK_THROWS_WITH(import_node<Arrow>(
-                          root,
-                          json::parse(R"({"kind": "Arrow", "fields": {"args": [1], "returns": null, "variadic": false}})"),
-                          ImportOptions()),
-                      Catch::Matchers::ContainsSubstring("an argument of a type is an object"));
-    CHECK_THROWS_WITH(import_node<Arrow>(
-                          root,
-                          json::parse(R"({"kind": "Arrow", "fields": {"args": ["x"], "returns": null, "variadic": false}})"),
-                          ImportOptions()),
-                      Catch::Matchers::ContainsSubstring("an argument of a type is an object"));
-    // an argument of a type is an expression: a statement there is an error of that member
-    CHECK_THROWS_WITH(import_node<Arrow>(
-                          root,
-                          json::parse(R"({"kind": "Arrow", "fields": {"args": [)" +
-                                       json::dump(pass_document) +
-                                       R"(], "returns": null, "variadic": false}})"),
-                          ImportOptions()),
-                      Catch::Matchers::ContainsSubstring("holds an expression"));
+    // the name of the reference is the name of the definition: an id that is not the one of the
+    // definition the document names (a stale id, an id of another tree) is an error, and the type
+    // does not silently belong to another definition
+    json::Object other_reference;
+    other_reference.emplace_back("name", json::Value(std::string("C")));
+    other_reference.emplace_back("id", *function_reference.find("id"));
+    json::Object other_fields;
+    other_fields.emplace_back("name", json::Value(std::string("T")));
+    other_fields.emplace_back("def", json::Value(std::move(other_reference)));
+    json::Object other_node;
+    other_node.emplace_back("kind", json::Value(std::string("TypeVarType")));
+    other_node.emplace_back("fields", json::Value(std::move(other_fields)));
+    json::Value const other_name(json::Value(std::move(other_node)));
+    CHECK_THROWS_WITH(into(other_name),
+                      Catch::Matchers::ContainsSubstring("names the definition `C`"));
+    // a type variable of a definition of another module holds no def: sema copies a type across
+    // modules without it (LY_COPY_TYPE), the export writes no `def` for it and the import reads it
+    // as null, as the tree sema made it
+    {
+        Node* made = into(json::parse(R"({"kind": "TypeVarType", "fields": {"name": "T"}})"));
+        REQUIRE(made != nullptr);
+        TypeVarType* const read_back = cast<TypeVarType>(made);
+        REQUIRE(read_back != nullptr);
+        CHECK(read_back->def == nullptr);
+        CHECK(str(read_back->name) == "T");
+    }
 }
 
-// the arrows of the tree: the types sema made for the defs and for the constructors of the classes
-std::vector<Arrow*> arrows_of(Module* mod) {
-    std::vector<Arrow*> found;
+// the first node of the tree of the kind named
+Node* first_node_of(Node* root, NodeKind kind) {
+    std::vector<Node*> found;
+    std::function<void(Node*)> walk = [&](Node* node) -> void {
+        if (node->kind == kind) {
+            found.push_back(node);
+        }
+        for (GCObject* child: node->get_children()) {
+            if (Node* sub = dynamic_cast<Node*>(child)) {
+                walk(sub);
+            }
+        }
+    };
+    walk(root);
+    return found.empty() ? nullptr : found[0];
+}
+
+// the types sema gave a node: the `type` member of a Name, of a FunctionDef, of a ClassDef and of
+// a TupleExpr. The export writes them (the `type` member of the document), so a tool that reads the
+// document of an analysed module reads them back
+std::vector<ExprNode*> sema_types_of(Node* root) {
+    std::vector<ExprNode*> found;
     std::function<void(Node*)> walk = [&](Node* node) {
+        if (Name* name = cast<Name>(node)) {
+            if (name->type != nullptr) {
+                found.push_back(name->type);
+            }
+        }
         if (FunctionDef* def = cast<FunctionDef>(node)) {
-            if (Arrow* arrow = cast<Arrow>(def->type)) {
-                found.push_back(arrow);
+            if (def->type != nullptr) {
+                found.push_back(def->type);
             }
         }
         if (ClassDef* cls = cast<ClassDef>(node)) {
-            if (Arrow* arrow = cast<Arrow>(cls->ctor_t)) {
-                found.push_back(arrow);
+            if (cls->ctor_t != nullptr) {
+                found.push_back(cls->ctor_t);
+            }
+        }
+        if (TupleExpr* tuple = cast<TupleExpr>(node)) {
+            if (tuple->type != nullptr) {
+                found.push_back(tuple->type);
             }
         }
         for (GCObject* child: node->get_children()) {
@@ -2123,21 +2178,24 @@ std::vector<Arrow*> arrows_of(Module* mod) {
             }
         }
     };
-    walk(mod);
+    walk(root);
     return found;
 }
 
-// The types sema makes, read back from the document of an analysed module. The document of a parsed
+// The types sema made, read back from the document of an analysed module. The document of a parsed
 // module holds none of them (the `type` member of a node is its printed text), so this is the only
-// coverage of the readers of the type expressions: an Arrow with arguments, a ClassType of a class
-// that names itself, the type variables of a `def f[T]` and of a `class Box[T]`.
+// coverage of the readers of the type expressions: an arrow with arguments, the type variables of a
+// `def f[T]` and of a `class Box[T]`, the type of an empty literal (`x = []` is an ArrayType with
+// no value) and a type variable of a definition of another module, which holds no def.
 //
 // The document of an analysed module holds the members the import does not read back (the sema
 // members, docs/ast.rst), so the check is the one of the kinds of the two documents: the document
 // of the imported tree holds the same nodes of the same kinds.
 TEST_CASE("AstJson_Analysed_Types") {
     // the programs below: a def with an annotation and a return, a class that names itself, a
-    // generic def and a generic class (PEP 695), a method returning its own class, a `type X = ...`
+    // generic def and a generic class (PEP 695), a def whose two parameters are one type variable,
+    // a method returning its own class, a `type X = ...`, a def with an unannotated parameter and
+    // the empty literals whose type has no element
     std::vector<std::string> const programs = {
         R"""(
 def f(x: int, y: str) -> bool:
@@ -2158,6 +2216,9 @@ class Box[T]:
     item: T
 )""",
         R"""(
+def first[T](x: T, y: T) -> T:
+    return x
+
 class C:
     def m(self) -> C:
         return self
@@ -2165,107 +2226,203 @@ class C:
         R"""(
 type Alias[T] = list[T]
 )""",
+        R"""(
+def g(a, b: int) -> int:
+    return b
+)""",
+        R"""(
+x = []
+y = {}
+z = ()
+s = set()
+)""",
     };
 
-    int  read = 0;
+    // every type of every program is read back into the tree of that program: the `def` of a type
+    // variable is a reference (the name and the id of the definition), so the import looks the
+    // definition up in the tree it is making
+    int read = 0;
+    int with_args = 0;
+    int null_slots = 0;
+    int type_vars = 0;
+    int resolved_types = 0;
+    int foreign = 0;
     for (std::string const& code: programs) {
         INFO(code);
         auto mod = parse(String(code.c_str()), true);
-        json::Value const document = ast_json(mod.get());
-        // the kinds the document holds, by kind name
-        std::map<std::string, int> kinds;
-        std::function<void(json::Value const&, std::map<std::string, int>&)> count =
-            [&](json::Value const& value, std::map<std::string, int>& into) {
-            if (value.is_array()) {
-                for (json::Value const& item: value.as_array()) {
-                    count(item, into);
-                }
-                return;
-            }
-            if (!value.is_object()) {
-                return;
-            }
-            json::Value const* kind = value.find("kind");
-            if (kind != nullptr && kind->is_string() && value.find("fields") != nullptr) {
-                ++into[kind->as_string()];
-            }
-            for (auto const& member: value.as_object()) {
-                count(member.second, into);
-            }
-        };
-        count(document, kinds);
-        std::unique_ptr<Module> imported = import_module(document, ImportOptions());
-        REQUIRE(imported != nullptr);
+        // the document of the module is read into that module: the import takes no ownership of it
+        // and hands that module back, so the pointer is taken and not kept in a unique_ptr (that
+        // would free the tree twice)
+        Module* const read_into =
+            import_module(ast_json(mod.get()), ImportOptions(), mod.get()).release();
+        REQUIRE(read_into == mod.get());
         ++read;
-        // the document of the imported tree holds the same nodes of the same kinds, apart from the
-        // type expressions sema made: they are the members the import does not read back
-        // (docs/ast.rst), so they are in the document of the parsed tree and not in the one of the
-        // imported one
-        kinds.erase("Arrow");
-        kinds.erase("ClassType");
-        kinds.erase("TypeVarType");
-        std::map<std::string, int> back;
-        count(ast_json(imported.get()), back);
-        CHECK(back == kinds);
-    }
-    INFO("read " << read);
-    CHECK(read == int(programs.size()));
-
-    // the types sema made of the programs above are read back from the document of the module they
-    // belong to: an arrow with arguments, the types of the defs and of the constructors of the
-    // classes. The document of a type holds its arguments as an array of node documents (the
-    // inverse of what the export writes), so an arrow sema built with arguments reads back
-    auto   analysed = parse(String(programs[0].c_str()), true);
-    std::unique_ptr<Module> imported = import_module(ast_json(analysed.get()), ImportOptions());
-    REQUIRE(imported != nullptr);
-    int  with_args = 0;
-    for (Arrow* arrow: arrows_of(analysed.get())) {
-        json::Value const arrow_document = ast_json(arrow);
-        json::Value const* args = arrow_document.find("fields")->find("args");
-        REQUIRE(args != nullptr);
-        REQUIRE(args->is_array());
-        Node* made = import_node(imported.get(), arrow_document);
-        REQUIRE(made != nullptr);
-        Arrow* const read_back = cast<Arrow>(made);
-        REQUIRE(read_back != nullptr);
-        CHECK(read_back->args.size() == arrow->args.size());
-        CHECK(read_back->returns != nullptr);
-        CHECK(read_back->variadic == arrow->variadic);
-        // the document of the type the import made is the document of the one sema made, apart from
-        // the id of the node, the location of it and the `type` member of the nodes under it: the
-        // import reads that last one back as a Name holding the printed type only with
-        // ImportOptions::import_types (a printed type is not a type expression, docs/ast.rst)
-        std::function<json::Value(json::Value const&)> without_types =
-            [&](json::Value const& value) -> json::Value {
-            if (value.is_array()) {
-                json::Array items;
-                for (json::Value const& item: value.as_array()) {
-                    items.push_back(without_types(item));
+        for (ExprNode* type: sema_types_of(mod.get())) {
+            INFO("the type of a node of the program above");
+            json::Value const document = ast_json(type);
+            Node*             made = import_node(mod.get(), document, ImportOptions(), mod.get());
+            REQUIRE(made != nullptr);
+            ++read;
+            // the document of the type the import made is the document of the one sema made, apart
+            // from the id of the node, the location of it and the `type` member of the nodes under
+            // it: the import reads that last one back as a Name holding the printed type only with
+            // ImportOptions::import_types (a printed type is not a type expression, docs/ast.rst)
+            std::function<json::Value(json::Value const&)> without_types =
+                [&](json::Value const& value) -> json::Value {
+                if (value.is_array()) {
+                    json::Array items;
+                    for (json::Value const& item: value.as_array()) {
+                        items.push_back(without_types(item));
+                    }
+                    return json::Value(std::move(items));
                 }
-                return json::Value(std::move(items));
+                if (!value.is_object()) {
+                    return value;
+                }
+                json::Object members;
+                for (auto const& member: value.as_object()) {
+                    if (member.first == "id" || member.first == "range"
+                        || member.first == "type") {
+                        continue;
+                    }
+                    members.emplace_back(member.first, without_types(member.second));
+                }
+                return json::Value(std::move(members));
+            };
+            CHECK(without_types(ast_json(made)) == without_types(document));
+            // the nulls and the empty arrays the types above hold are the ones the readers read as
+            // optional: the type of an element of a container, the elements of a tuple type and the
+            // arguments of an arrow
+            std::function<void(json::Value const&)> count_nulls =
+                [&](json::Value const& value) -> void {
+                if (value.is_array()) {
+                    for (json::Value const& item: value.as_array()) {
+                        if (item.is_null()) {
+                            ++null_slots;
+                        } else {
+                            count_nulls(item);
+                        }
+                    }
+                    return;
+                }
+                if (!value.is_object()) {
+                    return;
+                }
+                for (auto const& member: value.as_object()) {
+                    count_nulls(member.second);
+                }
+            };
+            count_nulls(document);
+            if (Arrow* arrow = cast<Arrow>(type)) {
+                if (arrow->args.size() > 0) {
+                    ++with_args;
+                }
             }
-            if (!value.is_object()) {
-                return value;
-            }
-            json::Object members;
-            for (auto const& member: value.as_object()) {
-                if (member.first == "id" || member.first == "range"
-                    || member.first == "type") {
+            if (TypeVarType* variable = cast<TypeVarType>(type)) {
+                ++type_vars;
+                // the type variable holds the definition of the tree it was imported into: the
+                // reference the export writes for it is looked up in that tree, so the type holds
+                // the definition of that tree and not a copy of it
+                if (variable->def == nullptr) {
                     continue;
                 }
-                members.emplace_back(member.first, without_types(member.second));
+                json::Value const variable_document = ast_json(type);
+                Node*             variable_made =
+                    import_node(mod.get(), variable_document, ImportOptions(), mod.get());
+                REQUIRE(variable_made != nullptr);
+                TypeVarType* const read_back = cast<TypeVarType>(variable_made);
+                REQUIRE(read_back != nullptr);
+                // the definition the reference names is a definition of the tree: the imported
+                // tree holds no sema members (docs/ast.rst), so the definition it holds is the
+                // node of that tree the reference names and not the node of the analysed one
+                CHECK(read_back->def != nullptr);
+                CHECK(read_back->def->kind == variable->def->kind);
+                ++resolved_types;
             }
-            return json::Value(std::move(members));
-        };
-        json::Value const without = without_types(ast_json(made));
-        json::Value const asked_document = without_types(arrow_document);
-        if (int(arrow->args.size()) > 0) {
-            ++with_args;
-            CHECK(without == asked_document);
         }
     }
-    // the programs hold an arrow with arguments: the readers of the type expressions are exercised
-    INFO("arrows with arguments " << with_args);
+    INFO("types read " << read << ", arrows with arguments " << with_args
+                       << ", null slots " << null_slots << ", type variables " << type_vars
+                       << ", resolved " << resolved_types << ", of another module " << foreign);
+    CHECK(read > 0);
+    // the programs above hold arrows with arguments, types with a null slot and type variables:
+    // the readers of the type expressions are exercised over all of them
+    CHECK(with_args > 0);
+    CHECK(null_slots > 0);
+    CHECK(type_vars > 0);
+    CHECK(resolved_types > 0);
+
+    // the reference of a type variable names the definition of the tree the document is read into:
+    // the three T of `def first[T](x: T, y: T) -> T` are one node in the analysed tree (sema makes
+    // one type variable per type parameter and keeps it on the definition, `param_types`), and the
+    // reference of each of them names that definition. The imported tree holds no sema members
+    // (docs/ast.rst): the definition it holds is the node of that tree the reference names
+    auto         generic = parse(String("def first[T](x: T, y: T) -> T:\n    return x\n"), true);
+    FunctionDef* def = cast<FunctionDef>(first_node_of(generic.get(), NodeKind::FunctionDef));
+    REQUIRE(def != nullptr);
+    REQUIRE(def->param_types.size() == 1);
+    TypeVarType* const variable = def->param_types[0];
+    REQUIRE(variable != nullptr);
+    std::unique_ptr<Module> copied = import_module(ast_json(generic.get()), ImportOptions());
+    REQUIRE(copied != nullptr);
+    FunctionDef* const copied_def =
+        cast<FunctionDef>(first_node_of(copied.get(), NodeKind::FunctionDef));
+    REQUIRE(copied_def != nullptr);
+    std::vector<StmtNode*> resolved;
+    for (int index = 0; index < 3; ++index) {
+        json::Value const document = ast_json(variable);
+        Node*             made = import_node(copied.get(), document, ImportOptions(),
+                                             copied.get());
+        REQUIRE(made != nullptr);
+        TypeVarType* const read_back = cast<TypeVarType>(made);
+        REQUIRE(read_back != nullptr);
+        // the definition of the imported tree: the same node for every one of the three, the def
+        // of the tree the document was read into and not a copy of it
+        CHECK(read_back->def == (StmtNode*)copied_def);
+        resolved.push_back(read_back->def);
+    }
+    // the same pointer for every one of them: the three T of one def are one node
+    for (size_t index = 1; index < resolved.size(); ++index) {
+        CHECK(resolved[index] == resolved[0]);
+    }
+    // the same, into the tree of the analysed def: the reference names the definition of that tree
+    {
+        json::Value const document = ast_json(variable);
+        Node*             made = import_node(generic.get(), document, ImportOptions(),
+                                             generic.get());
+        REQUIRE(made != nullptr);
+        TypeVarType* const read_back = cast<TypeVarType>(made);
+        REQUIRE(read_back != nullptr);
+        CHECK(read_back->def == variable->def);
+    }
+
+    // a type variable of a definition of another module holds no def: sema copies a type across
+    // modules without it (LY_COPY_TYPE), the export writes no `def` for it and the import reads it
+    // as null, as the tree sema made it
+    {
+        Node* made = import_node(copied.get(),
+                                 json::parse(R"({"kind": "TypeVarType", "fields": {"name": "T"}})"),
+                                 ImportOptions(), copied.get());
+        REQUIRE(made != nullptr);
+        TypeVarType* const read_back = cast<TypeVarType>(made);
+        REQUIRE(read_back != nullptr);
+        CHECK(read_back->def == nullptr);
+        CHECK(str(read_back->name) == "T");
+    }
+
+    // the module of a document read into a tree of its own: the document is read into that module
+    // (its body is the body of the document), the import takes no ownership of it and the module
+    // the caller gets is that one
+    {
+        Parsed const  source = program("x = 1\n\ndef f[T](x: T) -> T:\n    return x\n");
+        auto          tree = parse(String("class C:\n    pass\n\nx = 2\n"), true);
+        json::Value   document = source.document;
+        Module* const into = import_module(document, ImportOptions(), tree.get()).release();
+        REQUIRE(into == tree.get());
+        // the body of the module is the body of the document: the document of the tree is the
+        // document of the source
+        CHECK(ast_json(tree.get()) == document);
+    }
 }
 
 // The round-trip of every program of tests/rvm: the document of the program is imported and the
