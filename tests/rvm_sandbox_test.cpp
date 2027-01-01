@@ -791,6 +791,9 @@ TEST_CASE("RVM_sandbox_heap_measured") {
     // the heap of 200000 lists is walked a few times, not once per safe point nor once per
     // append (VM::count_grown charges the growth of the list, not the whole list again)
     REQUIRE(elapsed < 1);
+    // the interval between two walks scales with the heap (VM::check_memory): 13 walks here, a
+    // fixed interval of 64 KiB walks it 330 times
+    REQUIRE(made->stats.heap_measures < 64);
 }
 
 // the memory of a program that grows its heap past the cap stops the run with StopReason::Memory

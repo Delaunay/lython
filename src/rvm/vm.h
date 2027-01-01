@@ -1137,6 +1137,7 @@ struct VM {
         std::size_t fold_evaluations = 0;  // evaluations in a compile time VM
         std::size_t fold_vms         = 0;  // compile time VMs made
         double      fold_seconds     = 0;
+        std::size_t heap_measures    = 0;  // the walks of the heap of a sandbox (VM::check_memory)
     } stats;
 
     std::size_t object_count() const { return gc_count; }

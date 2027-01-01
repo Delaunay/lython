@@ -573,6 +573,7 @@ void VM::check_memory() {
         return;
     }
     std::size_t used = memory_used();
+    stats.heap_measures += 1;
     if (used > heap_limit) {
         memory_exceeded();
     }
