@@ -418,11 +418,11 @@ TEST_CASE("COMPTIME_vm_limits") {
     vm.step_limited = false;
     vm.max_object_size = 1 << 16;
     REQUIRE(!loop.ok);
-    // the message of the exception of the budget: the run stopped inside the native, its
-    // traceback is the one run_module prints
-    std::string text = vm.format_exception(loop.exception);
-    INFO(text);
-    REQUIRE(text.find("step budget") != std::string::npos);
+    // the budget is a limit of the host (LimitError, rvm/limits.h): the run reports its message,
+    // there is no python exception the guest could catch
+    INFO(loop.error);
+    REQUIRE(loop.reason == rvm::StopReason::Budget);
+    REQUIRE(loop.error.find("step budget") != std::string::npos);
     REQUIRE(vm.limits_hit > 0);
 
     // every call of a native uses a step of the budget too, even the ones that charge nothing of
