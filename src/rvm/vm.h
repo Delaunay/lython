@@ -613,14 +613,10 @@ struct VM {
     std::size_t memory_used() const;
     // the bytes `obj` holds: sizeof(T) plus the containers it holds (VM::memory_used)
     static std::size_t obj_size(GCObject* obj);
-    // the bytes a native added to the container `list` of a list (VM::count_list): the items the
-    // vector holds now, plus the capacity it reserved. Growing a list in place (`l.extend(l)`,
-    // `l.append(x)`) allocates no object, so VM::alloc never sees it: the natives that grow one
-    // charge the bytes to the heap here, and the heap is measured again when it grew by
-    // memory_step (VM::check_memory)
-    void count_list(List* list);
-    // the same for a dict or a set whose table the native resized
-    void count_table(GCObject* obj);
+    // the bytes a native added to `obj` in place since it measured `before` = obj_size(obj)
+    // (VM::count_grown): a list, a dict or a set grows without allocating an object, so
+    // VM::alloc never sees it. The heap is measured again when it grew by memory_step
+    void count_grown(GCObject* obj, std::size_t before);
     // re-estimates the heap and stops the run over memory_cap
     void check_memory();
     // the heap is measured every `memory_check` bytes (VM::memory_cap: the containers of the

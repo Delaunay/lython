@@ -4673,11 +4673,12 @@ METHOD(complex_conjugate) {
 METHOD(list_append) {
     Params p(vm, bound, args, "append");
     p.count(1, 1);
-    List* list = p.self.as<List>();
+    List*       list   = p.self.as<List>();
+    std::size_t before = VM::obj_size(list);
     list->items.push_back(p[0]);
-    // growing a list in place allocates no object (VM::alloc never sees it): the bytes the vector
-    // took are charged to the heap of the sandbox (VM::count_list)
-    vm.count_list(list);
+    // growing a list in place allocates no object (VM::alloc never sees it): the bytes it grew by
+    // are charged to the heap of the sandbox (VM::count_grown)
+    vm.count_grown(list, before);
     return TValue::none();
 }
 
@@ -4687,11 +4688,12 @@ METHOD(list_extend) {
     std::vector<TValue> items = vm.to_vector(p[0]);
     List*               list  = p.self.as<List>();
     auto&               dest  = list->items;
+    std::size_t         before = VM::obj_size(list);
     dest.insert(dest.end(), items.begin(), items.end());
     // `l.extend(l)` doubles the heap of the list without allocating an object: the bytes are
-    // charged to the heap of the sandbox here (VM::count_list), so a program that grows a list in
+    // charged to the heap of the sandbox here (VM::count_grown), so a program that grows a list in
     // place is stopped by the cap of its host
-    vm.count_list(list);
+    vm.count_grown(list, before);
     return TValue::none();
 }
 
@@ -4724,8 +4726,9 @@ METHOD(list_insert) {
         i = std::max<int64_t>(0, i + n);
     }
     i = std::min(i, n);
+    std::size_t before = VM::obj_size(p.self.as<List>());
     items.insert(items.begin() + i, p[1]);
-    vm.count_list(p.self.as<List>());
+    vm.count_grown(p.self.as<List>(), before);
     return TValue::none();
 }
 
@@ -5205,14 +5208,15 @@ METHOD(set_init) {
 METHOD(dict_update) {
     Params p(vm, bound, args, "update");
     Dict*  d = dict_self(vm, p);
+    std::size_t before = VM::obj_size(d);
     if (p.size() > 0) {
         dict_update(vm, d, p[0]);
     }
     for (int i = 0; i < args.nkw; i++) {
         d->table.set(args.kwnames[std::size_t(i)], args.kw[i]);
     }
-    // the dict grew in place: its table is charged to the heap (VM::count_table)
-    vm.count_table(d);
+    // the dict grew in place: its table is charged to the heap (VM::count_grown)
+    vm.count_grown(d, before);
     return TValue::none();
 }
 
@@ -5250,10 +5254,11 @@ static Set* set_self(VM& vm, Params& p) {
 METHOD(set_add) {
     Params p(vm, bound, args, "add");
     p.count(1, 1);
-    Set* s = set_self(vm, p);
+    Set*        s      = set_self(vm, p);
+    std::size_t before = VM::obj_size(s);
     s->table.set(p[0], TValue::none());
-    // a set that grows in place allocates no object: its table is charged to the heap (VM::count_table)
-    vm.count_table(s);
+    // a set that grows in place allocates no object: its table is charged to the heap (VM::count_grown)
+    vm.count_grown(s, before);
     return TValue::none();
 }
 
@@ -5305,11 +5310,12 @@ METHOD(set_copy) {
 METHOD(set_update) {
     Params p(vm, bound, args, "update");
     Set*   s = set_self(vm, p);
+    std::size_t before = VM::obj_size(s);
     for (int i = 0; i < p.size(); i++) {
         vm.update_set(s, p[i]);
     }
-    // the set grew in place: its table is charged to the heap (VM::count_table)
-    vm.count_table(s);
+    // the set grew in place: its table is charged to the heap (VM::count_grown)
+    vm.count_grown(s, before);
     return TValue::none();
 }
 

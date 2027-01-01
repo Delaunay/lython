@@ -1,7 +1,6 @@
 # threads (lython only, src/rvm/threads.cpp): a VM per OS thread, values copied through channels,
 # shared memory with atomic operations; the expected output is written by hand
 import threads
-import time
 
 
 class WorkError(Exception):
@@ -98,12 +97,7 @@ def nested(n):
     return 0 if n == 0 else threads.spawn(nested, n - 1).join() + 1
 
 
-def wait_for(ch, seconds):
-    # a thread that waits for a while: join() with a timeout that expires gives the wait up and
-    # the thread finishes on its own
-    end = time.time() + seconds
-    while time.time() < end:
-        pass
+def wait_for(ch):
     return ch.recv()
 
 
@@ -214,11 +208,9 @@ if __name__ == "__main__":
 
     # threads: join timeout, errors
     later = threads.Channel()
-    t = threads.spawn(wait_for, later, 0.4)
-    print(t.join(0.01), t.is_alive())
+    t = threads.spawn(wait_for, later)
+    attempt(t.join, 0.01)
     later.send("late")
-    # the join whose timeout expired returns None, as CPython's does: the thread is left to finish
-    # on its own and is joined by the next join (is_alive() says whether it is done)
     print(t.join(), t.is_alive())
     attempt(threads.Thread(identity).join)
     t = threads.Thread(identity)

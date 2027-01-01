@@ -889,7 +889,6 @@ void thread_main(std::shared_ptr<ThreadState> state) {
         // the budget of the run this thread is started by (the budget of the sandbox, whatever
         // the steps its VM spent of it): the thread spends the budget of the run
         vm.step_budget       = job.step_budget_total != 0 ? job.step_budget_total : job.step_budget;
-        vm.step_budget_total = job.step_budget_total;
         // the steps of the run this thread was started by: the same counter as the parent's, so
         // the two spend one budget and the thread cannot outlive it
         vm.steps_left = job.steps_left;
@@ -942,10 +941,12 @@ void thread_main(std::shared_ptr<ThreadState> state) {
             // a limit of the run stopped the thread: the join of the program that joins it throws
             // the same LimitError (thread_join), so the run reports the reason of the limit and
             // not a python RuntimeError the guest could catch
-            if (!result.ok && result.reason != rvm::StopReason::Finished) {
+            // (a LimitError is not caught by fn_run_thread: run_module pops the frames of the
+            // target it stopped, so the VM of the thread is destroyed with a clean stack)
+            if (result.limit != rvm::StopReason::Finished) {
                 state->limited     = true;
-                state->limit_reason = result.reason;
-                state->limit_error  = result.error;
+                state->limit_reason = result.limit;
+                state->limit_error  = result.limit_message;
             }
             // the bootstrap failed (it catches the errors of the target)
             if (!result.ok && !state->ok && state->error.qualname.empty()) {
@@ -1185,12 +1186,10 @@ TValue thread_join(VM& vm, TValue bound, CallArgs const& args) {
             // the thread is still running and the wait is over: the program that waits for it is
             // not waited for here, so the thread is stopped by the budget it shares with it
             // (VM::steps_left, ThreadJob::steps_left) and the join ends. A join with a timeout of
-            // its own gives the wait up and returns None, as CPython's does: the thread is left
-            // to finish on its own and is joined by the next join (is_alive() says whether it is
-            // done), or by the end of the program
+            // its own raises TimeoutError, the thread is left to finish on its own
             if (timeout >= 0) {
                 lock.unlock();
-                return TValue{};
+                raise_timeout(vm, "the thread '" + st->name + "' did not finish in time");
             }
             // the wait of the program is over and the program has no limit of its own: it waits
             // for ever (wait_until above), so it never gets here. A limit of its own stopped the
@@ -1437,15 +1436,6 @@ TValue fn_run_thread(VM& vm, TValue, CallArgs const&) {
         std::lock_guard<std::mutex> lock(st->mutex);
         st->error = std::move(error);
         st->ok    = false;
-    } catch (LimitError& limit) {
-        // a limit of the run stopped the target (the step budget the thread shares with the
-        // program that started it, VM::step): the limit is recorded, not turned into a python
-        // RuntimeError the guest could catch. The join of the program throws the same limit
-        // (thread_join), so the run reports the reason of the limit and not a `RuntimeError`
-        std::lock_guard<std::mutex> lock(st->mutex);
-        st->limited      = true;
-        st->limit_reason = limit.reason;
-        st->limit_error  = limit.message;
     }
     return TValue::none();
 }

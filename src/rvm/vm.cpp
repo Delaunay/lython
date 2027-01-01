@@ -229,21 +229,12 @@ std::string step_budget_message() { return "the program used its whole step budg
 // program reads the hook while another thread of the same process writes it (the passes run on
 // the thread of the VM that runs them), and a global would be a data race
 thread_local int ast_depth_override = 0;
-// the accessor the recursive passes read the limit through (utilities/recursion.h): VM::sandbox
-// installs it once, it reads the override of the VM that lives on this thread
+// the accessor the recursive passes read the limit through (utilities/recursion.h): it reads the
+// override of the VM that lives on this thread
 int ast_depth_accessor() { return ast_depth_override; }
-// the hook the recursive passes read the limit through: utilities/recursion.h defines it (the
-// passes must not depend on the VM), the VM installs its accessor above
-extern int (*ast_depth_limit_hook)();
-// the hook above, read and written through the declaration of this file: the tests of the sandbox
-// compare it with the address the utilities themselves see (utilities/recursion.cpp)
-// installs the accessor above, once (VM::sandbox). It is never taken out again: the hook reads a
-// thread_local, so a thread that runs no VM reads 0 and the default of the VM
-void install_ast_depth_hook() {
-    if (lython::ast_depth_limit_hook != &lython::rvm::ast_depth_accessor) {
-        lython::ast_depth_limit_hook = &lython::rvm::ast_depth_accessor;
-    }
-}
+// installed once, before main: no thread exists yet, so no pass reads the hook while it is
+// written. It reads a thread_local, so a thread that runs no VM reads 0 and the default
+[[maybe_unused]] static bool const ast_depth_hook_installed = (lython::ast_depth_limit_hook = &ast_depth_accessor, true);
 struct ASTDepthReset {
     ASTDepthReset() {
         previous = ast_depth_override;
@@ -384,10 +375,8 @@ void VM::work(int64_t n) {
     // the natives bound their own work: the charge goes to the counter the threads share when
     // there is one, so it is not lost at the next safe point (VM::sync_steps)
     if (steps_left != nullptr) {
-        // the steps this VM spent since its last safe point are not counted twice
-        steps_spent = 0;
         steps_left->fetch_sub(n, std::memory_order_relaxed);
-        steps_cache = std::max<int64_t>(steps_left->load(std::memory_order_relaxed) - n, 0);
+        sync_steps();
         if (steps_cache <= 0) {
             budget_exhausted();
         }
@@ -410,7 +399,10 @@ void VM::sync_steps() {
     if (spent != 0) {
         steps_left->fetch_sub(spent, std::memory_order_relaxed);
     }
-    steps_cache = std::max<int64_t>(steps_left->load(std::memory_order_relaxed), 0);
+    // a slice of the counter, not all of it: each VM comes back to the counter every
+    // `steps_slice` steps, so the threads of a run spend one budget and not one each
+    constexpr int64_t steps_slice = 1024;
+    steps_cache = std::clamp<int64_t>(steps_left->load(std::memory_order_relaxed), 0, steps_slice);
 }
 
 void VM::check_limits() {
@@ -496,7 +488,7 @@ bool VM::may_write(std::size_t bytes) const {
 // the steps the run has left (VM::step, VM::work): what a native charges its own work to
 int64_t VM::steps_remaining() const {
     if (steps_left != nullptr) {
-        return std::max<int64_t>(steps_cache, 0);
+        return steps_left_count();
     }
     return std::max<int64_t>(step_budget, 0);
 }
@@ -575,47 +567,35 @@ std::size_t VM::memory_used() const {
 void VM::check_memory() {
     // the limits are off for the end of the program (VM::shutdown, ~VM): the objects still alive
     // are collected there, and a program that used its whole memory is not stopped again by it
-    if (limits_off || memory_cap == 0) {
+    if (limits_off || shut_down || memory_cap == 0) {
         heap_allocated = 0;
         heap_freed     = 0;
         return;
     }
-    if (memory_used() > heap_limit) {
+    std::size_t used = memory_used();
+    if (used > heap_limit) {
         memory_exceeded();
     }
     // the interval of the next measure scales with the heap measured here: a program that grows
     // to the cap is walked a handful of times per doubling of the heap, and a program that stays
     // small is walked at the small default (memory_step). A fixed interval made the growth of the
     // heap quadratic (a full walk of the heap every 4 KiB of it)
-    std::size_t used = memory_used();
-    memory_step      = std::max<std::size_t>(64 << 10, std::max<std::size_t>(used / 8, memory_cap / 64));
+    memory_step = std::max<std::size_t>(64 << 10, std::max<std::size_t>(used / 8, memory_cap / 64));
     // the heap is measured now: the bytes counted since the last measure are spent
     heap_allocated = 0;
     heap_freed     = 0;
 }
 
-// the bytes a native added to the list `list` (VM::count_list): the items the vector holds now,
-// plus the capacity it reserved. Growing a list in place allocates no object, so VM::alloc never
-// sees it: `l.extend(l)` doubled the heap of a program that was capped without the cap ever
-// firing. The bytes are charged to the heap here and the heap is measured again when it grew by
-// memory_step
-void VM::count_list(List* list) {
-    if (memory_cap == 0) {
-        return;
-    }
-    std::size_t size = list->items.capacity() * sizeof(TValue);
-    heap_allocated += size;
-    if (size > memory_cap || heap_allocated >= memory_step) {
-        check_memory();
-    }
-}
-
-// the same for a dict or a set whose table the native resized (VM::count_table)
-void VM::count_table(GCObject* obj) {
+// the bytes a native added to `obj` in place (a list, a dict or a set that grew without
+// allocating an object, VM::alloc never sees it): `before` is VM::obj_size of `obj` before the
+// native grew it. Only the growth is charged, so `l.append(x)` costs its item and not the whole
+// list again, and `l.extend(l)` is charged the bytes it doubled the list by
+void VM::count_grown(GCObject* obj, std::size_t before) {
     if (memory_cap == 0) {
         return;
     }
     std::size_t size = obj_size(obj);
+    size             = size > before ? size - before : 0;
     heap_allocated += size;
     if (size > memory_cap || heap_allocated >= memory_step) {
         check_memory();
@@ -668,9 +648,6 @@ std::unique_ptr<VM> VM::sandbox(SandboxOptions const& options) {
         // through check_recursion / RecursionScope, on the thread of this VM)
         vm->max_ast_depth = options.limits.max_depth;
         vm->ast_depth     = std::make_unique<ASTDepthOverride>(options.limits.max_depth);
-        // the recursive AST passes of this thread read the limit through it (installed once, it
-        // reads the thread_local override above)
-        install_ast_depth_hook();
     }
     if (options.limits.memory > 0) {
         vm->memory_cap = options.limits.memory;
@@ -3911,23 +3888,6 @@ RunResult VM::run_module(Proto* proto, Module* module) {
     if (steps_left != nullptr) {
         sync_steps();
     }
-    // the steps of this run are spent from the cache (VM::step): the counter the threads of the
-    // program share was refilled with the budget of the sandbox by the VM of that sandbox
-    // (run_source), so a second run of that VM does not give the budget twice. The VM of a thread
-    // of the program (ThreadJob) spends what its VM had left of it and does not refill anything
-    // the output of this run goes to a buffer of its own: a VM run twice does not append the
-    // output of the second run to the output of the first (VM::captured_stdout). The buffer is
-    // the one of the run only when the host gave no stream of its own: a host that set VM::out
-    // writes to it, and the buffers of the VM stay empty (VM::captured_stdout)
-    std::unique_ptr<std::stringstream> run_out, run_err;
-    std::ostream* host_out = out;
-    std::ostream* host_err = err;
-    if (capture_out != nullptr && host_out == capture_out.get()) {
-        run_out = std::make_unique<std::stringstream>();
-        run_err = std::make_unique<std::stringstream>();
-        out     = run_out.get();
-        err     = run_err.get();
-    }
     // the heap of the run starts from what it holds now: a VM run twice does not count the heap
     // of the first run twice (VM::memory_used, VM::check_limits)
     std::size_t heap_at_start = memory_cap != 0 ? memory_used() : 0;
@@ -3997,17 +3957,6 @@ RunResult VM::run_module(Proto* proto, Module* module) {
         pop_frame();
     }
     pins.pop_back();
-    // the output of this run is kept in its own buffer: the output of the run before it stays.
-    // A host that gave its own stream keeps it: the buffers of the VM are not filled then
-    if (run_out != nullptr) {
-        *capture_out = std::move(*run_out);
-        *capture_err = std::move(*run_err);
-        out          = capture_out.get();
-        err          = capture_err.get();
-    } else {
-        out = host_out;
-        err = host_err;
-    }
     result.output_bytes = output_written - written;
     return result;
 }
@@ -4466,7 +4415,10 @@ analyse_code(VM& vm, std::string const& code, CompileOptions const& options, Syn
         fold_options.factories      = vm.fold_constants;
         // the coverage (coverage.h): the calls of the pure user functions are **not** evaluated at
         // compile time while the VM measures the coverage. The evaluation replaces the call by a
-        // constant, so the code of the call would never run and its lines would be reported missed
+        // constant and its body is never compiled: the lines and the branches of that body would
+        // be reported as missed although the program runs them. The other foldings stay on: a
+        // branch whose test is a constant is gone from the code and is reported as folded, not as
+        // missed
         fold_options.user_functions = vm.coverage == nullptr;
         comptime::FoldStats folding = comptime::fold_module(mod.get(), fold_options, &vm);
         vm.stats.folded += std::size_t(folding.folded);

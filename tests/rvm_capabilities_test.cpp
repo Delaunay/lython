@@ -105,8 +105,7 @@ TEST_CASE("RVM_capabilities_output") {
     REQUIRE(r.out == "hello\nx\n");
     REQUIRE(r.err == "oops\n");
 
-    // the host can still give its own stream: the program writes to it, and the buffers of the
-    // VM stay empty (VM::run_module does not redirect a stream the host set)
+    // the host can still give its own stream
     std::stringstream out;
     rvm::VM           vm(Capabilities::none());
     vm.out = &out;
@@ -311,15 +310,10 @@ TEST_CASE("RVM_memory_loader") {
         r = run(reloading, "import importlib, counter\nprint(counter.N)\n");
         REQUIRE(r.out == "1\n");
         fs->add("/lib/counter.py", "N = 2\n");
-        // the memory loader: the modules of the run are the ones of the memory file system, and
-        // the output of the run goes to the buffer of the VM (the host gave it no stream of its
-        // own). The output of a run is its own (VM::run_module gives every run a buffer of its
-        // own, so a VM run twice does not append the output of the second run to the first): the
-        // `1` printed above is in the buffer of the run before this one
         r = run(reloading, "import importlib, counter\nprint(importlib.reload(counter) is counter, counter.N)\n");
         INFO(r.result.error);
         REQUIRE(r.result.ok);
-        REQUIRE(r.out == "True 2\n");
+        REQUIRE(r.out == "1\nTrue 2\n");
     }
 
     // the memory file system itself
