@@ -637,6 +637,10 @@ void fields(Fields& f, MatchClass const* n) {
     f("cls", n->cls)("patterns", n->patterns)("kwd_attrs", n->kwd_attrs)("kwd_patterns",
                                                                         n->kwd_patterns);
 }
+
+// the patterns of a `match`: the export writes them and the import reads them back
+// (read_pattern below). They are not in LYTHON_IMPORT_KINDS: a pattern is not read through
+// import_any, it is read by the member that holds one
 void fields(Fields& f, MatchStar const* n) { f("name", n->name); }
 void fields(Fields& f, MatchAs const* n) { f("pattern", n->pattern)("name", n->name); }
 void fields(Fields& f, MatchOr const* n) { f("patterns", n->patterns); }
@@ -916,6 +920,11 @@ struct Reader {
     }
     // the comments inside the brackets of a container
     Array<Comment*> comments(char const* name) { return node_list<Comment>(array_of(name), name); }
+    // the comments of the `elif` tests of an `if`: the export writes one per test and one for the
+    // `else` it did not find, so the array holds null
+    Array<Comment*> nullable_comments(char const* name) {
+        return node_list<Comment>(array_of(name), name, true);
+    }
 
     // an array that may be missing or null: the export does not write a member whose value is
     // empty, so a document without one is an empty array
@@ -1240,8 +1249,9 @@ TypeParam::Kind type_param_kind(std::string const& name) {
 }
 
 // the kinds the import reads: one line per kind, the `read` of the kind next to the `fields` of
-// the same kind above. Every other kind of KW_FOREACH_AST raises an AstJsonError (the import of
-// the kinds that are not here is part 2 of the ticket).
+// the same kind above. Every other kind of KW_FOREACH_AST raises an AstJsonError: the type
+// expressions sema makes (DictType, ArrayType, ...), the modules of an interactive session, the
+// kinds the VM makes and the patterns (LYTHON_IMPORT_PATTERNS, read by read_pattern).
 //
 // The list is the one the readers are generated from (LYTHON_FORWARD_READ below) and the one
 // import_any dispatches on: a kind that is here and not read is a kind the import drops.
@@ -1284,10 +1294,28 @@ TypeParam::Kind type_param_kind(std::string const& name) {
     X(Comment, read)                    \
     X(Placeholder, read)                \
     X(Exported, read)                   \
-    X(InvalidStatement, read)
+    X(InvalidStatement, read)           \
+    X(FunctionDef, read)                \
+    X(ClassDef, read)                   \
+    X(AnnAssign, read)                  \
+    X(For, read)                        \
+    X(While, read)                      \
+    X(If, read)                         \
+    X(With, read)                       \
+    X(Raise, read)                      \
+    X(Try, read)                        \
+    X(Assert, read)                     \
+    X(Import, read)                     \
+    X(ImportFrom, read)                 \
+    X(Global, read)                     \
+    X(Nonlocal, read)                   \
+    X(TypeAlias, read)                  \
+    X(Match, read)                      \
+    X(Inline, read)
 
-// the kinds the import does not read: the statements with a body, the patterns, the type
-// expressions sema makes and the modules of an interactive session (docs/ast.rst)
+// the kinds the import reads that are not in LYTHON_IMPORT_KINDS: the patterns of a `match`, read
+// by the member that holds one (read_pattern). A document that holds a pattern where no pattern is
+// read is an AstJsonError naming the kind (import_any)
 NodeKind node_of_kind(std::string const& name) {
 #define CASE(node_kind, read) \
     if (name == #node_kind) { \
@@ -1298,9 +1326,23 @@ NodeKind node_of_kind(std::string const& name) {
     return NodeKind::Invalid;
 }
 
+// the patterns of a `match`: the eight of the patterns of a case, read by read_pattern. They are
+// not in LYTHON_IMPORT_KINDS (a pattern is not read through import_any, it is read by the member
+// that holds one), so the list is written here
+#define LYTHON_IMPORT_PATTERNS(X)  \
+    X(MatchValue)                  \
+    X(MatchSingleton)              \
+    X(MatchSequence)               \
+    X(MatchMapping)                \
+    X(MatchClass)                  \
+    X(MatchStar)                   \
+    X(MatchAs)                     \
+    X(MatchOr)
+
 // the helpers, read from their object: their members are at the top of that object, next to the
 // "range" of the ones that have a location (they are not nodes, they have no "fields" of their
 // own), so the location of a helper is read by the reader of the helper (read_location below)
+Pattern*  read_pattern(Reader& reader, json::Value const& value);
 Arg       read_arg(Reader& reader, json::Value const& value);
 Arguments read_arguments(Reader& reader, json::Value const& value);
 Keyword   read_keyword(Reader& reader, json::Value const& value);
@@ -1438,6 +1480,100 @@ TypeParam read_type_param(Reader& reader, json::Value const& value) {
     return param;
 }
 
+// the type parameters of a def, of a class and of a type alias (PEP 695): the parser leaves the
+// bound of the ones it makes null
+Array<TypeParam> read_type_params(Reader& reader) {
+    Array<TypeParam> params;
+    for (json::Value const& item: reader.array_of("type_params").as_array()) {
+        params.push_back(read_type_param(reader, item));
+    }
+    return params;
+}
+
+// the decorators of a def and of a class: an object of the expression of the decorator and of
+// the comment at the end of its line
+Array<Decorator> read_decorators(Reader& reader) {
+    Array<Decorator> decorators;
+    for (json::Value const& item: reader.array_of("decorator_list").as_array()) {
+        decorators.push_back(read_decorator(reader, item));
+    }
+    return decorators;
+}
+
+// the docstring of a def and of a class: the parser took the literal out of the body
+// (Parser::extract_docstring), so the node keeps its text and the literal it was written as
+Optional<Docstring> read_docstring(Reader& reader) {
+    json::Value const* docstring = reader.optional("docstring");
+    if (docstring == nullptr) {
+        return Optional<Docstring>();
+    }
+    return Optional<Docstring>(read_docstring(reader, *docstring));
+}
+
+// the handlers of a try: one object per `except` (and one per `except*` of a `try: ... except* E:`
+// of PEP 654). The pattern of a case and the body of a handler are read by the reader of the
+// helper (read_pattern, node_list) so that the kind of the reader names the object they are in
+Array<ExceptHandler> read_handlers(Reader& reader) {
+    Array<ExceptHandler> handlers;
+    for (json::Value const& item: reader.array_of("handlers").as_array()) {
+        if (!item.is_object()) {
+            throw AstJsonError(fmtstr("{}: a handler is an object", reader.kind));
+        }
+        Reader fields(reader.root, item, reader.options, reader.kind, reader.what);
+        ExceptHandler handler;
+        read_helper_location(handler, fields);
+        handler.type = fields.optional_node("type");
+        handler.name = fields.optional_identifier("name");
+        handler.body = fields.stmt_nodes("body");
+        handler.comment = fields.comment_node("comment");
+        fields.finish();
+        handlers.push_back(handler);
+    }
+    return handlers;
+}
+
+// the cases of a match: one object per `case`, its pattern, its guard and its body
+Array<MatchCase> read_cases(Reader& reader) {
+    Array<MatchCase> cases;
+    for (json::Value const& item: reader.array_of("cases").as_array()) {
+        if (!item.is_object()) {
+            throw AstJsonError(fmtstr("{}: a case is an object", reader.kind));
+        }
+        Reader fields(reader.root, item, reader.options, reader.kind, reader.what);
+        MatchCase match_case;
+        read_helper_location(match_case, fields);
+        match_case.pattern = read_pattern(reader, fields.required("pattern", "object"));
+        match_case.guard = fields.optional_node("guard");
+        match_case.body = fields.stmt_nodes("body");
+        match_case.comment = fields.comment_node("comment");
+        fields.finish();
+        cases.push_back(match_case);
+    }
+    return cases;
+}
+
+// the patterns of a `match`: a pattern is a node of the family of the patterns, made under the
+// root like every node of the document. The kinds the import reads are the eight of the patterns
+// (LYTHON_IMPORT_PATTERNS, above); a document that holds another kind there is an AstJsonError
+Pattern* read_pattern(Reader& reader, json::Value const& value) {
+    if (!value.is_object()) {
+        throw AstJsonError(fmtstr("{}: a pattern is an object", reader.kind));
+    }
+    json::Value const* kind = value.find("kind");
+    if (kind == nullptr || !kind->is_string()) {
+        throw AstJsonError(fmtstr("{}: a pattern has a kind", reader.kind));
+    }
+    std::string const name = kind->as_string();
+#define CASE(node_kind) \
+    if (name == #node_kind) { \
+        return import_node<node_kind>(reader.root, value, reader.options, reader.depth + 1, \
+                                      reader.kind.c_str()); \
+    }
+    LYTHON_IMPORT_PATTERNS(CASE)
+#undef CASE
+    throw AstJsonError(fmtstr("the import does not read the kind `{}`", name));
+}
+
 JoinedStr::Part read_part(Reader& reader, json::Value const& value) {
     Reader fields = helper_reader(reader, value, "JoinedStr::Part");
     JoinedStr::Part part;
@@ -1465,27 +1601,11 @@ void read_generators(Reader& reader, Array<Comprehension>& generators) {
 LYTHON_IMPORT_KINDS(LYTHON_FORWARD_READ)
 #undef LYTHON_FORWARD_READ
 
-// the kinds the import reads that are statements: their fields hold the comment of the line of
-// the statement (`StmtNode::comment`), the one the export writes for every statement whatever its
-// kind is
-#define LYTHON_STMT_KINDS(X)            \
-    X(Expr)                             \
-    X(Assign)                           \
-    X(AugAssign)                        \
-    X(Return)                           \
-    X(Pass)                             \
-    X(Delete)                           \
-    X(InvalidStatement)
-
-bool is_statement(NodeKind kind) {
-#define CASE(node_kind) \
-    if (kind == NodeKind::node_kind) { \
-        return true; \
-    }
-    LYTHON_STMT_KINDS(CASE)
-#undef CASE
-    return false;
-}
+// the patterns of a `match`: one `read` per pattern, next to the `fields` of the same pattern
+#define LYTHON_FORWARD_PATTERN(node_kind) \
+    void read(Reader& reader, node_kind* n);
+LYTHON_IMPORT_PATTERNS(LYTHON_FORWARD_PATTERN)
+#undef LYTHON_FORWARD_PATTERN
 
 // the `read` of the kind T: the call is a template one, so the overloads of `read` (one per
 // kind) are found here
@@ -1750,6 +1870,272 @@ void read(Reader& reader, Placeholder* n) {
 void read(Reader& reader, Exported* n) { reader.finish(); }
 void read(Reader& reader, InvalidStatement* n) { reader.finish(); }
 
+// the statements with a body and the patterns of a `match`
+void read(Reader& reader, FunctionDef* n) {
+    n->name = reader.identifier("name");
+    n->type_params = read_type_params(reader);
+    n->args = read_arguments(reader, reader.object_of("args"));
+    n->body = reader.stmt_nodes("body");
+    n->decorator_list = read_decorators(reader);
+    n->returns = reader.optional_node("returns");
+    // the type comment of a def is a string and not an optional one (the parser leaves it empty)
+    n->type_comment = reader.text("type_comment");
+    n->docstring = read_docstring(reader);
+    n->async = reader.boolean("async");
+    reader.finish();
+}
+void read(Reader& reader, ClassDef* n) {
+    n->name = reader.identifier("name");
+    n->type_params = read_type_params(reader);
+    n->bases = reader.expr_nodes("bases");
+    for (json::Value const& item: reader.array_of("keywords").as_array()) {
+        n->keywords.push_back(read_keyword(reader, item));
+    }
+    // the comments inside the parentheses of the bases and of the keywords
+    n->comments = reader.comments("comments");
+    n->body = reader.stmt_nodes("body");
+    n->decorator_list = read_decorators(reader);
+    n->docstring = read_docstring(reader);
+    reader.finish();
+}
+void read(Reader& reader, AnnAssign* n) {
+    n->target = reader.required_node("target");
+    n->annotation = reader.required_node("annotation");
+    n->value = reader.optional_node("value");
+    n->simple = reader.integer("simple");
+    reader.finish();
+}
+void read(Reader& reader, For* n) {
+    n->target = reader.required_node("target");
+    n->iter = reader.required_node("iter");
+    n->body = reader.stmt_nodes("body");
+    n->orelse = reader.stmt_nodes("orelse");
+    // the type comment of a `for`: the parser leaves it empty, a document written by another tool
+    // may hold null
+    n->type_comment = reader.optional_text("type_comment");
+    n->async = reader.boolean("async");
+    n->else_comment = reader.comment_node("else_comment");
+    reader.finish();
+}
+void read(Reader& reader, While* n) {
+    n->test = reader.required_node("test");
+    n->body = reader.stmt_nodes("body");
+    n->orelse = reader.stmt_nodes("orelse");
+    n->else_comment = reader.comment_node("else_comment");
+    reader.finish();
+}
+void read(Reader& reader, If* n) {
+    n->test = reader.required_node("test");
+    n->body = reader.stmt_nodes("body");
+    // the alternative representation of the elifs: one test and one body per `elif`, in the order
+    // of the document. The parser keeps both representations, so both are read here
+    n->tests = reader.expr_nodes("tests");
+    Array<Array<StmtNode*>> bodies;
+    for (json::Value const& item: reader.array_of("bodies").as_array()) {
+        if (!item.is_array()) {
+            throw AstJsonError(fmtstr("{}: the body of an `elif` is an array of statements",
+                                      reader.kind));
+        }
+        bodies.push_back(reader.node_list<StmtNode>(item, "bodies"));
+    }
+    n->bodies = bodies;
+    if (n->tests.size() != n->bodies.size()) {
+        throw AstJsonError(fmtstr("If: the document holds {} tests and {} bodies",
+                                  n->tests.size(), n->bodies.size()));
+    }
+    // one comment per `elif`, and null for the one the parser pushed back when it found no `else`
+    n->tests_comment = reader.nullable_comments("tests_comment");
+    if (n->tests_comment.size() != n->tests.size()) {
+        throw AstJsonError(fmtstr("If: the document holds {} tests and {} comments",
+                                  n->tests.size(), n->tests_comment.size()));
+    }
+    n->orelse = reader.stmt_nodes("orelse");
+    n->else_comment = reader.comment_node("else_comment");
+    reader.finish();
+}
+void read(Reader& reader, With* n) {
+    Array<WithItem> items;
+    for (json::Value const& item: reader.array_of("items").as_array()) {
+        items.push_back(read_with_item(reader, item));
+    }
+    n->items = items;
+    n->body = reader.stmt_nodes("body");
+    n->type_comment = reader.optional_text("type_comment");
+    n->async = reader.boolean("async");
+    reader.finish();
+}
+void read(Reader& reader, Raise* n) {
+    n->exc = reader.optional_node("exc");
+    n->cause = reader.optional_node("cause");
+    reader.finish();
+}
+void read(Reader& reader, Try* n) {
+    n->body = reader.stmt_nodes("body");
+    n->handlers = read_handlers(reader);
+    n->orelse = reader.stmt_nodes("orelse");
+    n->finalbody = reader.stmt_nodes("finalbody");
+    n->is_star = reader.boolean("is_star");
+    n->else_comment = reader.comment_node("else_comment");
+    n->finally_comment = reader.comment_node("finally_comment");
+    reader.finish();
+}
+void read(Reader& reader, Assert* n) {
+    n->test = reader.required_node("test");
+    n->msg = reader.optional_node("msg");
+    reader.finish();
+}
+void read(Reader& reader, Import* n) {
+    Array<Alias> names;
+    for (json::Value const& item: reader.array_of("names").as_array()) {
+        names.push_back(read_alias(reader, item));
+    }
+    n->names = names;
+    reader.finish();
+}
+void read(Reader& reader, ImportFrom* n) {
+    n->module = reader.optional_identifier("module");
+    Array<Alias> names;
+    for (json::Value const& item: reader.array_of("names").as_array()) {
+        names.push_back(read_alias(reader, item));
+    }
+    n->names = names;
+    // the comments inside the parentheses of the names
+    n->comments = reader.comments("comments");
+    // the level of a relative import: null for `from a import b`, an integer for `from . import a`
+    json::Value const* level = reader.optional("level");
+    if (level != nullptr) {
+        if (!level->is_int()) {
+            throw AstJsonError(fmtstr("{}: the member `level` is {} and not an integer",
+                                      reader.kind, type_name(level->data)));
+        }
+        int64 number = level->as_int();
+        if (number < std::numeric_limits<int>::min()
+            || number > std::numeric_limits<int>::max()) {
+            throw AstJsonError(fmtstr("{}: the member `level` is out of range", reader.kind));
+        }
+        n->level = Optional<int>(int(number));
+    }
+    reader.finish();
+}
+void read(Reader& reader, Global* n) {
+    n->names = reader.array<Identifier>("names", [](json::Value const& value) {
+        if (!value.is_string()) {
+            throw AstJsonError("a name of a global is a string");
+        }
+        return lython::identifier(String(value.as_string().data(), value.as_string().size()));
+    });
+    reader.finish();
+}
+void read(Reader& reader, Nonlocal* n) {
+    n->names = reader.array<Identifier>("names", [](json::Value const& value) {
+        if (!value.is_string()) {
+            throw AstJsonError("a name of a nonlocal is a string");
+        }
+        return lython::identifier(String(value.as_string().data(), value.as_string().size()));
+    });
+    reader.finish();
+}
+void read(Reader& reader, TypeAlias* n) {
+    n->name = reader.identifier("name");
+    n->type_params = read_type_params(reader);
+    n->value = reader.required_node("value");
+    reader.finish();
+}
+void read(Reader& reader, Match* n) {
+    n->subject = reader.required_node("subject");
+    n->cases = read_cases(reader);
+    reader.finish();
+}
+void read(Reader& reader, Inline* n) {
+    n->body = reader.stmt_nodes("body");
+    reader.finish();
+}
+
+// the patterns of a `match`: one `read` per pattern, next to the `fields` of the same pattern
+void read(Reader& reader, MatchValue* n) {
+    n->value = reader.required_node("value");
+    reader.finish();
+}
+void read(Reader& reader, MatchSingleton* n) {
+    // the value of the codec: the same encoding as the one of a Constant. MatchSingleton has no
+    // set_value (its destructor frees the value through its own `deleter`, which the parser never
+    // sets), so the value is only assigned here
+    n->value = value_from_json(reader.required("value", "a value"), reader.kind);
+    reader.finish();
+}
+void read(Reader& reader, MatchSequence* n) {
+    n->patterns = reader.array<Pattern*>("patterns", [&](json::Value const& value) {
+        return read_pattern(reader, value);
+    });
+    // as written: `[a, b]`, `(a, b)` or `a, b` (case a, b:). The export writes one character
+    json::Value const& open = reader.required("open", "string");
+    if (!open.is_string() || open.as_string().size() != 1) {
+        throw AstJsonError(fmtstr("{}: the member `open` is {} and not a character", reader.kind,
+                                  type_name(open.data)));
+    }
+    char const bracket = open.as_string()[0];
+    if (bracket != '[' && bracket != '(') {
+        throw AstJsonError(fmtstr("{}: the member `open` is `{}`", reader.kind,
+                                  std::string(1, bracket)));
+    }
+    n->open = bracket;
+    reader.finish();
+}
+void read(Reader& reader, MatchMapping* n) {
+    n->keys = reader.expr_nodes("keys");
+    n->patterns = reader.array<Pattern*>("patterns", [&](json::Value const& value) {
+        return read_pattern(reader, value);
+    });
+    if (n->keys.size() != n->patterns.size()) {
+        throw AstJsonError(fmtstr("MatchMapping: the document holds {} keys and {} patterns",
+                                  n->keys.size(), n->patterns.size()));
+    }
+    n->rest = reader.optional_identifier("rest");
+    reader.finish();
+}
+void read(Reader& reader, MatchClass* n) {
+    n->cls = reader.required_node("cls");
+    n->patterns = reader.array<Pattern*>("patterns", [&](json::Value const& value) {
+        return read_pattern(reader, value);
+    });
+    n->kwd_attrs = reader.array<Identifier>("kwd_attrs", [](json::Value const& value) {
+        if (!value.is_string()) {
+            throw AstJsonError("an attribute of a class pattern is a string");
+        }
+        return lython::identifier(String(value.as_string().data(), value.as_string().size()));
+    });
+    n->kwd_patterns = reader.array<Pattern*>("kwd_patterns", [&](json::Value const& value) {
+        return read_pattern(reader, value);
+    });
+    if (n->kwd_attrs.size() != n->kwd_patterns.size()) {
+        throw AstJsonError(fmtstr("MatchClass: the document holds {} attributes and {} patterns",
+                                  n->kwd_attrs.size(), n->kwd_patterns.size()));
+    }
+    reader.finish();
+}
+void read(Reader& reader, MatchStar* n) {
+    n->name = reader.optional_identifier("name");
+    reader.finish();
+}
+void read(Reader& reader, MatchAs* n) {
+    // `case a as b`: the pattern is null for a bare `case b`
+    json::Value const* pattern = reader.optional("pattern");
+    if (pattern != nullptr && !pattern->is_null()) {
+        n->pattern = Optional<Pattern*>(read_pattern(reader, *pattern));
+    }
+    n->name = reader.optional_identifier("name");
+    reader.finish();
+}
+void read(Reader& reader, MatchOr* n) {
+    n->patterns = reader.array<Pattern*>("patterns", [&](json::Value const& value) {
+        return read_pattern(reader, value);
+    });
+    if (n->patterns.empty()) {
+        throw AstJsonError("MatchOr: a pattern of an `or` holds one pattern and one more");
+    }
+    reader.finish();
+}
+
 // the kinds the import does not read: the statements with a body, the patterns, the type
 // expressions sema makes, the modules of an interactive session (see docs/ast.rst)
 [[noreturn]] void import_unsupported(json::Value const& value) {
@@ -1842,13 +2228,17 @@ void read_type(Node* node, Reader& reader) {
 // the name of a kind, as the document writes it: the name of the enumerator (the document holds
 // the C++ name of the kind, `Expr`, `Assign`, `AugAssign`, ...). `str(kind)` is the name of the
 // printer, which spells some of them differently (`exprstmt`, `assign`, `augassign`): the kinds
-// are named here by LYTHON_IMPORT_KINDS, so the macro does it
+// are named here by LYTHON_IMPORT_KINDS and by LYTHON_IMPORT_PATTERNS, so the macros do it
 template <typename T>
 char const* kind_name() {
 #define LYTHON_KIND_OF(node_kind, read) \
     if constexpr (std::is_same<T, node_kind>::value) { return #node_kind; }
     LYTHON_IMPORT_KINDS(LYTHON_KIND_OF)
 #undef LYTHON_KIND_OF
+#define LYTHON_PATTERN_OF(node_kind) \
+    if constexpr (std::is_same<T, node_kind>::value) { return #node_kind; }
+    LYTHON_IMPORT_PATTERNS(LYTHON_PATTERN_OF)
+#undef LYTHON_PATTERN_OF
     return "";
 }
 
@@ -1959,14 +2349,21 @@ Node* import_any(Node* root, json::Value const& value, ImportOptions const& opti
     std::string const name = kind->as_string();
     reader.kind = name;
     NodeKind const found = node_of_kind(name);
+    // the kinds the import does not read: the type expressions sema makes, the modules of an
+    // interactive session and the kinds the VM makes (docs/ast.rst). They are not in
+    // LYTHON_IMPORT_KINDS and not in LYTHON_IMPORT_PATTERNS, so the message names the kind
+    if (found == NodeKind::Invalid) {
+        throw AstJsonError(fmtstr("the import does not read the kind `{}`", name));
+    }
 #define CASE(node_kind, read) \
     if (found == NodeKind::node_kind) { \
         return import_node<node_kind>(root, value, options, depth, where); \
     }
     LYTHON_IMPORT_KINDS(CASE)
 #undef CASE
-
-    import_unsupported(value);
+    // a kind that is a pattern: the patterns are read by the member that holds one
+    // (read_pattern), and a document that holds one where no pattern is read is an error
+    throw AstJsonError(fmtstr("the import does not read the kind `{}`", name));
 }
 
 // the options of the reader of a plain object: it makes no node, so it never numbers one
@@ -2068,5 +2465,22 @@ Node* import_json(Node* root, std::string_view text, ImportOptions const& option
 std::unique_ptr<Module> import_module_json(std::string_view text, ImportOptions const& options) {
     return import_module(json::parse(text), options);
 }
+
+}  // namespace lython
+
+// the node of the document of a kind the caller names: the definition of the template above (it
+// is out of the anonymous namespace of the file, so a tool that reads a fragment of a document --
+// a pattern, a type expression -- can name the kind it reads)
+namespace lython {
+
+template <typename T>
+T* import_node(Node* root, json::Value const& value, ImportOptions const& options) {
+    return import_node<T>(root, value, options, 0, "");
+}
+
+// the same for the eight patterns of a `match`: the kinds the import reads on their own (a
+// pattern is read by the member that holds one, read_pattern, when the document is a module)
+template MatchSequence* import_node<MatchSequence>(Node*, json::Value const&, ImportOptions const&);
+template MatchStar*     import_node<MatchStar>(Node*, json::Value const&, ImportOptions const&);
 
 }  // namespace lython

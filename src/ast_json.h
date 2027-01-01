@@ -20,11 +20,17 @@
 // The import reads that document back into a tree (import_node, import_module, import_json,
 // import_module_json below): every node it makes belongs to the root it was given.
 //
-// The kinds the import reads are the ones a program of one module holds: the expressions, the
-// simple statements, the names, the literals and the helpers (an Arg, a Keyword, a WithItem, ...
-//). The statements with a body (a def, a class, a loop, a `with`, a `try`, an `import`), the
-// patterns of a `match` and the type expressions sema makes are part 2 of the ticket: a document
-// that holds one of them is an AstJsonError naming the kind. See docs/ast.rst.
+// The kinds the import reads are the kinds a program of one module holds: the expressions, every
+// statement the parser makes (a def, a class, a loop, a `with`, a `try`, an `import`, a `match`,
+// an inline `a; b`, a `type X[T] = ...`), the patterns of a `match` and the helpers (an Arg, a
+// Keyword, an Alias, a WithItem, an ExceptHandler, a MatchCase, a Decorator, a Docstring, a
+// TypeParam). The kinds that are left raise an AstJsonError naming the kind: the type expressions
+// sema makes, the modules of an interactive session and the kinds the VM make.
+//
+// The patterns are read by the member that holds one (read_pattern): a document that holds a
+// pattern where no pattern is read is an AstJsonError naming the kind. import_node<T> makes the
+// node of the document of a kind the caller names (import_node<MatchSequence>), which is how a
+// tool reads a fragment of a document.
 //
 // A member that holds one node holds one of the family of that member (an expression, a
 // statement, a comment): a document that holds a node of another family there is an AstJsonError
@@ -83,6 +89,13 @@ struct ImportOptions {
 // the node of the document, made under `root` (every node of the tree is a child of `root`, the
 // document is a tree: the export never writes a node twice). The nodes are owned by the GC tree
 // of `root`, they live as long as it does.
+//
+// The template above is the node of a kind the caller names (`import_node<MatchSequence>`): a
+// pattern is not read through the entry point below (a pattern is read by the member that holds
+// one, read_pattern), so a tool that reads a fragment of a document names the kind it reads
+template <typename T>
+T* import_node(Node* root, json::Value const& value, ImportOptions const& options = {});
+
 Node* import_node(Node* root, json::Value const& value, ImportOptions const& options = {});
 
 // the module of the document, made with `new` like the module of Parser::parse_module: the

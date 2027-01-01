@@ -101,18 +101,28 @@ member              what it is
                     ``false``: the member is ignored.
 =================== ========================================================================
 
-The kinds the import reads are the ones a program of one module holds: the expressions, the
-simple statements, the names, the literals and the helpers (an ``Arg``, a ``Keyword``, a
-``WithItem``, ...). Every other kind of ``KW_FOREACH_AST`` — the statements with a body (a def,
-a class, a loop, a ``with``, a ``try``, an ``import``), the patterns of a ``match`` and the type
-expressions sema makes — raises an ``AstJsonError`` naming the kind (they are part 2 of the
-ticket).
+The kinds the import reads are the kinds a program of one module holds: the expressions, every
+statement the parser makes (a def, a class, a loop, a ``with``, a ``try``, an ``import``, a
+``match``, an ``inline`` ``a; b``, a ``type X[T] = ...``), the patterns of a ``match`` and the
+helpers (an ``Arg``, a ``Keyword``, an ``Alias``, a ``WithItem``, an ``ExceptHandler``, a
+``MatchCase``, a ``Decorator``, a ``Docstring``, a ``TypeParam``, a ``JoinedStr::Part``). What is
+left raises an ``AstJsonError`` naming the kind: the type expressions sema makes
+(``DictType``, ``ArrayType``, ``SetType``, ``TupleType``, ``Arrow``, ``ClassType``,
+``BuiltinType``, ``TypeVarType``), the modules of an interactive session (``Interactive``,
+``Expression``, ``FunctionType``) and the kinds the VM makes.
+
+The patterns are read by the member that holds one (``read_pattern``): a document that holds a
+pattern where no pattern is read is an ``AstJsonError`` naming the kind. ``import_node<T>`` makes
+the node of the document of a kind the caller names (``import_node<MatchSequence>``), which is how
+a tool reads a fragment of a document.
 
 A document the import does not read is an ``AstJsonError``: a document that is not an object, a
 node without a ``kind``, a node whose ``kind`` is not the one the reader reads, a member of the
 wrong type, a member the reader does not know (``Reader::finish``: the export writes a member the
-import drops and that must not go unnoticed) and a document that nests deeper than the recursion
-limit (``check_recursion`` at every entry).
+import drops and that must not go unnoticed), a member whose length is the one of another member
+(the ``tests`` and the ``bodies`` of an ``if``, the ``keys`` and the ``patterns`` of a
+``MatchMapping``) and a document that nests deeper than the recursion limit
+(``check_recursion`` at every entry).
 
 The values
 ----------
