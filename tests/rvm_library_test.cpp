@@ -1,6 +1,7 @@
 #include <catch2/catch_all.hpp>
 
 #include "logging/logging.h"
+#include "libtest.h"
 #include "revision_data.h"
 #include "rvm/library.h"
 #include "rvm/vm.h"
@@ -95,6 +96,7 @@ TEST_CASE("RVM_programs_without_library") {
 
     for (auto const& program: programs) {
         SECTION(program.stem().string()) {
+            require_section(program.stem().string());
             fs::path expected = program;
             expected.replace_extension(".out");
 
@@ -110,6 +112,7 @@ TEST_CASE("RVM_programs_without_library") {
             }
         }
     }
+    require_a_section_ran();
 }
 
 // The programs that use the core only must run without the library
@@ -122,6 +125,7 @@ TEST_CASE("RVM_core_programs") {
             continue;
         }
         SECTION(name) {
+            require_section(name);
             fs::path expected = program;
             expected.replace_extension(".out");
             Run r = run_core(read(program), program.string());
@@ -130,6 +134,7 @@ TEST_CASE("RVM_core_programs") {
             REQUIRE(r.out == read(expected));
         }
     }
+    require_a_section_ran();
 }
 
 TEST_CASE("RVM_without_library") {

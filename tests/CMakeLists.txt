@@ -126,8 +126,9 @@ ENDMACRO(TEST_MACRO)
 
 # the slow test cases (tagged [parts], excluded from the ctest of their file) are split in Catch2
 # sections: one ctest per section, <name>.<case>.<section>, keeps each well under the 60s
-# per-test timeout of CI (and the sanitized builds fast enough). `-c <section>` of an unknown
-# section passes: the cases with numbered parts check that they have exactly these
+# per-test timeout of CI (and the sanitized builds fast enough). A `-c <section>` that names no
+# section fails the test case (require_section / require_a_section_ran of tests/libtest.h): the
+# parts of a case are also checked by the case itself (the numbered parts REQUIRE their count)
 MACRO(TEST_PARTS NAME CASE)
   FOREACH(PART ${ARGN})
     ADD_TEST(
@@ -204,6 +205,16 @@ FOREACH(RVM_PROGRAM ${RVM_PROGRAMS})
       rvm_no_fold.${RVM_PROGRAM_NAME} rvm_core.${RVM_PROGRAM_NAME} APPEND PROPERTY LABELS threads)
   ENDIF()
 ENDFOREACH()
+# a `-c` that names no section fails the test case: Catch2 runs no section of the test case and
+# the run would exit 0 (a typo in a hand written filter went unnoticed). The ctests above are
+# generated from the glob of tests/rvm/*.py, so they cannot name a program that is not there; this
+# one is the hand written filter, run on purpose with a name that is not a program. WILL_FAIL:
+# ctest passes only while the binary exits non-zero, i.e. only while the guard works
+ADD_TEST(
+  NAME rvm_test.unknown_section
+  WORKING_DIRECTORY .
+  COMMAND ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/rvm_test "RVM_programs" -c lython_no_such_program)
+SET_TESTS_PROPERTIES(rvm_test.unknown_section PROPERTIES WILL_FAIL TRUE)
 TEST_MACRO(rvm_library . "~RVM_programs_without_library")
 TEST_MACRO(rvm_threads . "~[parts]")
 TEST_PARTS(rvm_threads RVM_concurrent_vms part0 part1 part2 part3 part4)
