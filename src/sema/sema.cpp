@@ -3365,17 +3365,21 @@ bool SemanticAnalyser::builtin_exception(ClassDef* cls, int depth) {
 // The attributes of a native class: the members of its C++ metadata (meta::ReflectionTrait::
 // register_members, the members the native module builder registered for its methods). sema reads
 // them instead of the attribute tables of the class (the builder owns that module, sema does not
-// write into a class of an imported one): the type is the sema name of the C++ type of the member,
-// nullptr when sema does not know that type (a user struct, ...): the attribute is then of unknown
-// type, not an error.
-TypeExpr* SemanticAnalyser::native_attribute(Attribute* n, ClassDef* class_t) {
+// write into a class of an imported one): the type is the sema name of the C++ type of the member.
+// Returns the type of the member, nullptr when sema does not know it (a user struct, ...): the
+// attribute is then of unknown type, not an error, and `known` says the class has the member.
+TypeExpr* SemanticAnalyser::native_attribute(Attribute* n, ClassDef* class_t, bool* known) {
+    *known = false;
     meta::Property const& prop = meta::member(class_t->type_id, std::string(str(n->attr)));
     if (prop.name.empty()) {
         return nullptr;
     }
+    *known = true;
 
     // a method of the class (`.def<&T::m>` of the builder registers it): the type of the attribute
-    // is the arrow of the FunctionDef the builder put in the class, not the type of the member
+    // is the arrow of the FunctionDef the builder put in the class, not the type of the member.
+    // The attribute stays resolved on that FunctionDef: the tree evaluator calls a native method
+    // through it (TreeEvaluator::attribute)
     int attrid = class_t->get_attribute(n->attr);
     if (attrid != -1 && prop.callable) {
         return nullptr;
@@ -3480,8 +3484,18 @@ TypeExpr* SemanticAnalyser::attribute(Attribute* n, int depth) {
     // a native class: its attributes are the members of its C++ metadata (the builder records the
     // methods of the class as members too), not the attribute tables of the class
     if (class_t->type_id > -1) {
-        if (TypeExpr* native_t = native_attribute(n, class_t)) {
+        bool known = false;
+        if (TypeExpr* native_t = native_attribute(n, class_t, &known)) {
             return native_t;
+        }
+        // the class has the member but sema does not know the type of the member: the attribute is
+        // of unknown type, it is not an AttributeError. The attribute is resolved on the entry of
+        // the class the builder made for it (the tree evaluator reads a native member by name, it
+        // does not read the value of the entry)
+        if (known) {
+            n->attrid   = class_t->get_attribute(n->attr);
+            n->resolved = nullptr;
+            return nullptr;
         }
     }
 

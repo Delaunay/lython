@@ -151,8 +151,9 @@ struct ClassMetadata {
 
 // Process wide registry of the C++ types, shared by the threads: the map is only accessed
 // under `mu` (get, find, new_type); the ClassMetadata nodes never move (unordered_map nodes are
-// stable) and a type is registered once (its name and members are written under `mu` or by
-// register_members), so a reference can be used without the lock
+// stable) and a type is registered once (its name and members are written under `mu`, by
+// register_members, or by register_member / register_member_once), so a reference can be used
+// without the lock
 struct TypeRegistry {
     std::atomic<bool>                      print_stats{false};
     std::unordered_map<int, ClassMetadata> id_to_meta;
@@ -367,6 +368,23 @@ struct ReflectionTrait {
 
 template<auto Member>
 Property register_member(const char* name) {
+    return MemberRegister<decltype(Member)>::template add<Member>(name);
+}
+
+// Register a member of a type that is already registered (register_members<T> has run): the
+// members vector is written under TypeRegistry::mu, so a late registration (a native module
+// builder binding a method of a class) cannot race with another registration of the same member
+// nor with a reader walking the members. Registers nothing when the name is already a member.
+template<auto Member>
+Property register_member_once(int typeid_, const char* name) {
+    TypeRegistry& registry = TypeRegistry::instance();
+    std::lock_guard<std::recursive_mutex> lock(registry.mu);
+    ClassMetadata& meta = registry.id_to_meta[typeid_];
+    for (Property const& prop: meta.members) {
+        if (prop.name == name) {
+            return prop;
+        }
+    }
     return MemberRegister<decltype(Member)>::template add<Member>(name);
 }
 

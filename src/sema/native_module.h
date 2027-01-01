@@ -342,7 +342,20 @@ struct NativeModuleBuilder {
         auto method(String const& name) {
             return MethodMaker<FunctionType>{*this, StringRef(name)};
         }
-    
+
+    private:
+        // the method becomes a member of the class metadata, once (a second builder for the same
+        // class must not register it twice: ClassMetadata::members is a process wide registry).
+        // The registration is under TypeRegistry::mu (meta::register_member_once): it publishes
+        // the members of an already registered type, so it cannot race with another builder of
+        // the same class nor with a reader walking the members.
+        template<auto Fun>
+        void register_method(String const& funname) {
+            meta::register_members<O>();
+            meta::register_member_once<Fun>(meta::type_id<O>(), funname.c_str());
+        }
+
+    public:
         // The members of the class are the ones its ReflectionTrait registered (register_member);
         // the builder cannot add a field to a C++ class, it only declares the type of a member it
         // knows. The class is in the module the builder owns, sema reads the members from the
@@ -374,17 +387,6 @@ struct NativeModuleBuilder {
         template<typename ...Args>
         NativeClassBinder& virtual_method() {
             return *this;
-        }
-
-    private:
-        // the method becomes a member of the class metadata, once (a second builder for the same
-        // class must not register it twice: ClassMetadata::members is a process wide registry)
-        template<auto Fun>
-        void register_method(String const& funname) {
-            meta::register_members<O>();
-            if (meta::member<O>(std::string(funname)).name.empty()) {
-                meta::register_member<Fun>(std::string(funname).c_str());
-            }
         }
     };
 

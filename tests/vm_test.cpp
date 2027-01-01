@@ -31,6 +31,25 @@ struct Pnt {
     Pnt add(Pnt* a) { return Pnt(x + a->x, y + a->y); }
 };
 
+// a member of a native class whose C++ type sema does not know (not a builtin type)
+struct Tint {
+    int r;
+    int g;
+    int b;
+
+    Tint(int r = 0, int g = 0, int b = 0): r(r), g(g), b(b) {}
+};
+
+template <>
+struct lython::meta::ReflectionTrait<Tint> {
+    static int register_members() {
+        lython::meta::register_member<&Tint::r>("r");
+        lython::meta::register_member<&Tint::g>("g");
+        lython::meta::register_member<&Tint::b>("b");
+        return 1;
+    }
+};
+
 template <>
 struct lython::meta::ReflectionTrait<Pnt> {
     static int register_members() {
@@ -325,7 +344,8 @@ TEST_CASE("NativeModule_Ownership") {
 
 // The methods a native class binds with `.def<&T::m>` are members of the class metadata too
 // (meta::register_member), so `getattr` finds them like the data members of the ReflectionTrait.
-// Building the same class twice does not register a method twice.
+// Building the same class twice does not register a method twice. The method is called through the
+// member the metadata registered (the tree evaluator does the same, TreeEvaluator::call_native).
 template <auto method>
 struct NativeMethodCall {
     static Value call(void* obj, Array<Value>& args) {
@@ -422,6 +442,76 @@ TEST_CASE("NativeModule_Attributes") {
              "of type `i32`"});
     // the class does not declare it: an AttributeError, like any other class sema knows
     analyse(program + "w = p.nope\n", {"AttributeError: 'Point' has no attribute 'nope'"});
+
+    delete imported;
+}
+
+// The number of nodes of an AST: sema must not add a node to a class of a module it does not own
+static int ast_node_count(GCObject const* node) {
+    int count = 1;
+    for (GCObject const* child: node->get_children()) {
+        count += ast_node_count(child);
+    }
+    return count;
+}
+
+// A native class of a member whose C++ type sema does not know: the attribute is of unknown type,
+// it is not an AttributeError. The analyses read the class of the module the builder owns and do
+// not write into it: its attribute table and its nodes are the ones the builder made.
+TEST_CASE("NativeModule_UnknownType") {
+    ImportLib* imported = new ImportLib();
+    imported->add_to_path(test_modules_path());
+
+    NativeModuleBuilder nativemodule("unknown_native_module", *imported);
+    nativemodule
+        .klass<Tint>("Tint")
+            .constructor<int, int, int>({"r", "g", "b"})
+        .end();
+    REQUIRE(imported->add_module("unknown_native_module", nativemodule.get_module()));
+
+    Module* mod = nativemodule.get_module();
+    ClassDef* tint = cast<ClassDef>(find(mod->body, StringRef("Tint")));
+    REQUIRE(tint != nullptr);
+    int const attributes = int(tint->attributes.size());
+    int const nodes      = ast_node_count(mod);
+
+    auto analyse = [&](String const& code, Array<String> const& expected) {
+        SECTION(code.c_str()) {
+            StringBuffer reader_buffer(code);
+            Lexer        lex(reader_buffer);
+            Parser       parser(lex);
+            Module*      reader = parser.parse_module();
+            REQUIRE(!parser.has_errors());
+
+            SemanticAnalyser* sema = new SemanticAnalyser(imported);
+            sema->exec(reader, 0);
+
+            Array<String> reported;
+            for (auto& err: sema->errors) {
+                reported.push_back(err->what());
+            }
+            CHECK(reported.size() == expected.size());
+            for (std::size_t i = 0; i < reported.size() && i < expected.size(); i++) {
+                UNSCOPED_INFO(reported[i]);
+                CHECK(reported[i] == expected[i]);
+            }
+            delete reader;
+            delete sema;
+        }
+    };
+
+    String const program("from unknown_native_module import Tint\n"
+                         "t = Tint(1, 2, 3)\n");
+
+    // the class has the member `r`, sema does not know the type of it: no error, and no type
+    analyse(program + "v = t.r\n", {});
+    analyse(program + "v: i32 = t.r\n", {});
+    // the attribute the class does not have is still an AttributeError
+    analyse(program + "v = t.nope\n", {"AttributeError: 'Tint' has no attribute 'nope'"});
+
+    // sema read the class of the module it does not own: it did not write into it
+    CHECK(int(tint->attributes.size()) == attributes);
+    CHECK(ast_node_count(mod) == nodes);
 
     delete imported;
 }
