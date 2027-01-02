@@ -420,8 +420,9 @@ struct VM {
     std::vector<std::shared_ptr<Loader>> loaders;
     // the directory the disk is scoped to (PathScope, loader.h): empty when the host did not
     // scope it (`--root=<dir>`), every path then reaches the disk as it is. The sandbox scopes
-    // its DiskFileSystem (the imports of sys.path) and its os natives (rvm/os.cpp) with it; the
-    // library directory is outside the root by design and stays readable
+    // its DiskFileSystem (the imports of sys.path) and its os natives (rvm/os.cpp) with it, and a
+    // thread of the program gets it back (ThreadJob, threads.cpp); the library directory is
+    // outside the root by design and stays readable
     std::shared_ptr<PathScope> scope;
     // the standard library of the VM is the directory `dir` (instead of the frozen modules and
     // the default directory); empty: no library, the VM core only (`lython rvm --no-stdlib`)

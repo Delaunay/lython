@@ -162,8 +162,8 @@ argparse::ArgumentParser* RegisterVMCmd::parser() {
         .default_value(std::string(""));
     p->add_argument("--root")
         .help("the directory FileRead / FileWrite are scoped to: every path of the program is "
-              "resolved against it and a path that leaves it is a PermissionError (implies "
-              "--sandbox)")
+              "resolved against it (the root itself is canonicalized) and a path that leaves it, "
+              "through a '..' or a symbolic link, is a PermissionError (implies --sandbox)")
         .default_value(std::string(""));
     p->add_argument("--steps")
         .help("the safe points (calls, backward jumps) the program may take (0: no limit)")

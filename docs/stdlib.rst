@@ -127,8 +127,11 @@ The command line reaches it with ``lython rvm``:
   is an error. ``--allow`` and ``--deny`` both imply ``--sandbox``: the names are granted to (or
   taken out of) the whole set, and the default denied modules apply
 * ``--root=<dir>``: the directory ``FileRead`` / ``FileWrite`` are scoped to: every path of the
-  program is resolved against it and a path that leaves it is a ``PermissionError``. Implies
-  ``--sandbox``, and keeps ``_os`` (its paths are the ones of the root)
+  program is resolved against it and a path that leaves it (a ``..``, an absolute path outside, a
+  symbolic link inside pointing outside, in any component of the path) is a ``PermissionError``.
+  The root is canonicalized, so a relative path, a ``.`` / ``..`` in it or a link to the directory
+  all give the same root. Implies ``--sandbox``, and keeps ``_os`` (its paths are the ones of the
+  root). ``os.fspath`` and the ``os.path`` functions are not scoped: they never touch the disk
 * ``--steps``, ``--memory``, ``--time``, ``--max-output``, ``--max-depth``: the limits, ``0`` for
   "no limit"
 * ``--stop-reason``: ``stopped: <reason>`` on stderr when the run did not finish

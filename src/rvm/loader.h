@@ -80,9 +80,15 @@ struct FileSystem {
 // An empty root is no check at all: the paths reach the host as they are (the behaviour of a VM
 // the host did not scope, `lython rvm` without --sandbox). With a root, every path is resolved
 // against it (a relative path is relative to the root, an absolute one is taken as is), the
-// `..` of the result must not leave it, and a symbolic link that leaves it is refused too: the
-// link is walked component by component (files::readlink), so a link inside the root to a file
-// outside it is caught even when the file it names does not exist yet.
+// `..` of the result must not leave it, and a symbolic link that leaves it is refused too: every
+// component of the path is read with files::readlink as it is walked, so a link inside the root
+// to a file outside it, or to a directory outside it used as a middle component of the path, is
+// caught even when what it names does not exist yet.
+//
+// The root is canonicalized when the scope is made (PathScope::canonical): a root given as a
+// relative path, with a `.` or a `..` in it, or through a symbolic link is stored as the absolute
+// path of the directory it names, so the paths of the program are compared against one spelling
+// of it.
 //
 // The refusal is python's: PermissionError, the OSError(EACCES) of VM::raise_os_error.
 struct PathScope {
@@ -90,9 +96,14 @@ struct PathScope {
 
     // empty root: no check
     PathScope() = default;
-    explicit PathScope(std::string directory): root(std::move(directory)) {}
+    explicit PathScope(std::string directory): root(canonical(directory)) {}
     // the root is set: every path is checked
     bool enabled() const { return !root.empty(); }
+
+    // the absolute path of `directory` with its symbolic links resolved (files::canonical).
+    // A root that is not an existing directory is returned as it was given (generic_path): the
+    // check then works on the path as the host wrote it
+    static std::string canonical(std::string const& directory);
 
     // the path resolved against the root, written to `resolved` (the path as given when there is
     // no root). False when it leaves the root: the caller raises the PermissionError. `outside`
