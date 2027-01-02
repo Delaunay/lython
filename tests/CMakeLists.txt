@@ -549,10 +549,11 @@ SET_TESTS_PROPERTIES(lython_lsp PROPERTIES
 # (status 0) when the input is closed.
 #
 # The server runs on the fixture of tests/mcp/proj (`--root`): the tools/list reply is the table of
-# the tools and the tools/call replies are the diagnostics of that fixture (five files: one clean,
-# one that does not parse, one importing a module that is not there, one package module and one
+# the tools and the tools/call replies are the diagnostics of that fixture (six files: one clean,
+# one that does not parse, one importing a module that is not there, one package module, one
 # line of 311 code points -- `long_line.py`, the fixture of the bound of the source lines the tools
-# answer).
+# answer -- and `trace.py`, the module of the usage tracing tools of `lython_mcp_tools`. It parses,
+# analyses and imports nothing, so the fixture keeps its "2 error(s), 0 warning(s)".
 #
 # Every reply is checked, not one of a list: CMake passes a test when its output matches ANY
 # pattern of a PASS_REGULAR_EXPRESSION list, so a list of patterns would let a missing or a wrong
@@ -571,6 +572,41 @@ SET_TESTS_PROPERTIES(lython_mcp PROPERTIES
   # character class of CMake, which would match any capital E of the output), a crash, and the
   # `ping` that answers null instead of the empty object the MCP spec asks for
   FAIL_REGULAR_EXPRESSION "\\[E\\]|Traceback|terminate called|status=1[3-9]|\"id\":3,\"result\":null")
+
+# the usage tracing tools of the MCP server: the requests of tests/cli/mcp_tools_writer.py piped
+# into the binary, over the fixture of tests/mcp/proj/trace.py. The writer feeds initialize,
+# tools/list and one tools/call of every usage tracing tool (find_definition, find_references,
+# callers, callees, call_paths, unused), plus two calls that must answer an isError result (a
+# `depth` out of the range of the query, an unknown tool).
+#
+# Two more calls read the other files of that fixture: `long_line.py`, the line of 311 code points
+# (the bound of the source lines, applied to the `line` inside the array of `uses`), and
+# `syntax.py`, the file that does not parse (its answer is not an isError result, it carries
+# `"error": true`).
+#
+# The server runs on tests/mcp/proj (`--root`), so the fixture needs no temporary directory. The
+# confinement cases are NOT here: a symlink out of the root and an import answered by the working
+# directory of the process need files and links of their own, which a ctest whose output is checked
+# by a python checker cannot make without a temporary directory of its own -- they are covered by
+# `tests/mcp_test.cpp` (the sections `MCP_workspace` and `MCP_usage_tracing_tools`, which build
+# their root under the temporary directory with `scratch_root`).
+#
+# Every reply is checked, not one of a list: CMake passes a test when its output matches ANY
+# pattern of a PASS_REGULAR_EXPRESSION list, so the checker compares the whole stream, one line
+# per message, and the revision of the build is checked as a placeholder
+ADD_TEST(
+  NAME lython_mcp_tools
+  WORKING_DIRECTORY .
+  COMMAND sh -c "python3 \"$2\" | \"$0\" mcp --root \"$3\" 2>/dev/null | python3 \"$1\""
+    ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/lython
+    ${CMAKE_SOURCE_DIR}/tests/mcp/mcp_tools_expected.py
+    ${CMAKE_SOURCE_DIR}/tests/cli/mcp_tools_writer.py
+    ${CMAKE_SOURCE_DIR}/tests/mcp/proj
+)
+SET_TESTS_PROPERTIES(lython_mcp_tools PROPERTIES
+  # the error marker of the logging system (its brackets are escaped: an unescaped \[E\] is the
+  # character class of CMake, which would match any capital E of the output) and a crash
+  FAIL_REGULAR_EXPRESSION "\\[E\\]|Traceback|terminate called|status=1[3-9]")
 
 # the same message, written two bytes at a time with a pause between them: the server answers the
 # message that arrived instead of waiting for a whole buffer or for the end of the stream (a read
