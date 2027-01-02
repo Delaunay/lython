@@ -84,7 +84,9 @@ ModeOptions read_mode_options(std::vector<std::string>& argv) {
     // command). The parser is given the argv they were taken out of (cli.cpp), the command reads
     // them off its own copy (Command::argv)
     for (std::size_t at = 0; at < argv.size();) {
-        std::string const& token = argv[at];
+        // a copy: `take_pair` erases two elements out of `argv` below, and a reference into it
+        // would then name the next option (or an erased element)
+        std::string const token = argv[at];
         std::string        value;
         // the subcommand and the tokens before it are not ours: `lython lint --mode=python`
         // starts with `lint`. They are skipped, not taken: the option after a path is still the

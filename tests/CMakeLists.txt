@@ -490,6 +490,17 @@ ADD_TEST(
 SET_TESTS_PROPERTIES(lython_lint_disable_code PROPERTIES
   PASS_REGULAR_EXPRESSION "disabled=0")
 
+# two dial options in a row: the tokens of `--mode` are taken out of the command line before the
+# parser sees them, and the option that follows must not be read as their value
+ADD_TEST(
+  NAME lython_lint_mode_then_code
+  WORKING_DIRECTORY .
+  COMMAND sh -c "\"$0\" lint --mode python --enable-code E-nothing \"$1\"; echo pair=$?; \"$0\" lint --mode python --feature xml \"$1\"; echo feature=$?"
+    ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/lython ${CMAKE_SOURCE_DIR}/tests/cli/mode_lython_only.py
+)
+SET_TESTS_PROPERTIES(lython_lint_mode_then_code PROPERTIES
+  PASS_REGULAR_EXPRESSION "pair=0\nfeature=0")
+
 # a bad --mode is a usage error: every command that carries the dial reports it the way cli.cpp
 # reports an option it cannot parse -- on stderr, exit status 2
 ADD_TEST(

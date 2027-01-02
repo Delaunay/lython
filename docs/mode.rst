@@ -85,7 +85,9 @@ The command line
 
 The ``=`` spellings (``--mode=python``) work too: ``src/cli/mode_options.cpp`` reads them off the
 command line of the process before argparse sees them, the same way ``--path=`` is read for the
-coverage options (``src/cli/coverage_options.cpp``).
+coverage options (``src/cli/coverage_options.cpp``). An option whose value cannot be read
+(``--mode bogus``, ``--enable-code`` with no value) is a usage error: the message goes to stderr,
+the exit status is 2.
 
 The codes and their level
 -------------------------
@@ -115,9 +117,11 @@ The mode is an analysis choice and sema applies it at the source:
 The dropped codes are *not* dropped there: they are a display choice, applied at the consumer
 boundary (``lython lint``, the MCP workspace, the language server) by ``filter_diagnostics``. A
 record of a dropped code stays in ``SemanticAnalyser::errors``, and every error the analysis raised
--- the ones the mode refused included -- is in ``SemanticAnalyser::all_errors``: an in process
-consumer that wants a diagnostic the mode dropped (the LSP quickfix of a code the mode refuses,
-TIDE) reads it there and filters it at its own boundary.
+-- the ones the mode refused included -- is in ``SemanticAnalyser::all_errors`` (the owning
+records of the refused ones are in ``SemanticAnalyser::dropped_errors``): an in process consumer
+that wants a diagnostic the mode dropped (the LSP quickfix of a code the mode refuses, TIDE) reads
+it there and filters it at its own boundary. Every record of ``all_errors`` carries its code and
+its location, the refused ones included.
 
 The ``Diagnostic`` record gains no member for the mode: the code is the key, and the record stays
 stable for ``diagnostics_json``, the language server and the wasm bundle.

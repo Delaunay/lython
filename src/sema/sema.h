@@ -158,8 +158,12 @@ struct SemanticAnalyser: public BaseVisitor<SemanticAnalyser, false, SemaVisitor
     // every error the analysis raised, the ones `errors` dropped because the mode refuses them
     // included (docs/mode.rst): `errors` is the analysis of the mode, this is the analysis of
     // lython. An in process consumer that wants a record the mode refuses (the LSP quickfix of a
-    // code the mode drops) reads it here and filters it at its own boundary
-    Array<std::unique_ptr<SemaException>> all_errors;
+    // code the mode drops) reads it here and filters it at its own boundary. Not owning: the
+    // exceptions live in `errors` when the mode keeps them, in `dropped_errors` when it refuses
+    // them, and the pointers are in the order the analysis raised them
+    Array<SemaException*> all_errors;
+    // the errors the mode of the analysis refused, in the order they were raised
+    Array<std::unique_ptr<SemaException>> dropped_errors;
     Array<StmtNode*>                      nested;
 
     // the dial of the analysis (src/mode.h, docs/mode.rst): the mode, the features and the code
@@ -315,23 +319,26 @@ struct SemanticAnalyser: public BaseVisitor<SemanticAnalyser, false, SemaVisitor
 
     template <typename T, typename... Args>
     void sema_error(Node* node, lython::CodeLocation const& loc, Args... args) {
-        all_errors.push_back(std::unique_ptr<SemaException>(new T(args...)));
-        SemaException* exception = all_errors[all_errors.size() - 1].get();
+        auto exception = std::unique_ptr<SemaException>(new T(args...));
+        // the location of the error is set whatever the mode is: a record the mode refuses is
+        // still a record with a code and a line, which is what an in process consumer reads
+        exception->set_node(node);
+
+        all_errors.push_back(exception.get());
 
         // the mode of the analysis (src/diagnostic_codes.h, docs/mode.rst): an error whose code the
         // mode refuses is not part of this analysis. One place, not the 101 SEMA_ERROR sites.
         // The codes the command line dropped (`--disable-code`) are *not* dropped here: they are a
         // display choice, applied by filter_diagnostics at the consumer boundary
         if (!diagnostic_allowed(exception->diagnostic(), options)) {
+            dropped_errors.push_back(std::move(exception));
             return;
         }
-        errors.push_back(std::move(all_errors[all_errors.size() - 1]));
-
-        // Populate location info
-        exception->set_node(node);
+        SemaException* reported = exception.get();
+        errors.push_back(std::move(exception));
 
         // use the LOC from parent function
-        lython::outlog().log(lython::LogLevel::Error, loc, "{}", exception->what());
+        lython::outlog().log(lython::LogLevel::Error, loc, "{}", reported->what());
     }
 
 #define SEMA_ERROR(expr, exception, ...) sema_error<exception>(expr, LOC, __VA_ARGS__)

@@ -265,10 +265,44 @@ TEST_CASE("SEMA_Mode_Python_Drops_Lython_Rules") {
         // the analysis of the mode keeps the record: only the mode is dropped at the source
         REQUIRE(sema.errors.size() == 2);
         REQUIRE(sema.all_errors.size() == 2);
+        REQUIRE(sema.dropped_errors.empty());
         // the consumer boundary drops it
         Array<Diagnostic> shown = filter_diagnostics(sema.diagnostics(&lex), sema.options);
         REQUIRE(shown.size() == 1);
         REQUIRE(shown[0].code == "E-type-arity");
+        delete mod;
+    }
+
+    // `all_errors` is every error the analysis raised, the refused ones included, and each of them
+    // carries its code and its location: an in process consumer (the LSP quickfix of a code the
+    // mode refuses) reads it there (docs/mode.rst)
+    {
+        String  source(code);
+        StringBuffer reader(source, String(file));
+        Lexer    lex(reader);
+        Parser   parser(lex);
+        Module*  mod = parser.parse_module();
+
+        SemanticAnalyser sema;
+        sema.options.mode = Mode::Python;
+        sema.exec(mod, 0);
+
+        REQUIRE(sema.errors.empty());
+        REQUIRE(sema.all_errors.size() == 2);
+        REQUIRE(sema.dropped_errors.size() == 2);
+
+        // the arity of the call, line 4
+        Diagnostic arity = sema.all_errors[0]->diagnostic();
+        REQUIRE(arity.code == "E-type-arity");
+        REQUIRE(arity.anchor != nullptr);
+        REQUIRE(arity.range.lineno == 4);
+
+        // the "one name, one type" rule, line 7
+        Diagnostic redeclared = sema.all_errors[1]->diagnostic();
+        REQUIRE(redeclared.code == "E-lython-redeclared");
+        REQUIRE(redeclared.anchor != nullptr);
+        REQUIRE(redeclared.range.lineno == 7);
+
         delete mod;
     }
 }

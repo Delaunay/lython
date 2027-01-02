@@ -162,24 +162,30 @@ int main(int argc, const char* argv[]) {
             mode_tokens.push_back(token);
         }
     }
-    read_coverage_options(parsed_argv);
-    // the options of the dial are taken out of the command line the parser is given as well
-    // (read_mode_options erases the tokens it takes), so that `lython lint --mode=python x.py`
-    // does not read `python` as a second positional of the command. The commands read them off
-    // their own argv (Command::argv, mode_tokens above)
-    read_mode_options(parsed_argv);
     std::vector<const char*> parsed;
-    parsed.push_back(argv[0]);
-    for (std::string const& token: parsed_argv) {
-        parsed.push_back(token.c_str());
-    }
-
+    // the command line the parser is given, in the shape parse_args takes. `--mode bogus` is
+    // thrown as std::invalid_argument, which is not a std::runtime_error: the catch below would
+    // not see it and the process would abort instead of reporting a usage error
+    std::vector<std::string> parsed_text;
     try {
+        // the dial options first: the tokens of a repeatable one (`--enable-code`) are taken out
+        // of `parsed_argv` before `read_coverage_options` walks it, so a coverage option that
+        // follows one is not read as its value
+        read_mode_options(parsed_argv);
+        read_coverage_options(parsed_argv);
+        parsed_text.push_back(argv[0]);
+        for (std::string const& token: parsed_argv) {
+            parsed_text.push_back(token);
+        }
+        for (std::string const& token: parsed_text) {
+            parsed.push_back(token.c_str());
+        }
         lython_args.parse_args(int(parsed.size()), parsed.data());
-    } catch (const std::runtime_error& err) {
+    } catch (const std::exception& err) {
         std::cerr << err.what() << std::endl;
         std::cerr << lython_args;
-        return -1;
+        // the shape cli.cpp gives an option it cannot parse: exit status 2, not 255
+        return 2;
     }
 
     // -----------------
