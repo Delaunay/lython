@@ -32,8 +32,11 @@ Install the package:
   (the "Run the extension" launch configuration of ``editors/vscode/.vscode/launch.json``, which
   runs ``npm run compile`` first), which runs the extension in a second instance of the editor.
 
-The extension activates on the first ``.ly`` file, and on the first ``.py`` file when
-``lython.enablePyFiles`` is on. The settings are the ones of ``editors/vscode/package.json``:
+The extension is loaded when the first ``.ly`` file is opened, and also when the first ``.py`` file
+is (VS Code cannot make an activation event conditional), but the server is started only when a
+``.ly`` file is open or ``lython.enablePyFiles`` is on: a Python user who never touches lython gets
+no ``lython lsp`` process and no error about a missing executable. The settings are the ones of
+``editors/vscode/package.json``:
 
 .. list-table::
    :header-rows: 1
@@ -57,7 +60,8 @@ The extension activates on the first ``.ly`` file, and on the first ``.py`` file
    * - ``lython.enablePyFiles``
      - ``false``
      - run the server on the ``.py`` files of the workspace too. Off by default: the ``.py`` files
-       of a workspace usually belong to CPython
+       of a workspace usually belong to CPython. With it off the extension is still loaded on a
+       ``.py`` file, it just does not start the server
 
 The server reads its import paths at startup only, so a change of ``lython.path`` or
 ``lython.importPaths`` restarts the client; the command ``Lython: Restart the language server``
@@ -115,7 +119,8 @@ entry of lython, and ``require('lspconfig').lython`` does not exist before it is
     require("lspconfig").lython.setup({})
 
 The diagnostics of the server arrive as ``textDocument/publishDiagnostics`` and land in
-``vim.diagnostic`` (``[d`` / ``]d`` to move, ``<leader>d`` to list); the hover is ``K``.
+``vim.diagnostic`` (``[d`` / ``]d`` to move, ``:lua vim.diagnostic.open_float()`` to read one,
+``:lua vim.diagnostic.setqflist()`` to list them all); the hover is ``K``.
 
 Helix
 -----
@@ -137,27 +142,29 @@ without it Helix knows the language but never starts ``lython``::
 
 A relative ``--path`` resolves against the working directory Helix starts the server in; give an
 absolute one when the project is not the one Helix was opened in. Helix shows the diagnostics of
-``publishDiagnostics`` in the picker (space + space) and the hover on ``K``.
+``publishDiagnostics`` in the picker (``space d``, the whole workspace with ``space D``) and the
+hover on ``K``.
 
 Emacs
 -----
 
-``eglot`` starts a server per major mode::
-
-    (add-to-list 'eglot-server-programs
-                 '(lython-mode . ("lython" "lsp" "--path" "/tmp/demo/src")))
-
-or, with no extra import path, ``(lython-mode . ("lython" "lsp"))``. ``lython-mode`` comes from
-``python-mode``'s family in practice; when the project has no mode of its own, the ``python-mode``
-entry works the same way, since the server reads the text the client sends and does not care which
+``eglot`` starts a server per major mode, so the entry names the mode of the ``.ly`` buffers. The
+simplest is ``python-mode`` -- the server reads the text the client sends and does not care which
 mode named the buffer::
 
     (add-to-list 'eglot-server-programs
                  '(python-mode . ("lython" "lsp")))
 
-``M-x eglot`` then connects, and the diagnostics of the server show up in Flycheck/eglot's own
-overlay; ``M-.`` is the definition, ``M-x eldoc-print-current-symbol-info`` (``C-h .``) the hover,
-``M-,`` back to the previous point.
+or, with an extra import path, ``(python-mode . ("lython" "lsp" "--path" "/tmp/demo/src"))``.
+A mode of its own is a few lines away, and it is what gives the buffers the ``lython`` language::
+
+    (define-derived-mode lython-mode python-mode "Lython")
+    (add-to-list 'auto-mode-alist '("\\.ly\\'" . lython-mode))
+    (add-to-list 'eglot-server-programs '(lython-mode . ("lython" "lsp")))
+
+``M-x eglot`` then connects, and the diagnostics of the server show up through Flymake, which eglot
+drives (``M-x flymake-show-buffer-diagnostics`` lists them); ``M-.`` is the definition,
+``M-x eldoc-print-current-symbol-info`` (``C-h .``) the hover, ``M-,`` back to the previous point.
 
 What the clients can do
 -----------------------

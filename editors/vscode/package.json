@@ -79,7 +79,7 @@
         "lython.enablePyFiles": {
           "type": "boolean",
           "default": false,
-          "description": "Also run the server on .py files. Off by default: the .py files of a workspace belong to CPython, and the client would then send every python file of the workspace to `lython lsp`. The extension activates on a python file only when this is on."
+          "description": "Also run the server on .py files. Off by default: the .py files of a workspace belong to CPython, and the client would then send every python file of the workspace to `lython lsp`. The extension is loaded on a .py file even when this is off, but the server only starts when this is on or a .ly file is open."
         }
       }
     }

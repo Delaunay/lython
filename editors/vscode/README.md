@@ -34,8 +34,11 @@ not found. The limits are the ones of `docs/lsp.rst`.
 
 The server reads its import paths once, when it starts, so a change of `lython.path` or
 `lython.importPaths` restarts it; `Lython: Restart the language server` does it by hand. The
-extension also activates on the first `.py` file when `lython.enablePyFiles` is on: the document
-selector of the client is then `lython` and `python`.
+extension is loaded on the first `.ly` file and on the first `.py` file (VS Code cannot make an
+activation event conditional), but the server starts only when a `.ly` file is open or
+`lython.enablePyFiles` is on — with it off, opening a `.py` file neither starts `lython lsp` nor
+reports a missing executable. With it on, the document selector of the client is `lython` and
+`python`.
 
 ## Build and run
 
@@ -57,8 +60,8 @@ code --install-extension lython-lsp.vsix
 
 or from the editor: *Extensions* → the `...` menu → *Install from VSIX…*.
 
-The extension activates on the first `.ly` file (and on the first `.py` file when
-`lython.enablePyFiles` is on). Point `lython.path` at the binary you built
+The extension starts the server on the first `.ly` file, or on the first `.py` file when
+`lython.enablePyFiles` is on. Point `lython.path` at the binary you built
 (`<tree>/build/build/Debug/bin/lython`), then open a `.ly` file.
 
 ## Manual check
