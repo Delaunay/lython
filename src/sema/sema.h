@@ -720,6 +720,9 @@ struct SemanticAnalyser: public BaseVisitor<SemanticAnalyser, false, SemaVisitor
         bool   arity = false;  // the number or names of the arguments
         // the stable code of the diagnostic of the message ("E-type-arity")
         String code = "E-type-incompatible";
+        // the type parameters of the declaration the arguments of the call bound to values of
+        // unrelated types: a parameter of one of them is not the one the call is wrong about
+        Array<StringRef> bound_params;
     };
     bool match_signature(Signature const&     sig,
                          CallArgs const&      args,

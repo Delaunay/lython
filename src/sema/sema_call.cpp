@@ -590,6 +590,23 @@ void SemanticAnalyser::unify(TypeExpr* pattern, TypeExpr* actual, TypeParams& su
         }
         return;
     }
+    case NodeKind::TypeVarType: {
+        // the type variable of the program (def f[T], class C[T]): the parameter is bound by the
+        // argument, by its name (the variable of a class and of its method are different nodes
+        // of the same name)
+        TypeVarType* var = cast<TypeVarType>(pattern);
+        for (auto& param: subst) {
+            if (param.first == var->name) {
+                if (param.second == nullptr) {
+                    param.second = actual;
+                } else if (contains(widenable_params, var->name) && !accepts(param.second, actual)) {
+                    param.second = accepts(actual, param.second) ? actual : make_ref(actual, "Any", Type_t());
+                }
+                return;
+            }
+        }
+        return;
+    }
     case NodeKind::ArrayType:
         if (actual->kind == NodeKind::ArrayType) {
             unify(cast<ArrayType>(pattern)->value, cast<ArrayType>(actual)->value, subst, depth + 1);
@@ -703,6 +720,29 @@ bool SemanticAnalyser::match_signature(Signature const&     sig,
         ok = false;
     };
 
+    // the type parameters the arguments bound to values of unrelated types: the call is shown
+    // against the arrow it would need, not against the parameter that accepted the first of them
+    // (the parameters bound while the arguments are matched are added by `bind`)
+    Array<StringRef> bound_params;
+    auto             note_bound = [&](CallArg const& arg) {
+        for (auto& entry: subst) {
+            if (entry.second == arg.type && entry.first != StringRef() && !contains(bound_params, entry.first)) {
+                bound_params.push_back(entry.first);
+            }
+        }
+    };
+    // the parameters of the declaration the arguments bound to values of unrelated types (the
+    // report of the call reads it through MatchProblem::bound_params)
+    auto bound_param_names = [&]() -> Array<StringRef> {
+        Array<StringRef> names;
+        for (auto const& param: subst) {
+            if (param.second != nullptr && contains(bound_params, param.first) &&
+                std::find(names.begin(), names.end(), param.first) == names.end()) {
+                names.push_back(param.first);
+            }
+        }
+        return names;
+    };
     auto bind = [&](StubParam const& param, CallArg const& arg) {
         // an argument of unknown type does not bind the parameter
         if (param.type == nullptr || arg.type == nullptr) {
@@ -713,11 +753,22 @@ bool SemanticAnalyser::match_signature(Signature const&     sig,
             return;
         }
         unify(param.type, arg.type, subst);
+        note_bound(arg);
         TypeExpr* expected = substitute(param.type, subst, n);
         if (expected == nullptr || accepts(expected, arg.type)) {
             return;
         }
-
+        // a type variable the arguments did not bind (f(*xs), f(**kw)): its content is not known,
+        // the call is shown against the arrow it would need
+        if (TypeVarType* var = cast<TypeVarType>(param.type)) {
+            bool bound = false;
+            for (auto& entry: subst) {
+                bound = bound || entry.first == var->name;
+            }
+            if (!bound) {
+                return;
+            }
+        }
         String actual = str(arg.type);
         String proto  = protocol_name(expected);
         String message;
@@ -735,7 +786,7 @@ bool SemanticAnalyser::match_signature(Signature const&     sig,
             message = fmtstr("TypeError: {}() argument '{}' must be `{}`, got `{}`",
                                   sig.name, str(param.name), str(expected), actual);
         }
-        problems.push_back({arg.node, message, false});
+        problems.push_back({arg.node, message, false, "E-type-incompatible", bound_param_names()});
         ok = false;
     };
 
@@ -965,6 +1016,14 @@ Signature SemanticAnalyser::user_signature(FunctionDef* def, String const& name,
     sig.name   = name;
     sig.method = method;
 
+    // the type parameters of the function (def f[T]): the call binds them (unify), the arrow of
+    // the definition carries the type variables of those names
+    for (TypeParam const& param: def->type_params) {
+        if (param.kind == TypeParam::TypeVar) {
+            sig.type_params.push_back(param.name);
+        }
+    }
+
     Arrow* arrow = def->type;
     int    k     = 0;
 
@@ -1016,9 +1075,43 @@ bool has_decorator(FunctionDef* def, const char* name) {
     return false;
 }
 
+// the parameters of a class with the binding of the call: `Box[int]` is `[(T, i32)]`, a class
+// called without arguments is `[(T, nullptr)]` (the arguments of the call bind it, see
+// SemanticAnalyser::class_call). An argument whose name sema could not resolve is not a binding:
+// its NameError is the only error of the call
+static TypeParams class_type_params(SemanticAnalyser* sema, ClassDef* cls, TypeExpr* params, int depth) {
+    TypeParams subst;
+    for (TypeParam const& param: cls->type_params) {
+        if (param.kind != TypeParam::TypeVar) {
+            continue;
+        }
+        TypeExpr* bound = nullptr;
+        if (params != nullptr) {
+            TupleExpr* tuple = cast<TupleExpr>(params);
+            if (tuple != nullptr && int(subst.size()) < int(tuple->elts.size())) {
+                bound = sema->resolve_type(tuple->elts[int(subst.size())], depth + 1);
+            } else {
+                bound = sema->resolve_type(params, depth + 1);
+            }
+            if (sema->is_unresolved_type(bound)) {
+                bound = nullptr;
+            }
+        }
+        subst.push_back({param.name, bound});
+    }
+    return subst;
+}
+
 TypeExpr* SemanticAnalyser::class_call(Call* n, ClassDef* cls, CallArgs const& args, int depth) {
     BuiltinStub const& stub   = builtin_stub();
     TypeExpr*          result = make_ref(n, str(cls->name), Type_t());
+
+    // the arguments of the subscript of the callee (`Box[int](1)`), nullptr when the class is
+    // called by its bare name (`Box(1)`: the arguments of the call bind the parameters)
+    TypeExpr* params = nullptr;
+    if (Subscript* sub = cast<Subscript>(n->func)) {
+        params = sub->slice;
+    }
 
     // type(x) is a class
     if (stub.regular_class(cls) != nullptr && str(cls->name) == "type") {
@@ -1114,7 +1207,21 @@ TypeExpr* SemanticAnalyser::class_call(Call* n, ClassDef* cls, CallArgs const& a
     Signature sig  = user_signature(ctor, name, true);
     sig.decl       = ctor;
 
-    TypeParams          subst;
+    // the parameters of the class (class C[T]): the arguments of the subscript of the call bind
+    // them, the arguments of an unparameterized call bind them (Box(1) is a Box[i32])
+    TypeParams class_params = class_type_params(this, cls, params, depth);
+    TypeParams subst        = class_params;
+    // the parameters of the constructor itself (def __init__[U](self, x: U)): they are unbound
+    // until the arguments bind them
+    for (StringRef param: sig.type_params) {
+        bool bound = false;
+        for (auto& entry: subst) {
+            bound = bound || entry.first == param;
+        }
+        if (!bound) {
+            subst.push_back({param, nullptr});
+        }
+    }
     Array<MatchProblem> problems;
     if (!match_signature(sig, args, subst, problems, n, depth)) {
         for (MatchProblem const& problem: problems) {
@@ -1122,6 +1229,25 @@ TypeExpr* SemanticAnalyser::class_call(Call* n, ClassDef* cls, CallArgs const& a
                                   LOC,
                                   std::string(problem.message.c_str()),
                                   std::string(problem.code.data(), problem.code.size()));
+        }
+    }
+    // the instance of a generic class keeps the arguments of the call (`Box[int](1)` is a
+    // `Box[int]`, `Box(1)` the class the arguments bound). The parameters of the constructor are
+    // not arguments of the instance
+    if (!class_params.empty()) {
+        Array<TypeExpr*> args;
+        for (auto const& param: class_params) {
+            // an unbound parameter is unknown: the subscript holds the class alone
+            if (param.second != nullptr) {
+                args.push_back(param.second);
+            }
+        }
+        if (!args.empty()) {
+            Subscript* instance = n->new_object<Subscript>();
+            instance->value     = make_ref(instance, str(cls->name), Type_t());
+            instance->slice     = oneof(args);
+            instance->ctx       = ExprContext::Load;
+            result              = instance;
         }
     }
     return result;
@@ -1344,7 +1470,12 @@ TypeExpr* SemanticAnalyser::call(Call* n, int depth) {
         // properties are not called (their value is)
         Signature           sig = user_signature(def, display, method);
         sig.decl                   = def;
+        // the type parameters of the function (def f[T]): they are unbound until the arguments
+        // bind them (match_signature), the result is the return type with those bindings
         TypeParams          subst;
+        for (StringRef param: sig.type_params) {
+            subst.push_back({param, nullptr});
+        }
         Array<MatchProblem> problems;
         bool                arity_ok = true;
         if (!match_signature(sig, args, subst, problems, n, depth)) {
@@ -1377,16 +1508,38 @@ TypeExpr* SemanticAnalyser::call(Call* n, int depth) {
                     }
                 }
                 if (!only_unresolved) {
+                    // the type parameters the arguments bound to values of unrelated types (the
+                    // call is shown against the arrow it would need, not against the parameter
+                    // that accepted the first of them)
+                    Array<StringRef> problem_bound_params;
+                    for (MatchProblem const& problem: problems) {
+                        for (StringRef name: problem.bound_params) {
+                            if (std::find(problem_bound_params.begin(), problem_bound_params.end(), name) ==
+                                problem_bound_params.end()) {
+                                problem_bound_params.push_back(name);
+                            }
+                        }
+                    }
                     Arrow* got   = n->new_object<Arrow>();
                     int    k     = 0;
                     int    npos  = int(args.positional.size());
+                    // the type parameters the arguments bound to values of unrelated types: the
+                    // call is shown against the arrow it would need, not against the parameter
+                    // that accepted the first of them
                     for (std::size_t p = 0; p < sig.params.size(); p++) {
                         StubParam const& param = sig.params[p];
                         if (in(param.kind, ArgumentKind::VarArg, ArgumentKind::KwArg)) {
                             continue;
                         }
-                        TypeExpr* actual = k < arrow->arg_count() ? arrow->args[k] : nullptr;
-                        int       pos    = int(p) - (method ? 1 : 0);
+                        // the type of the parameter as it was written (a type variable is the
+                        // variable itself: the call is shown against the declaration)
+                        TypeExpr* written = k < arrow->arg_count() ? arrow->args[k] : nullptr;
+                        // the type of the parameter, with the parameters the arguments bound: a
+                        // parameter bound to values of unrelated types accepts any of them, the
+                        // call is shown against the arrow it would need
+                        TypeExpr* expected = substitute(param.type, subst, n);
+                        TypeExpr* actual   = k < arrow->arg_count() ? arrow->args[k] : nullptr;
+                        int       pos      = int(p) - (method ? 1 : 0);
                         if (method && p == 0) {
                             actual = arrow->args[0];
                         } else if (pos >= 0 && pos < npos && param.kind != ArgumentKind::KwOnly) {
@@ -1398,10 +1551,30 @@ TypeExpr* SemanticAnalyser::call(Call* n, int depth) {
                                 }
                             }
                         }
+                        // a type parameter that accepted another value of the call is not the one
+                        // the call is wrong about (f(1, "a"): `x` took the i32)
+                        if (expected != nullptr && !problem_bound_params.empty() &&
+                            std::find(problem_bound_params.begin(), problem_bound_params.end(), param.name) !=
+                                problem_bound_params.end() &&
+                            !accepts(expected, actual)) {
+                            actual = nullptr;
+                        }
+                        // a type variable the arguments did not bind: unknown, not the variable
+                        if (TypeVarType* var = cast<TypeVarType>(written)) {
+                            bool bound = false;
+                            for (auto& entry: subst) {
+                                bound = bound || entry.first == var->name;
+                            }
+                            if (!bound) {
+                                actual = nullptr;
+                            }
+                        }
                         got->args.push_back(actual);
                         k += 1;
                     }
-                    got->returns = arrow->returns;
+                    // the call is shown against the arrow it would need, the parameters the
+                    // arguments bound (f(1, "a") against (i32, i32) -> i32)
+                    got->returns = substitute(arrow->returns, subst, n);
                     SEMA_ERROR(n, TypeError, n, got, n->func, arrow, LOC);
                 }
             }
@@ -1415,7 +1588,9 @@ TypeExpr* SemanticAnalyser::call(Call* n, int depth) {
                                                     arrow->returns, arrow->returns)) {
             return result;
         }
-        return read_result(arrow->returns);
+        // def f[T](x: T) -> T: the call is the return type of the declaration, with the type
+        // parameters the arguments bound (f(1) is an i32, f("a") a str)
+        return read_result(substitute(arrow->returns, subst, n));
     }
 
     // a generator lambda called through a name (or through any value): its arrow is the arrow

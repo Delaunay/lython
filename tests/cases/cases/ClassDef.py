@@ -194,6 +194,28 @@ p = Pair[int, str](1, 'a')
 
 # >> type:: Pair[int, str]
 
+# > sema: the arguments of a call of a generic class are checked against its type parameters
+# >> code
+class Box[T]:
+    def __init__(self, item: T):
+        self.item = item
+
+class Pair[T, U]:
+    def __init__(self, a: T, b: U):
+        self.a = a
+        self.b = b
+
+a = Box(1)
+b = Box[int](2)
+c = Box[int]("a")
+d = Pair[int, str](1, "a")
+e = Pair[int, str]("a", 1)
+# <<
+
+# >> error:: TypeError: 'str' object cannot be interpreted as an integer
+# >> error:: TypeError: 'str' object cannot be interpreted as an integer
+# >> error:: TypeError: Pair.__init__() argument 'b' must be `str`, got `i32`
+
 # > sema: an instance of a subscript of a generic class is an instance of the class
 # >> code
 class Box[T]:

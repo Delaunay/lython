@@ -301,6 +301,23 @@ def ident[T](x: T) -> T:
 
 # >> type:: (T) -> T
 
+# > sema: the arguments of a generic function are checked against the type parameters they bind
+# >> code
+def f[T](x: T, y: T) -> T:
+    return x
+
+def g[T](x: T) -> T:
+    return x
+
+a = f(1, 2)
+b = f("a", "b")
+c = f(1, "a")
+d = g(1)
+e = g("a")
+# <<
+
+# >> error:: TypeError: expression `f(1, "a")` of type `(i32, str) -> Any` is not compatible with expression `f` of type `(T, T) -> T`
+
 # > sema: an operation on a type variable is not checked, its content is bound at the call
 # >> code
 def fact[T](n: T) -> T:
