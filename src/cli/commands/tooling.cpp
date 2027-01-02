@@ -289,9 +289,7 @@ int McpCmd::main(argparse::ArgumentParser const& args) {
     // the command line of the process (Command::argv, cli.cpp)
     ModeOptions command_line;
     try {
-        std::vector<std::string> options_argv(argv.begin(), argv.end());
-        command_line = read_mode_options(options_argv);
-        merge_mode_args(args, command_line);
+        command_line = read_command_mode(argv, args);
     } catch (std::invalid_argument const& error) {
         std::cerr << error.what() << std::endl;
         return 2;

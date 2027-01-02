@@ -1379,11 +1379,10 @@ int TestsCmd::main(argparse::ArgumentParser const& args) {
     // options of each file (its extension, the pyproject.toml of its project, its pragma) are
     // resolved in analyse_file, on top of these
     ModeOptions mode;
-    // a copy: read_mode_options erases the tokens it takes from it
-    std::vector<std::string> mode_argv(argv.begin(), argv.end());
+    // a copy: the tokens the options take are erased from it, the command's own argv keeps them
+    // (cli.cpp)
     try {
-        mode = read_mode_options(mode_argv);
-        merge_mode_args(args, mode);
+        mode = read_command_mode(argv, args);
     } catch (std::invalid_argument const& error) {
         std::cerr << error.what() << std::endl;
         return ExitStatus::Usage;

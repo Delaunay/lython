@@ -247,6 +247,30 @@ TEST_CASE("SEMA_Mode_Python_Drops_Lython_Rules") {
 
     // python: neither
     REQUIRE(analyse(Mode::Python).empty());
+
+    // a code the command line dropped stays in the analysis and is dropped by the consumer: the
+    // records of the analyser keep it, the filter of the consumers does not (docs/mode.rst)
+    {
+        String  source(code);
+        StringBuffer reader(source, String(file));
+        Lexer    lex(reader);
+        Parser   parser(lex);
+        Module*  mod = parser.parse_module();
+
+        SemanticAnalyser sema;
+        sema.options.mode           = Mode::Lython;
+        sema.options.disabled_codes = Array<String>{"E-lython-redeclared"};
+        sema.exec(mod, 0);
+
+        // the analysis of the mode keeps the record: only the mode is dropped at the source
+        REQUIRE(sema.errors.size() == 2);
+        REQUIRE(sema.all_errors.size() == 2);
+        // the consumer boundary drops it
+        Array<Diagnostic> shown = filter_diagnostics(sema.diagnostics(&lex), sema.options);
+        REQUIRE(shown.size() == 1);
+        REQUIRE(shown[0].code == "E-type-arity");
+        delete mod;
+    }
 }
 
 // the same module in lython mode gives the records it gives today: the default of the analyser is
@@ -260,9 +284,7 @@ TEST_CASE("SEMA_Mode_Lython_Unchanged") {
     REQUIRE(!parser.has_errors());
 
     SemanticAnalyser sema;
-    // the default of the options: a module analysed with no option set is analysed as lython
-    // used to be (the `.ly` behaviour, docs/mode.rst)
-    sema.options.mode = Mode::Lython;
+    // no option is set: the default of the analyser is lython's, the behaviour of a `.ly` file
     sema.exec(mod, 0);
 
     Array<Diagnostic> diagnostics = sema.diagnostics(&lex);

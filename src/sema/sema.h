@@ -155,6 +155,11 @@ struct SemanticAnalyser: public BaseVisitor<SemanticAnalyser, false, SemaVisitor
     Bindings bindings;  // This should be outside of sema so it can live on after sema
     bool     forwardpass = false;
     Array<std::unique_ptr<SemaException>> errors;
+    // every error the analysis raised, the ones `errors` dropped because the mode refuses them
+    // included (docs/mode.rst): `errors` is the analysis of the mode, this is the analysis of
+    // lython. An in process consumer that wants a record the mode refuses (the LSP quickfix of a
+    // code the mode drops) reads it here and filters it at its own boundary
+    Array<std::unique_ptr<SemaException>> all_errors;
     Array<StmtNode*>                      nested;
 
     // the dial of the analysis (src/mode.h, docs/mode.rst): the mode, the features and the code
@@ -310,16 +315,17 @@ struct SemanticAnalyser: public BaseVisitor<SemanticAnalyser, false, SemaVisitor
 
     template <typename T, typename... Args>
     void sema_error(Node* node, lython::CodeLocation const& loc, Args... args) {
-        errors.push_back(std::unique_ptr<SemaException>(new T(args...)));
-        SemaException* exception = errors[errors.size() - 1].get();
+        all_errors.push_back(std::unique_ptr<SemaException>(new T(args...)));
+        SemaException* exception = all_errors[all_errors.size() - 1].get();
 
-        // the dial (src/diagnostic_codes.h, docs/mode.rst): an error whose code the options drop
-        // is not kept. One place, not the 101 SEMA_ERROR sites: the records never leave the
-        // analyser filtered (SemanticAnalyser::diagnostics filters again)
+        // the mode of the analysis (src/diagnostic_codes.h, docs/mode.rst): an error whose code the
+        // mode refuses is not part of this analysis. One place, not the 101 SEMA_ERROR sites.
+        // The codes the command line dropped (`--disable-code`) are *not* dropped here: they are a
+        // display choice, applied by filter_diagnostics at the consumer boundary
         if (!diagnostic_allowed(exception->diagnostic(), options)) {
-            errors.pop_back();
             return;
         }
+        errors.push_back(std::move(all_errors[all_errors.size() - 1]));
 
         // Populate location info
         exception->set_node(node);

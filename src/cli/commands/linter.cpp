@@ -21,36 +21,16 @@ namespace lython {
 
 // the options of the dial of the command line: the `=` spellings and the tokens argparse has no
 // option for are read off the command line of the process (Command::argv, cli.cpp), the ones
-// argparse parsed are merged into them
+// argparse parsed are merged into them. A bad option is reported the way cli.cpp reports an option
+// it cannot parse: on stderr, exit status 2
 static ModeOptions command_mode_options(std::vector<std::string> const& argv,
                                         argparse::ArgumentParser const& args) {
-    // a copy: the options are erased from the copy the parser was not given, the command's own
-    // argv keeps them (cli.cpp). `default_mode` is what the command asks for when the command
-    // line names no mode: `lython lint` reports every diagnostic unless it is asked for one
-    // (docs/mode.rst), a consumer that knows nothing of the dial gets the behaviour of master
-    return read_command_mode(argv, args, "lython");
-}
-
-ModeOptions read_command_mode(std::vector<std::string> const& argv,
-                              argparse::ArgumentParser const& args,
-                              String const& default_mode) {
-    // a copy: the options are erased from the copy the parser was not given, the command's own
-    // argv keeps them (cli.cpp)
-    std::vector<std::string> options_argv(argv.begin(), argv.end());
-    ModeOptions              options;
     try {
-        if (!args.is_used("--mode")) {
-            options_argv.insert(options_argv.begin(),
-                                std::string("--mode=") + std::string(default_mode.data(), default_mode.size()));
-        }
-        options = read_mode_options(options_argv);
-        merge_mode_args(args, options);
+        return read_command_mode(argv, args);
     } catch (std::invalid_argument const& error) {
-        // the same shape as the message the parser gives an option it cannot parse (cli.cpp)
         std::cerr << error.what() << std::endl;
         std::exit(2);
     }
-    return options;
 }
 
 argparse::ArgumentParser* LinterCmd::parser() {
@@ -137,12 +117,13 @@ int LinterCmd::main(argparse::ArgumentParser const& args) {
 
     std::string file = args.get<std::string>("file");
 
-    // the dial of the analysis (docs/mode.rst): the extension of the file, the pyproject.toml of
-    // its project, the `# lython:` pragma of the file and the command line on top. The command
-    // line asks for a mode only when it is asked for: with no --mode the linter reports every
-    // diagnostic, the behaviour it has always had
+    // the dial of the analysis (docs/mode.rst): the mode the command asks for, the pyproject.toml
+    // of the project of the file, the `# lython:` pragma of the file and the command line on top.
+    // The command asks for lython when it names no mode: `lython lint` reports every diagnostic,
+    // the behaviour it has always had, a consumer that knows nothing of the dial gets the
+    // behaviour of master. The pyproject.toml and the pragma are read on top of it, not under it
     ModeOptions command_line = command_mode_options(argv, args);
-    AnalysisOptions options = resolve_options(String(file.c_str()), command_line, true);
+    AnalysisOptions options = resolve_options(String(file.c_str()), command_line, true, "lython");
 
     FileBuffer reader(String(file.c_str()));
     Lexer      lex(reader);
@@ -201,12 +182,15 @@ int LinterCmd::main(argparse::ArgumentParser const& args) {
     };
 
     SemanticAnalyser sema(&imports);
-    // the dial is set before the analysis: `sema_error` drops an error whose code it refuses
+    // the dial is set before the analysis: `sema_error` drops an error whose code the mode refuses
     sema.options = options;
     sema.exec(mod, 0);
     for (Diagnostic const& diagnostic: sema.diagnostics(&lex)) {
         diagnostics.push_back(diagnostic);
     }
+    // the consumer boundary (docs/mode.rst): the codes the command line dropped are dropped here,
+    // over the records of the parser and of sema alike
+    diagnostics = filter_diagnostics(diagnostics, options);
 
     // an error fails the lint, a warning only with --strict (nothing emits one yet)
     std::size_t blocking = count_blocking(diagnostics);

@@ -25,15 +25,19 @@ The three modes
 Where the mode comes from
 -------------------------
 
-From the least to the most specific, each one on top of the previous:
+The commands ask for a mode first: ``lython lint`` asks for ``lython`` when the command line names
+none (it reports every diagnostic, the behaviour it has always had), the other commands ask for
+none and let the file decide. Each rung below is then read on top of what is there:
 
-1. **the extension of the file**: ``.py`` is ``python``, ``.ly`` is ``lython``; anything else (the
-   code of a REPL, of a string) is ``lython`` (``Mode::mode_of_path``, ``src/mode.h``).
+1. **the mode the command asked for**, or **the extension of the file** when it asked for none:
+   ``.py`` is ``python``, ``.ly`` is ``lython``; anything else (the code of a REPL, of a string)
+   is ``lython`` (``Mode::mode_of_path``, ``src/mode.h``).
 2. **the pyproject.toml of the project**: the ``[tool.lython]`` table of the nearest one, walking
    up from the file (``src/pyproject.h``).
 3. **the pragma of the file**: ``# lython: mode=gradual`` in its leading comments, or in its
    docstring (``Parser::pragma_mode``, ``src/parser/parser.cpp``).
-4. **the command line**: ``--mode``, which wins over all of them.
+4. **the command line**: ``--mode``, which wins over all of them -- and a mode named there is not
+   overridden by the pragma of the file (``AnalysisOptions::mode_from_command_line``).
 
 The pragma
 ----------
@@ -93,15 +97,27 @@ the errors of sema and of their level is in `sema <sema.html>`_. A code the tabl
 The filter
 ----------
 
-``diagnostic_allowed(Diagnostic const&, AnalysisOptions const&)`` and
-``filter_diagnostics(Array<Diagnostic>, AnalysisOptions const&)`` (``src/diagnostics.h``) are the
-one rule: the code overrides first, then the level of the code. ``SemanticAnalyser::sema_error``
-drops an error whose code is filtered out (one place, not the 101 ``SEMA_ERROR`` sites) and
-``SemanticAnalyser::diagnostics`` filters again, so the records never leave the analyser filtered.
+Two rules, one file (``src/diagnostics.h``):
 
-The filter is kept at the *consumer* boundary too (``lython lint``, the language server, the MCP
-server): ``--disable-code`` is a display choice and a mode is an analysis choice, so a consumer
-that wants a diagnostic the mode dropped can still ask for it.
+``diagnostic_allowed(Diagnostic const&, AnalysisOptions const&)``
+    the mode: a code the command line enabled is reported, otherwise the level of the code decides.
+
+``diagnostic_shown(Diagnostic const&, AnalysisOptions const&)`` and
+``filter_diagnostics(Array<Diagnostic>, AnalysisOptions const&)``
+    the mode and the codes the command line dropped (``--disable-code``, the ``disable`` key of
+    pyproject.toml).
+
+The mode is an analysis choice and sema applies it at the source:
+``SemanticAnalyser::sema_error`` drops an error whose code the mode refuses (one place, not the
+101 ``SEMA_ERROR`` sites) and ``SemanticAnalyser::diagnostics`` filters again
+(``filter_for_mode``), so the records of an analysis never carry a code its mode refuses.
+
+The dropped codes are *not* dropped there: they are a display choice, applied at the consumer
+boundary (``lython lint``, the MCP workspace, the language server) by ``filter_diagnostics``. A
+record of a dropped code stays in ``SemanticAnalyser::errors``, and every error the analysis raised
+-- the ones the mode refused included -- is in ``SemanticAnalyser::all_errors``: an in process
+consumer that wants a diagnostic the mode dropped (the LSP quickfix of a code the mode refuses,
+TIDE) reads it there and filters it at its own boundary.
 
 The ``Diagnostic`` record gains no member for the mode: the code is the key, and the record stays
 stable for ``diagnostics_json``, the language server and the wasm bundle.

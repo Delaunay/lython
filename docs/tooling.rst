@@ -14,11 +14,16 @@ One ``SourceIndex`` is one query. It is built in four steps, each of which may b
 
 .. code-block:: cpp
 
-   SourceIndex index;
-   ModuleSource* entry = index.load("prog.py");   // parse + analyse one file
-   index.load_imports();                          // load the modules it imports
-   index.build();                                 // the symbol table
-   index.collect();                               // the uses and the call sites
+   std::unique_ptr<SourceIndex> index = std::make_unique<SourceIndex>();
+   ModuleSource* entry = index->load("prog.py");   // parse + analyse one file
+   index->load_imports();                          // load the modules it imports
+   index->build();                                 // the symbol table
+   index->collect();                               // the uses and the call sites
+
+The index is not copyable and it owns what it made (see below), so a caller holds it by
+``unique_ptr`` and frees it with the call: ``lython mcp`` builds one per request
+(``Workspace::index``), never one it keeps. A ``Use`` or a ``Definition`` copied out of it points
+into it and dangles once it is gone.
 
 ``load`` is exactly what ``ImportLib`` does for an imported module: a ``FileBuffer``, a ``Lexer``,
 a ``Parser`` and a ``SemanticAnalyser``. The diagnostics of the parser and of sema are **collected,
@@ -128,13 +133,13 @@ The queries
 -----------
 
 ``src/tooling/query.h`` (``query.cpp``, the library ``liblythontooling``) is the layer a tool calls:
-one function per tool, each of them taking a ``SourceIndex const&`` and answering a ``json::Value``.
-Every answer ends with the same tail -- ``truncated``, ``total``, ``max_results`` and ``unresolved``
--- built by ``bounded_result``, so the six queries cannot drift. ``unresolved`` holds the notes of
-the index (a module that could not be loaded, a call the index could not resolve) and the names the
-analysis of the module left unresolved: a note is never dropped silently. The notes are not entries
-of the answer, so an answer that holds every definition of a name is not ``truncated`` because of
-them.
+one function per tool, each of them taking a ``SourceIndex const&`` and answering a ``json::Value``
+by ``unique_ptr``, one per request. Every answer ends with the same tail -- ``truncated``,
+``total``, ``max_results`` and ``unresolved`` -- built by ``bounded_result``, so the six queries
+cannot drift. ``unresolved`` holds the notes of the index (a module that could not be loaded, a
+call the index could not resolve) and the names the analysis of the module left unresolved: a note
+is never dropped silently. The notes are not entries of the answer, so an answer that holds every
+definition of a name is not ``truncated`` because of them.
 
 .. code-block:: cpp
 

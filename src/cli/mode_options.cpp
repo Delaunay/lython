@@ -152,6 +152,16 @@ ModeOptions read_mode_options(std::vector<std::string>& argv) {
     return options;
 }
 
+ModeOptions read_command_mode(std::vector<std::string> const& argv,
+                              argparse::ArgumentParser const& args) {
+    // a copy: the tokens are erased from the copy, the command's own argv keeps them (cli.cpp)
+    std::vector<std::string> options_argv(argv.begin(), argv.end());
+    ModeOptions              options;
+    options = read_mode_options(options_argv);
+    merge_mode_args(args, options);
+    return options;
+}
+
 void merge_mode_args(const argparse::ArgumentParser& args, ModeOptions& options) {
     if (args.is_used("--mode")) {
         options.mode     = mode_of(args.get<std::string>("--mode"));
@@ -182,10 +192,17 @@ void merge_mode_args(const argparse::ArgumentParser& args, ModeOptions& options)
     }
 }
 
-AnalysisOptions resolve_options(String const& path, ModeOptions const& command_line, bool use_pragma) {
-    // the extension of the file first: `.py` is python's own, `.ly` is lython's
+AnalysisOptions resolve_options(String const& path, ModeOptions const& command_line, bool use_pragma,
+                               String const& fallback) {
+    // the lowest rung of the dial (docs/mode.rst): the mode the command asks for when it names
+    // none, otherwise the extension of the file (`.py` is python's own, `.ly` is lython's)
     AnalysisOptions options;
-    options.mode = mode_of_path(path);
+    ::lython::Mode asked;
+    if (!fallback.empty() && mode_by_name(fallback, asked)) {
+        options.mode = asked;
+    } else {
+        options.mode = mode_of_path(path);
+    }
     // the project of the nearest pyproject.toml
     if (!command_line.no_pyproject && !path.empty()) {
         apply_pyproject(read_pyproject(path), options);
@@ -201,7 +218,8 @@ AnalysisOptions resolve_options(String const& path, ModeOptions const& command_l
     }
     // the command line on top: it wins over the project and over the pragma
     if (command_line.has_mode) {
-        options.mode = command_line.mode;
+        options.mode                = command_line.mode;
+        options.mode_from_command_line = true;
     }
     for (std::string const& name: command_line.features) {
         options.features.enable(String(name.c_str()));

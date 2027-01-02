@@ -47,11 +47,10 @@ void add_mode_arguments(argparse::ArgumentParser* parser);
 
 // the options of the dial of one command: the `=` spellings and the tokens argparse has no option
 // for are read off `argv` (Command::argv), the ones argparse parsed are merged into them.
-// `default_mode` is what the command asks for when the command line names no mode (an empty
-// string: no mode is asked for, the mode of the file decides)
+// Throws std::invalid_argument for an option with no value or an unknown mode: the commands report
+// it the way cli.cpp reports an option it cannot parse (exit status 2)
 ModeOptions read_command_mode(std::vector<std::string> const& argv,
-                              argparse::ArgumentParser const& args,
-                              String const& default_mode = String());
+                              argparse::ArgumentParser const& args);
 
 // the dial options of `argv`, the tokens they take out of it erased. Throws
 // std::invalid_argument for an option with no value or an unknown mode
@@ -62,10 +61,12 @@ ModeOptions read_mode_options(std::vector<std::string>& argv);
 void merge_mode_args(const argparse::ArgumentParser& args, ModeOptions& options);
 
 // the options of a file, in the order the dial resolves them (docs/mode.rst): the extension of
-// the file, the pyproject.toml of its project (unless `--no-pyproject`) and the command line on
-// top. `use_pragma` reads the `# lython:` pragma of the file too, for the commands that do not
-// parse it (the ones that do read it in Parser::parse_module)
+// the file, the pyproject.toml of its project (unless `--no-pyproject`), the `# lython:` pragma of
+// the file and the command line on top. `use_pragma` reads the `# lython:` pragma of the file too,
+// for the commands that do not parse it (the ones that do read it in Parser::parse_module).
+// `fallback` is the mode the command asks for when the command line names none and nothing else
+// does: an empty string asks for none and the mode of the file decides
 AnalysisOptions resolve_options(String const& path, ModeOptions const& command_line,
-                                 bool use_pragma = false);
+                               bool use_pragma = false, String const& fallback = String());
 
 }  // namespace lython

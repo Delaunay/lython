@@ -54,15 +54,22 @@ struct FeatureSet {
 };
 
 struct AnalysisOptions {
-    // the mode of the analysis (the default is python's own; a `.ly` file is lython's,
-    // Mode::mode_of_path, and the pragma and pyproject.toml may say otherwise)
-    Mode mode = Mode::Python;
+    // the mode of the analysis. The default is `Lython`: a consumer that resolves no options at
+    // all (the language server, the wasm bundle, the modules ImportLib analyses, a bare
+    // rvm::CompileOptions) analyses as lython always did. The mode of a file is resolved from its
+    // extension, the pyproject.toml of its project, its `# lython:` pragma and the command line
+    // (src/cli/mode_options.h, docs/mode.rst), and only then is it set here
+    Mode mode = Mode::Lython;
+    // the mode was set by the command line: the `# lython:` pragma of the file does not override
+    // it (docs/mode.rst, the order of the dial). The parser reads it in Parser::parse_module
+    bool mode_from_command_line = false;
     // the features the file uses (`--feature`, the `features` key of pyproject.toml, the
     // `features=` of the pragma): the registry of the names is src/lython_features.h
     FeatureSet features;
-    // the codes the command line enabled whatever the mode is (`--enable-code`)
+    // the codes the command line enabled (`--enable-code`) and dropped (`--disable-code`), and
+    // the ones the pyproject.toml of the project enables and drops: a code named in `disabled`
+    // is dropped whatever the mode is, a code named in `enabled` is reported whatever it is
     Array<String> enabled_codes;
-    // the codes the command line dropped whatever the mode is (`--disable-code`)
     Array<String> disabled_codes;
     // the source roots the imports are looked up in (`--python`, the `python-path` key of
     // pyproject.toml)

@@ -247,11 +247,14 @@ Module* Parser::parse_module() {
     module->class_id = meta::type_id<Module>();
 
     // the `# lython:` pragma of the file is read off the leading comments before the parse: the
-    // mode it names is the mode of the analysis of this module (docs/mode.rst). The comments of
-    // the module are read again after it (the docstring is a pragma too)
-    ::lython::Mode pragma;
-    if (Parser::pragma_mode(leading_comments(), pragma)) {
-        options.mode = pragma;
+    // mode it names is the mode of the analysis of this module (docs/mode.rst), unless the command
+    // line named one -- the command line is the last rung of the dial and wins over the pragma.
+    // The comments of the module are read again after it (the docstring is a pragma too)
+    if (!options.mode_from_command_line) {
+        ::lython::Mode pragma;
+        if (Parser::pragma_mode(leading_comments(), pragma)) {
+            options.mode = pragma;
+        }
     }
 
     // the sequence is closed whatever happens: the nodes of a module that failed to parse
@@ -287,11 +290,14 @@ Module* Parser::parse_module() {
     module_leading_comments = module->body;
     // the pragma of the docstring (a comment before the docstring was read above): the mode it
     // names wins over the one of the leading comments
-    ::lython::Mode doc_pragma;
-    if (module->docstring.has_value() && Parser::pragma_mode(String(module->docstring.value().data(),
-                                                                  module->docstring.value().size()),
-                                                            doc_pragma)) {
-        options.mode = doc_pragma;
+    if (!options.mode_from_command_line) {
+        ::lython::Mode doc_pragma;
+        if (module->docstring.has_value() &&
+            Parser::pragma_mode(String(module->docstring.value().data(),
+                                       module->docstring.value().size()),
+                                doc_pragma)) {
+            options.mode = doc_pragma;
+        }
     }
     read_pragma(module);
     return module;
@@ -433,10 +439,13 @@ String Parser::leading_comments() {
 // again after it so that a pragma after the docstring is found too
 void Parser::read_pragma(Module* /*module*/) {
     String const text = leading_comments();
-    // the mode of the module: the pragma of the comments, then the one of the docstring
-    ::lython::Mode mode;
-    if (Parser::pragma_mode(text, mode)) {
-        options.mode = mode;
+    // the mode of the module: the pragma of the comments, then the one of the docstring. A mode
+    // the command line named is not overridden (docs/mode.rst, the order of the dial)
+    if (!options.mode_from_command_line) {
+        ::lython::Mode mode;
+        if (Parser::pragma_mode(text, mode)) {
+            options.mode = mode;
+        }
     }
     // the features and the code overrides of the pragma: the lines of the text, one pragma each
     std::size_t at = 0;

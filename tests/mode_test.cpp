@@ -156,7 +156,8 @@ TEST_CASE("MODE_Filter_By_Mode") {
     // lython: every code
     REQUIRE(kept_codes(Mode::Lython, codes).size() == 3);
 
-    // a dropped code is dropped whatever the mode is
+    // a dropped code is dropped whatever the mode is, at the consumer boundary: the filter of the
+    // consumers (filter_diagnostics) drops it, the filter of the analyser (filter_for_mode) does not
     AnalysisOptions off;
     off.mode           = Mode::Lython;
     off.disabled_codes = Array<String>{"E-lython-redeclared"};
@@ -166,6 +167,10 @@ TEST_CASE("MODE_Filter_By_Mode") {
     }
     Array<Diagnostic> kept = filter_diagnostics(diagnostics, off);
     REQUIRE(kept.size() == 2);
+    // the analyser keeps the record of a dropped code: `--disable-code` is a display choice
+    REQUIRE(filter_for_mode(diagnostics, off).size() == 3);
+    REQUIRE(!diagnostic_shown(diagnostic_of("E-lython-redeclared"), off));
+    REQUIRE(diagnostic_allowed(diagnostic_of("E-lython-redeclared"), off));
 
     // an enabled code is reported whatever the mode is
     AnalysisOptions on;
@@ -208,9 +213,11 @@ TEST_CASE("MODE_Names_And_Extension") {
     REQUIRE(mode_of_path("<stdin>") == Mode::Lython);
     REQUIRE(mode_of_path("") == Mode::Lython);
 
-    // the default of the options is python's own: a plain `.py` project is not analysed as lython
+    // the default of the options is lython's: a consumer that resolves no options at all (the
+    // language server, the wasm bundle, a bare rvm::CompileOptions) analyses as `.ly` always was
     AnalysisOptions options;
-    REQUIRE(options.mode == Mode::Python);
+    REQUIRE(options.mode == Mode::Lython);
+    REQUIRE(!options.mode_from_command_line);
 }
 
 // the features: the registry is total, a mode has the features of its own
@@ -261,22 +268,22 @@ TEST_CASE("MODE_Pragma") {
     REQUIRE(pragma_mode_of("# lython: mode=gradual\nx = 1\n") == Mode::Gradual);
     REQUIRE(pragma_mode_of("# lython: mode=python\nx = 1\n") == Mode::Python);
     REQUIRE(pragma_mode_of("# lython: mode = lython\nx = 1\n") == Mode::Lython);
-    // absent: the default of the options
-    REQUIRE(pragma_mode_of("x = 1\n") == Mode::Python);
+    // absent: the default of the options (lython, the behaviour of a `.ly` file)
+    REQUIRE(pragma_mode_of("x = 1\n") == Mode::Lython);
     // a comment that is not a pragma
-    REQUIRE(pragma_mode_of("# a comment\nx = 1\n") == Mode::Python);
-    REQUIRE(pragma_mode_of("# lython: features=xml\nx = 1\n") == Mode::Python);
+    REQUIRE(pragma_mode_of("# a comment\nx = 1\n") == Mode::Lython);
+    REQUIRE(pragma_mode_of("# lython: features=xml\nx = 1\n") == Mode::Lython);
     // an unknown mode is not a mode: the default stays
-    REQUIRE(pragma_mode_of("# lython: mode=bogus\nx = 1\n") == Mode::Python);
+    REQUIRE(pragma_mode_of("# lython: mode=bogus\nx = 1\n") == Mode::Lython);
     // inside the docstring of the module: the docstring is a statement of its own, the pragma of
     // the file is the one of its leading comments
-    REQUIRE(pragma_mode_of("\"\"\"# lython: mode=gradual\n\"\"\"\nx = 1\n") == Mode::Python);
+    REQUIRE(pragma_mode_of("\"\"\"# lython: mode=gradual\n\"\"\"\nx = 1\n") == Mode::Lython);
     REQUIRE(pragma_mode_of("# lython: mode=gradual\n\"\"\"# lython: mode=python\n\"\"\"\nx = 1\n") ==
             Mode::Gradual);
     // the pragma of the file is the one of the leading comments: a pragma after the first
     // statement is not one (the comments of the body are read again after the parse, the ones of
     // the head of the body are not)
-    REQUIRE(pragma_mode_of("x = 1\n# lython: mode=gradual\ny = 2\n") == Mode::Python);
+    REQUIRE(pragma_mode_of("x = 1\n# lython: mode=gradual\ny = 2\n") == Mode::Lython);
 }
 
 // pyproject.toml: `[tool.lython]`, a missing file, a malformed one, and the nearest one wins
@@ -366,5 +373,34 @@ TEST_CASE("MODE_PyProject") {
             read_pyproject((directory.path / "mod.py").generic_string().c_str());
         REQUIRE(root.found);
         REQUIRE(root.mode == Mode::Lython);
+    }
+}
+
+// the order of the dial (docs/mode.rst) is exercised by the CLI expectations of `lython lint`
+// (tests/cli/mode_pyproject.py, tests/cli/mode_pragma.py, tests/CMakeLists.txt): resolve_options
+// lives in src/cli/mode_options.cpp, which needs argparse and links into the `lython` executable.
+// What is checked here is the rung the parser reads: a mode the command line named is not
+// overridden by the pragma of the file (Parser::parse_module, Parser::read_pragma)
+TEST_CASE("MODE_Pragma_Yields_To_The_Command_Line") {
+    String const gradual_source(String("# lython: mode=gradual\nx = 1\n"));
+
+    // the parser reads the pragma into its options unless the command line named a mode
+    {
+        StringBuffer reader(gradual_source, String("pragma.py"));
+        Lexer        lex(reader);
+        Parser       parser(lex);
+        parser.options.mode_from_command_line = true;
+        parser.options.mode                   = Mode::Lython;
+        Module* mod = parser.parse_module();
+        REQUIRE(parser.options.mode == Mode::Lython);
+        delete mod;
+    }
+    {
+        StringBuffer reader(gradual_source, String("pragma.py"));
+        Lexer        lex(reader);
+        Parser       parser(lex);
+        Module*      mod = parser.parse_module();
+        REQUIRE(parser.options.mode == Mode::Gradual);
+        delete mod;
     }
 }

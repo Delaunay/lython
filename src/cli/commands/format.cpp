@@ -128,12 +128,10 @@ int FormatCmd::main(argparse::ArgumentParser const& args) {
     // merged into them
     ModeOptions command_line;
     try {
-        std::vector<std::string> options_argv(argv.begin(), argv.end());
-        command_line = read_mode_options(options_argv);
-        merge_mode_args(args, command_line);
+        command_line = read_command_mode(argv, args);
     } catch (std::invalid_argument const& error) {
         std::cerr << error.what() << std::endl;
-        return -1;
+        return 2;
     }
     if (inplace && (!ast || args.get<bool>("--fuzz"))) {
         std::cout << "--inplace reformats files with the AST (not with --tokens or --fuzz)"
