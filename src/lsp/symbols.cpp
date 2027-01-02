@@ -14,9 +14,11 @@
 //    the document, each with its kind (1 read, 2 write, 3 for the declaration itself). The word is
 //    read by the same pass the hover and the navigation read it with (`name_at`), and the ranges
 //    are the words of the source: the name of a `def` / `class` is looked for after its keyword.
-//    The highlights are the words of **one** binding: the uses of the module level name `x` are
-//    not the highlights of a local `x` of a function, and the attribute of `pt.x` is not the name
-//    `x` (it is highlighted only under its own word).
+//    The highlights are the words of **one** binding: the scope the word is bound in (python's
+//    LEGB rule) holds them, so the uses of the module level name `x` are not the highlights of a
+//    local `x` of a function, a local `x` of a function is not a highlight of the module `x` it
+//    shadows, and the attribute of `pt.x` is not the name `x` (it is highlighted only under its
+//    own word, and never together with the `Name`s).
 //
 // The words of the source are looked for with the same rules as the navigation (src/lsp/
 // navigation.cpp): a word is a whole word of the line it is on, and the word of a definition is
@@ -527,11 +529,14 @@ void parameter_words(FunctionDef* definition, std::string const& text, Lines con
 // the highlights of the word under the cursor: the words of the document that carry that word and
 // belong to **the binding the cursor is on**, each one a read, a write or the declaration itself.
 //
-// The binding is the one the scopes of the code query library put the word in (python's LEGB
-// rule, `tooling::name_scope`): the uses of the module level `value` are the highlights of a
-// cursor on that binding, and a cursor on a local of a function highlights the words of that
-// function only, never the module name it shadows. The words of the attributes (`pt.x`) are not
-// the words of the names: they are highlighted only under their own word.
+// The binding is the scope the scopes of the code query library bind the word in (python's LEGB
+// rule, `tooling::name_scope`): the module for a module level name, the function, the lambda, the
+// comprehension or the class body that binds it otherwise. Only the `Name`s of that same scope are
+// the highlights of the word, so a cursor on a local of a function never highlights the module
+// name it shadows, a cursor on the module name never highlights the locals that shadow it, and a
+// name a class body binds is not the name its methods read. The words of the attributes (`pt.x`)
+// are not the words of the names: they are highlighted only under their own word, and never
+// together with the `Name`s.
 void collect_highlights(Document const& document, NameHit const& hit,
                         std::vector<Highlight>& out) {
     if (document.mod == nullptr || str(hit.id).empty()) {
@@ -540,10 +545,14 @@ void collect_highlights(Document const& document, NameHit const& hit,
     String  const word  = str(hit.id);
     Lines const   lines = split_lines(document.text);
 
-    // the binding the word is on, as the node that holds it: the definition the word is a
-    // parameter of, the `def` / `class` whose name is under the cursor, the scope the scopes pass
-    // put a `Name` in (the module, a `def`, a `lambda`, a comprehension, a `class` body), or the
-    // module itself when the word is the module level binding of its name
+    // the words of the attributes are not the words of the names: under the word of an attribute
+    // only the attributes of that word are answered, and never the `Name`s of the document
+    bool const attribute_word = hit.kind == NameHit::WordKinds::Attribute;
+
+    // the scope the binding of the word is in, as the node that holds it: the definition the word
+    // is a parameter of, the `def` / `class` whose name is under the cursor, the scope the scopes
+    // pass binds a `Name` in (python's LEGB rule), or the module itself for a word of a module
+    // level binding (a word of an import, a module level `def` / `class`)
     Node* holder = nullptr;
     if (hit.parameter && hit.node != nullptr && hit.node->kind == NodeKind::FunctionDef) {
         holder = const_cast<Node*>(hit.node);
@@ -552,8 +561,8 @@ void collect_highlights(Document const& document, NameHit const& hit,
         holder = const_cast<Node*>(hit.node);
     } else if (Name const* name =
                    hit.node != nullptr ? dynamic_cast<Name const*>(hit.node) : nullptr) {
-        // the scope the scopes pass put the word in: the definition that binds it, or the module
-        // itself for a module level name
+        // the scope that binds the word: the definition it is a local of, or the module itself
+        // when the name is a module level name
         Node const* scope = tooling::name_scope(document.mod.get(), name);
         holder = const_cast<Node*>(scope != nullptr
                                        ? scope
@@ -564,47 +573,78 @@ void collect_highlights(Document const& document, NameHit const& hit,
         holder = document.mod.get();
     }
 
-    // the definitions the word is bound by: the definitions of that name the holder holds
-    std::vector<Node*> definitions;
-    std::function<void(Node*)> collect_definitions = [&](Node* node) {
-        if (node == nullptr) {
-            return;
-        }
-        if (node->kind == NodeKind::FunctionDef || node->kind == NodeKind::ClassDef) {
-            Identifier const& named = node->kind == NodeKind::FunctionDef
-                                          ? cast<FunctionDef>(node)->name
-                                          : cast<ClassDef>(node)->name;
-            if (named == word) {
-                definitions.push_back(node);
-            }
-        }
-        for (GCObject* child: node->get_children()) {
-            if (Node* child_node = dynamic_cast<Node*>(child)) {
-                collect_definitions(child_node);
-            }
-        }
-    };
+    // the statements of the holder, the ones that bind the word: the body of the holder is walked
+    // without its nested definitions, a definition of its own binds its own names
     std::vector<StmtNode*> statements;
     body_statements(holder, statements);
+    std::vector<StmtNode*> owned;
     for (StmtNode* statement: statements) {
-        collect_definitions(statement);
-    }
-    for (Node* definition: definitions) {
-        if (definition->kind == NodeKind::FunctionDef) {
-            parameter_words(cast<FunctionDef>(definition), document.text, lines, out);
-        }
-        if (DiagnosticRange const found = definition_word_range(definition, document.text, lines);
-            found.known()) {
-            out.push_back({found, Declaration});
-        }
-    }
-
-    // the words of the statements that bind the word in the holder
-    body_statements(holder, statements);
-    for (StmtNode* statement: statements) {
-        if (statement == nullptr) {
+        if (statement != nullptr &&
+            (statement->kind == NodeKind::FunctionDef || statement->kind == NodeKind::ClassDef)) {
             continue;
         }
+        owned.push_back(statement);
+    }
+
+    // the words the holder binds: the name of a `def` / `class` written in its own body (a nested
+    // definition of the holder is a definition of that holder's body, not of the scope around it),
+    // the targets of the statements that bind the word, and the parameters of a definition
+    if (holder != document.mod.get() &&
+        (holder->kind == NodeKind::FunctionDef || holder->kind == NodeKind::ClassDef)) {
+        Identifier const& named = holder->kind == NodeKind::FunctionDef
+                                      ? cast<FunctionDef>(holder)->name
+                                      : cast<ClassDef>(holder)->name;
+        if (named == word) {
+            if (DiagnosticRange const found = definition_word_range(holder, document.text, lines);
+                found.known()) {
+                out.push_back({found, Declaration});
+            }
+        }
+    }
+    // the parameters of the holder: a parameter is bound by the definition that takes it, so its
+    // word is a write of that binding whatever else the cursor is on
+    if (holder->kind == NodeKind::FunctionDef) {
+        parameter_words(cast<FunctionDef>(holder), document.text, lines, out);
+    }
+    // the word of a `global` / `nonlocal` statement of the holder: the name it declares is bound
+    // by the module (or by the scope around it), but the statement is a word of this document
+    // that carries the name, and it is a write of that binding. The word is looked for in the
+    // line of the statement, after the keyword that introduces it: the parser gives no location
+    // to the identifiers of such a statement, and the statement of a nested definition is written
+    // after its keyword
+    for (StmtNode* statement: owned) {
+        if (statement == nullptr ||
+            (statement->kind != NodeKind::Global && statement->kind != NodeKind::Nonlocal)) {
+            continue;
+        }
+        DiagnosticRange const range =
+            DiagnosticRange::of(static_cast<Node const*>(statement));
+        std::string const     line = range.known()
+                                         ? line_text(lines, document.text,
+                                                     std::size_t(range.lineno) - 1)
+                                         : std::string();
+        std::vector<BoundName> targets;
+        bound_names(statement, targets);
+        for (BoundName const& target: targets) {
+            std::string const name = bound_name(target);
+            if (name.empty() || name != std_string(word) || !range.known()) {
+                continue;
+            }
+            // the keyword of the statement: `nonlocal` is longer than `global`
+            std::size_t const keyword = statement->kind == NodeKind::Global ? 6 : 8;
+            if (DiagnosticRange const found =
+                    word_range(line, range.lineno, name,
+                               std::size_t(std::max(range.col_offset, 0)) + keyword);
+                found.known()) {
+                // the statement that declares the name is a write of it: the identifier of a
+                // `global` statement carries the context of the name it names, which is not the
+                // context of the statement
+                out.push_back({found, Write});
+            }
+            break;
+        }
+    }
+    for (StmtNode* statement: owned) {
         std::vector<BoundName> targets;
         bound_names(statement, targets);
         for (BoundName const& target: targets) {
@@ -623,31 +663,28 @@ void collect_highlights(Document const& document, NameHit const& hit,
             }
         }
     }
-
-    // the uses of the word: every `Name` of the document that carries it and the binding of the
-    // cursor holds, and the attribute of `pt.x` only under the word of the attribute itself
-    bool const attribute_word = hit.kind == NameHit::WordKinds::Attribute;
+    // the uses of the word: the `Name`s the scopes pass binds in the very scope of the cursor
+    // (python's LEGB rule, `tooling::name_scope`), and the attributes of that word under the word
+    // of an attribute. A `Name` of another scope of its own -- a local of another function, the
+    // name a class body binds read from a method, the module name a local shadows -- is not a
+    // highlight of the word the cursor is on
     std::function<void(Node*)> walk = [&](Node* node) {
         if (node == nullptr) {
             return;
         }
-        if (node->kind == NodeKind::Name) {
+        if (!attribute_word && node->kind == NodeKind::Name) {
             Name* use = cast<Name>(node);
-            // the use is of the binding the cursor is on when the holder holds it: a name of
-            // another scope of its own (a local of another function, a parameter of another
-            // definition) is not a highlight of the name the cursor is on. A `global` name is the
-            // module level binding of its word, whatever the scope it is written in
-            if (use != nullptr && use->id == word &&
-                (GCObject::owned_by(use, holder) ||
-                 (holder == document.mod.get() &&
-                  tooling::is_module_level_name(document.mod.get(), use)))) {
-                // a `Name` is a write when the parser gave it a storing context (the target of
-                // an assignment, of a `for`, of a `with ... as`, of a `del`, a walrus) and a read
-                // otherwise: the value side of `total = value + 2` is a read
-                bool const stores = use->ctx != ExprContext::Load;
-                if (DiagnosticRange const found = name_word_range(&document, lines, use);
-                    found.known()) {
-                    out.push_back({found, stores ? Write : Read});
+            if (use != nullptr && use->id == word) {
+                Node const* scope = tooling::name_scope(document.mod.get(), use);
+                if (scope == holder) {
+                    // a `Name` is a write when the parser gave it a storing context (the target of
+                    // an assignment, of a `for`, of a `with ... as`, of a `del`, a walrus) and a
+                    // read otherwise: the value side of `total = value + 2` is a read
+                    bool const stores = use->ctx != ExprContext::Load;
+                    if (DiagnosticRange const found = name_word_range(&document, lines, use);
+                        found.known()) {
+                        out.push_back({found, stores ? Write : Read});
+                    }
                 }
             }
         } else if (attribute_word && node->kind == NodeKind::Attribute) {

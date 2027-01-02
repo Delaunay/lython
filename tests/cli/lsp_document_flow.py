@@ -542,14 +542,14 @@ def flow(process, main_uri, package_uri, main_file, package_file,
     ok &= check("outline of the package", symbols_of(client, 19, package_uri),
                 "greet/12/3:4/3:0-5:26")
 
-    # the highlights of the use of the imported name: the read of that use alone. The word of the
-    # import is the binding of the name (the scopes pass puts the use in the scope of the import),
-    # and the two words are not of the same binding: the `def` of the other document is not a word
-    # of this one, and the alias of the import is not a use of it
+    # the highlights of the use of the imported name: the read of that use and the word of the
+    # import that binds it. Both are the words of the module level binding of the name (the import
+    # binds it, the use reads it), and the `def` of the other document is not a word of this one
     #   MAIN[4] == '    return greet("world")\n'
     ok &= check("highlights of the imported name",
                 highlights_of(client, 20, main_uri, 4, used_column),
-                "4:%d-4:%d:1" % (used_column, used_column + len("greet")))
+                "4:%d-4:%d:1 0:%d-0:%d:2" % (used_column, used_column + len("greet"),
+                                             import_column, import_column + len("greet")))
     # the word of the import is the binding the cursor is on then: the word of the import itself,
     # and the uses of the name the import binds in this document
     ok &= check("highlights of the word of the import",

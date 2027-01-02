@@ -413,6 +413,35 @@ struct Scopes: comptime::Walk {
         }
         return true;
     }
+
+    // the scope the name of a `Name` node is bound in, python's LEGB rule: the module for a module
+    // level name (a name no scope of its own binds, a `global` name), otherwise the scope around
+    // it that binds that word first -- a function, a lambda, a comprehension, and a class body
+    // only for the names the class body itself binds (a class body is not seen from the methods of
+    // the class it is the body of). nullptr when the pass read no binding for the name
+    Scope const* binding_scope(Name const* name) const {
+        if (name == nullptr) {
+            return nullptr;
+        }
+        auto found = of.find(name);
+        if (found == of.end() || module_level(name)) {
+            return nullptr;
+        }
+        String const id = str(name->id);
+        for (Scope const* scope = found->second; scope != nullptr; scope = scope->parent) {
+            if (scope->global.count(id) > 0) {
+                return nullptr;
+            }
+            // a class body is seen only from the names it binds itself
+            if (scope->class_body && scope->local.count(id) == 0) {
+                continue;
+            }
+            if (scope->local.count(id) > 0) {
+                return scope;
+            }
+        }
+        return nullptr;
+    }
 };
 
 Set<Node const*> local_names(Module* mod) {
@@ -431,8 +460,13 @@ Node const* name_scope(Module* mod, Name const* name) {
         return nullptr;
     }
     Scopes const scopes(mod);
-    auto const   found = scopes.of.find(name);
-    return found == scopes.of.end() ? nullptr : found->second->node;
+    // a module level name is bound by the module itself, the other names by the scope around it
+    // that binds them first (python's LEGB rule)
+    if (scopes.module_level(name)) {
+        return mod;
+    }
+    Scope const* scope = scopes.binding_scope(name);
+    return scope == nullptr ? nullptr : scope->node;
 }
 
 bool is_module_level_name(Module* mod, Name const* name) {

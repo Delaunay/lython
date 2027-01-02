@@ -159,10 +159,12 @@ constexpr int MAX_IMPORT_DEPTH = 100;
 // module level), see `Scopes::module_level`
 Set<Node const*> local_names(Module* mod);
 
-// the node the scope a `Name` is bound in belongs to: the `Module` itself, the `FunctionDef` /
-// `Lambda` / comprehension / `ClassDef` that binds it (python's LEGB rule, the same pass
-// `local_names` reads). nullptr when the pass read no binding for the name: it is the module level
-// binding of its name
+// the scope the name a `Name` node is bound in, python's LEGB rule: the `Module` itself when the
+// name is a module level name (a name no scope of its own binds, and a `global` name), otherwise
+// the nearest enclosing function, lambda, comprehension or class body that binds that word (a
+// class body is its own scope: it is not seen from the methods of the class it is the body of).
+// nullptr when the pass read no binding for the name: it is the module level binding of its name.
+// This is the scope the highlights of a word follow (`documentHighlight`, src/lsp/symbols.cpp)
 Node const* name_scope(Module* mod, Name const* name);
 
 // whether the `Name` is the module level binding of its name (python's LEGB rule: a name a scope
