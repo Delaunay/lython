@@ -358,13 +358,16 @@ Sema never reports an error on code python runs: when it cannot know, the type i
   ``T`` of ``def f[T]`` and the ``T`` of ``def g[T]`` are two types). Their content is not known
   where they are written (it is bound at the call): any value is compatible with one, an operation
   on one is not checked. The call of a generic function binds them from its arguments
-  (``f(1, "a")`` for ``def f[T](x: T, y: T)`` binds ``T`` to the two types the arguments have) and
-  the result is the return type with those bindings (``f(1)`` is an ``i32``); the call of a generic
-  class binds them from the arguments of its subscript (``Box[int](1)``), from the arguments of the
-  call when the class is called by its bare name (``Box(1)``), and its constructor is checked
-  against them (``Box[int]("a")`` is an error). A parameter bound to values of unrelated types is
-  unknown (``Any``): the call is shown against the arrow it would need, the parameter itself is not
-  reported twice
+  (``f(1, 2)`` for ``def f[T](x: T, y: T)`` binds ``T`` to ``i32``) and the result is the return
+  type with those bindings (``f(1)`` is an ``i32``); the call of a generic class binds them from
+  the arguments of its subscript (``Box[int](1)``), from the arguments of the call when the class
+  is called by its bare name (``Box(1)``), and its constructor is checked against them
+  (``Box[int]("a")`` is an error). One name, one type: the first argument that binds a type
+  parameter fixes it, a later argument of another type is reported against that binding
+  (``P(1, "a")`` for ``class P[T]`` with ``def __init__(self, a: T, b: T)`` is
+  ``argument 'b' must be 'i32', got 'str'``). The parameters of the stubs (``list[T]``,
+  ``dict[K, V]``) are a different case: a parameter bound to values of unrelated types is unknown
+  (``Any``) there, and the call is shown against the arrow it would need
 * a subscript of a generic class of the program keeps its arguments in an annotation
   (``b: Box[int]``) and in a call (``Box[int](1)``); read as a value it is the class. Its
   arguments are not checked: ``Box(1)`` is a ``Box``, compatible with ``Box[int]``

@@ -316,7 +316,7 @@ d = g(1)
 e = g("a")
 # <<
 
-# >> error:: TypeError: expression `f(1, "a")` of type `(i32, str) -> Any` is not compatible with expression `f` of type `(T, T) -> T`
+# >> error:: TypeError: expression `f(1, "a")` of type `(i32, str) -> i32` is not compatible with expression `f` of type `(T, T) -> T`
 
 # > sema: an operation on a type variable is not checked, its content is bound at the call
 # >> code
