@@ -162,10 +162,20 @@ Set<Node const*> local_names(Module* mod);
 // the scope the name a `Name` node is bound in, python's LEGB rule: the `Module` itself when the
 // name is a module level name (a name no scope of its own binds, and a `global` name), otherwise
 // the nearest enclosing function, lambda, comprehension or class body that binds that word (a
-// class body is its own scope: it is not seen from the methods of the class it is the body of).
+// class body is its own scope: it is not seen from the methods of the class it is the body of; a
+// scope that declares the name `nonlocal` does not bind it, the function around that does).
 // nullptr when the pass read no binding for the name: it is the module level binding of its name.
 // This is the scope the highlights of a word follow (`documentHighlight`, src/lsp/symbols.cpp)
 Node const* name_scope(Module* mod, Name const* name);
+
+// the scope the name of a `def` / `class` statement is bound in: the `Module`, or the function or
+// class body the statement is written in. nullptr when the statement is not a definition of `mod`
+Node const* definition_scope(Module* mod, Node const* definition);
+
+// the scope the name `name` of a `global` / `nonlocal` statement is bound in: the `Module` for a
+// `global`, the nearest function around the one that declares it that binds the name for a
+// `nonlocal`. nullptr when no scope binds it
+Node const* declaration_scope(Module* mod, Node const* declaration, StringRef const& name);
 
 // whether the `Name` is the module level binding of its name (python's LEGB rule: a name a scope
 // of its own binds -- a local, a parameter, a comprehension variable, a name of a class body -- is

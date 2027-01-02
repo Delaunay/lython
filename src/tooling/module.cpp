@@ -282,6 +282,7 @@ struct Scope {
     bool         comprehension = false;
     Set<String>  local;     // the names it binds (targets, parameters, def, import, as, del, ...)
     Set<String>  global;    // the names it declares `global`
+    Set<String>  nonlocal;  // the names it declares `nonlocal`: bound by a function around it
 };
 
 // the first pass: the scopes of a module, and the scope each Name is in. A name is local to a
@@ -290,6 +291,9 @@ struct Scopes: comptime::Walk {
     std::deque<Scope>               all;  // stable addresses
     Array<Scope*>                   stack;
     Dict<Node const*, Scope const*> of;
+    // the scope a `def` / `class` statement binds its name in, and the scope a `global` /
+    // `nonlocal` statement is written in
+    Dict<Node const*, Scope const*> statement_scope;
 
     explicit Scopes(Module* mod) {
         open(false, false, mod);
@@ -326,7 +330,18 @@ struct Scopes: comptime::Walk {
             for (Identifier& name: decl->names) {
                 stack.back()->global.insert(str(name));
             }
+            statement_scope[stmt] = stack.back();
             return;
+        }
+        if (Nonlocal* decl = cast<Nonlocal>(stmt)) {
+            for (Identifier& name: decl->names) {
+                stack.back()->nonlocal.insert(str(name));
+            }
+            statement_scope[stmt] = stack.back();
+            return;
+        }
+        if (stmt->kind == NodeKind::FunctionDef || stmt->kind == NodeKind::ClassDef) {
+            statement_scope[stmt] = stack.back();
         }
         // the Indexer walks the bases of a class (the base walk does not), in the scope around it
         if (ClassDef* def = cast<ClassDef>(stmt)) {
@@ -427,13 +442,21 @@ struct Scopes: comptime::Walk {
         if (found == of.end() || module_level(name)) {
             return nullptr;
         }
-        String const id = str(name->id);
-        for (Scope const* scope = found->second; scope != nullptr; scope = scope->parent) {
+        return binding_scope_from(found->second, str(name->id));
+    }
+
+    // the scope the word `id` read from `scope` is bound in (see `binding_scope`). A scope that
+    // declares the word `nonlocal` does not bind it: the function around it that binds it does
+    Scope const* binding_scope_from(Scope const* start, String const& id) const {
+        for (Scope const* scope = start; scope != nullptr; scope = scope->parent) {
             if (scope->global.count(id) > 0) {
                 return nullptr;
             }
+            if (scope->nonlocal.count(id) > 0) {
+                continue;
+            }
             // a class body is seen only from the names it binds itself
-            if (scope->class_body && scope->local.count(id) == 0) {
+            if (scope->class_body && (scope != start || scope->local.count(id) == 0)) {
                 continue;
             }
             if (scope->local.count(id) > 0) {
@@ -467,6 +490,40 @@ Node const* name_scope(Module* mod, Name const* name) {
     }
     Scope const* scope = scopes.binding_scope(name);
     return scope == nullptr ? nullptr : scope->node;
+}
+
+Node const* definition_scope(Module* mod, Node const* definition) {
+    if (definition == nullptr) {
+        return nullptr;
+    }
+    Scopes const scopes(mod);
+    auto const   found = scopes.statement_scope.find(definition);
+    if (found == scopes.statement_scope.end()) {
+        return nullptr;
+    }
+    return found->second->node;
+}
+
+Node const* declaration_scope(Module* mod, Node const* declaration, StringRef const& name) {
+    if (declaration == nullptr) {
+        return nullptr;
+    }
+    Scopes const scopes(mod);
+    auto const   found = scopes.statement_scope.find(declaration);
+    if (found == scopes.statement_scope.end()) {
+        return nullptr;
+    }
+    if (declaration->kind == NodeKind::Global) {
+        return mod;
+    }
+    // `nonlocal x`: the function around the one that declares it that binds `x`
+    Scope const* scope = found->second->parent == nullptr
+                             ? nullptr
+                             : scopes.binding_scope_from(found->second->parent, str(name));
+    if (scope == nullptr || scope->parent == nullptr) {
+        return nullptr;
+    }
+    return scope->node;
 }
 
 bool is_module_level_name(Module* mod, Name const* name) {

@@ -1347,10 +1347,10 @@ TEST_CASE("LSP_Document_Highlight") {
     // the word under the cursor is answered first, then the rest of the document
     REQUIRE(highlights_of(store, "file:///lsp_highlight/main.py", 1, 9) ==
             "1:8-1:13:1 0:0-0:5:2 5:11-5:16:1");
-    // the call of the name of a `def` is a read of it: the name of the `def` is not a use of the
-    // name, it is the declaration itself, and it is answered by `textDocument/definition` and by
-    // `textDocument/documentSymbol`, not as a highlight of a use
-    REQUIRE(highlights_of(store, "file:///lsp_highlight/main.py", 8, 0) == "8:0-8:4:1");
+    // the call of the name of a `def` is a read of it, and the name of the `def` is the
+    // declaration itself (3): a cursor on either highlights both
+    REQUIRE(highlights_of(store, "file:///lsp_highlight/main.py", 8, 0) == "8:0-8:4:1 4:4-4:8:3");
+    REQUIRE(highlights_of(store, "file:///lsp_highlight/main.py", 4, 5) == "4:4-4:8:3 8:0-8:4:1");
     // a name a scope of its own binds is not a highlight of the module name it shadows: the
     // module level `value` is the target of the assignment and the reads of it that are not the
     // local of `f`
@@ -1437,6 +1437,20 @@ TEST_CASE("LSP_Document_Highlight_Binding") {
     // the parameter of that line as a read
     REQUIRE(highlights_of(store, "file:///lsp_highlight/binding.py", 3, 16) ==
             "3:15-3:19:1 1:10-1:14:2 1:16-1:20:2 2:8-2:12:1");
+    // an attribute cursor answers the attributes of its word alone: the module level `name` the
+    // value side of `self.name = name` reads is not one of them, nor is its target
+    //   0: name = "a"
+    //   1: class P:
+    //   2:     def __init__(self):
+    //   3:         self.name = name
+    store.open(String(uri.c_str()), "name = \"a\"\n"
+                    "class P:\n"
+                    "    def __init__(self):\n"
+                    "        self.name = name\n",
+               1);
+    REQUIRE(highlights_of(store, "file:///lsp_highlight/binding.py", 3, 14) == "3:13-3:17:2");
+    REQUIRE(highlights_of(store, "file:///lsp_highlight/binding.py", 0, 0) ==
+            "0:0-0:4:2 3:20-3:24:1");
 }
 
 TEST_CASE("LSP_Document_Highlight_Scopes") {
@@ -1474,12 +1488,17 @@ TEST_CASE("LSP_Document_Highlight_Scopes") {
     // a `global` name is the module level binding of its word, whatever the scope it is written
     // in: the module binding, the target of the assignment and the read of it, and the read of the
     // module level `count` of the method of `K`
+    // module level `count` of the method of `K`. The word of the `global` statement is a write of
+    // that binding too
     REQUIRE(highlights_of(store, "file:///lsp_highlight/scopes.py", 0, 0) ==
-            "0:0-0:5:2 3:4-3:9:2 3:12-3:17:1 9:6-9:11:1 13:15-13:20:1");
+            "0:0-0:5:2 2:11-2:16:2 3:4-3:9:2 3:12-3:17:1 9:6-9:11:1 13:15-13:20:1");
     // the target of the assignment of `bump` and the read of it: both are words of the module
     // level `count` the `global` statement declares
     REQUIRE(highlights_of(store, "file:///lsp_highlight/scopes.py", 3, 5) ==
-            "3:4-3:9:2 0:0-0:5:2 3:12-3:17:1 9:6-9:11:1 13:15-13:20:1");
+            "3:4-3:9:2 0:0-0:5:2 2:11-2:16:2 3:12-3:17:1 9:6-9:11:1 13:15-13:20:1");
+    // the word of the `global` statement is a cursor of its own: the module binding it names
+    REQUIRE(highlights_of(store, "file:///lsp_highlight/scopes.py", 2, 12) ==
+            "2:11-2:16:2 0:0-0:5:2 3:4-3:9:2 3:12-3:17:1 9:6-9:11:1 13:15-13:20:1");
     // the local of `outer`: a closure reads it from `inner`, the comprehension variable of the
     // list comprehension and the module level `v` of `print` are not it
     REQUIRE(highlights_of(store, "file:///lsp_highlight/scopes.py", 5, 4) == "5:4-5:5:2 7:15-7:16:1");
@@ -1489,15 +1508,72 @@ TEST_CASE("LSP_Document_Highlight_Scopes") {
     // variable of the comprehension: the read of it in `print` is its own, and it is a word of
     // the module level binding of the name (the module binds it, the name is not bound anywhere)
     REQUIRE(highlights_of(store, "file:///lsp_highlight/scopes.py", 9, 6) ==
-            "9:6-9:11:1 0:0-0:5:2 3:4-3:9:2 3:12-3:17:1 13:15-13:20:1");
-    // the variable of the comprehension is its own scope: the word of its target is a word of
-    // that scope, and the request answers `null` -- the pass reads the target of a comprehension
-    // as a use of the name around it, so the word of the target is not a word of the scope of the
-    // comprehension (a limit of the highlights, see docs/lsp.rst)
-    REQUIRE(highlights_of(store, "file:///lsp_highlight/scopes.py", 8, 12).empty());
+            "9:6-9:11:1 0:0-0:5:2 2:11-2:16:2 3:4-3:9:2 3:12-3:17:1 13:15-13:20:1");
+    // the variable of the comprehension is its own scope: the element reads it and the target of
+    // its `for` writes it, and neither is the local `v` of `outer` nor the module level `v`
+    REQUIRE(highlights_of(store, "file:///lsp_highlight/scopes.py", 8, 11) ==
+            "8:11-8:12:1 8:17-8:18:2");
+    REQUIRE(highlights_of(store, "file:///lsp_highlight/scopes.py", 8, 17) ==
+            "8:17-8:18:2 8:11-8:12:1");
     // a class body is its own scope: the name it binds is not the module name of the same word,
     // and the method of the class reads the module level name, not the one of the class body
     REQUIRE(highlights_of(store, "file:///lsp_highlight/scopes.py", 11, 4) == "11:4-11:9:2");
     REQUIRE(highlights_of(store, "file:///lsp_highlight/scopes.py", 13, 15) ==
-            "13:15-13:20:1 0:0-0:5:2 3:4-3:9:2 3:12-3:17:1 9:6-9:11:1");
+            "13:15-13:20:1 0:0-0:5:2 2:11-2:16:2 3:4-3:9:2 3:12-3:17:1 9:6-9:11:1");
+}
+
+TEST_CASE("LSP_Document_Highlight_Definitions") {
+    DocumentStore store;
+    std::string const uri("file:///lsp_highlight/defs.py");
+    //   0: def outer():
+    //   1:     total = 0
+    //   2:     def inc():
+    //   3:         nonlocal total
+    //   4:         total = total + 1
+    //   5:         return total
+    //   6:     def inner():
+    //   7:         return inc()
+    //   8:     return inner()
+    //   9: class Box:
+    //  10:     pass
+    //  11: b = Box()
+    //  12: if b:
+    //  13:     def late():
+    //  14:         return 2
+    //  15: late()
+    store.open(String(uri.c_str()), "def outer():\n"
+                    "    total = 0\n"
+                    "    def inc():\n"
+                    "        nonlocal total\n"
+                    "        total = total + 1\n"
+                    "        return total\n"
+                    "    def inner():\n"
+                    "        return inc()\n"
+                    "    return inner()\n"
+                    "class Box:\n"
+                    "    pass\n"
+                    "b = Box()\n"
+                    "if b:\n"
+                    "    def late():\n"
+                    "        return 2\n"
+                    "late()\n",
+               1);
+    // a nested `def` is bound in the function it is written in: its name is the declaration (3)
+    // of the call another nested function makes of it, from either end
+    REQUIRE(highlights_of(store, "file:///lsp_highlight/defs.py", 2, 8) == "2:8-2:11:3 7:15-7:18:1");
+    REQUIRE(highlights_of(store, "file:///lsp_highlight/defs.py", 7, 15) == "7:15-7:18:1 2:8-2:11:3");
+    // a `class` name and the call of it
+    REQUIRE(highlights_of(store, "file:///lsp_highlight/defs.py", 9, 6) == "9:6-9:9:3 11:4-11:7:1");
+    REQUIRE(highlights_of(store, "file:///lsp_highlight/defs.py", 11, 4) == "11:4-11:7:1 9:6-9:9:3");
+    // a `def` under an `if` of the module is a module level binding too
+    REQUIRE(highlights_of(store, "file:///lsp_highlight/defs.py", 15, 0) ==
+            "15:0-15:4:1 13:8-13:12:3");
+    // a `nonlocal` name is the local of the function around that binds it: the target of
+    // `outer`, the `nonlocal` word and the uses in `inc` are one binding, from every word of it
+    std::string const total = "1:4-1:9:2 3:17-3:22:2 4:8-4:13:2 4:16-4:21:1 5:15-5:20:1";
+    REQUIRE(highlights_of(store, "file:///lsp_highlight/defs.py", 1, 4) == total);
+    REQUIRE(highlights_of(store, "file:///lsp_highlight/defs.py", 4, 8) ==
+            "4:8-4:13:2 1:4-1:9:2 3:17-3:22:2 4:16-4:21:1 5:15-5:20:1");
+    REQUIRE(highlights_of(store, "file:///lsp_highlight/defs.py", 3, 18) ==
+            "3:17-3:22:2 1:4-1:9:2 4:8-4:13:2 4:16-4:21:1 5:15-5:20:1");
 }

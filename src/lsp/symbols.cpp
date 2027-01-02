@@ -526,6 +526,59 @@ void parameter_words(FunctionDef* definition, std::string const& text, Lines con
     }
 }
 
+// a word of a `global` / `nonlocal` statement: the statement, the name it declares and the range
+// of that word. The parser gives no location to the identifiers of such a statement: the word is
+// looked for in the line of the statement, after the keyword that introduces it
+struct DeclarationWord {
+    Node const*     statement = nullptr;
+    StringRef       name;
+    DiagnosticRange range;
+};
+
+// the words of the `global` / `nonlocal` statements of the whole document that declare `word`
+// (every word of them when `word` is empty)
+std::vector<DeclarationWord> declaration_words(Document const& document, Lines const& lines,
+                                               String const& word) {
+    std::vector<DeclarationWord> out;
+    std::function<void(Node*)>   walk = [&](Node* node) {
+        if (node == nullptr) {
+            return;
+        }
+        if (node->kind == NodeKind::Global || node->kind == NodeKind::Nonlocal) {
+            DiagnosticRange const range = DiagnosticRange::of(static_cast<Node const*>(node));
+            if (!range.known()) {
+                return;
+            }
+            std::string const line =
+                line_text(lines, document.text, std::size_t(range.lineno) - 1);
+            Array<Identifier> const& declared = node->kind == NodeKind::Global
+                                                    ? cast<Global>(node)->names
+                                                    : cast<Nonlocal>(node)->names;
+            // the keyword of the statement: `nonlocal` is longer than `global`
+            std::size_t const keyword = node->kind == NodeKind::Global ? 6 : 8;
+            for (Identifier const& name: declared) {
+                if (!word.empty() && !(name == word)) {
+                    continue;
+                }
+                if (DiagnosticRange const found =
+                        word_range(line, range.lineno, std_string(str(name)),
+                                   std::size_t(std::max(range.col_offset, 0)) + keyword);
+                    found.known()) {
+                    out.push_back({node, name, found});
+                }
+            }
+            return;
+        }
+        for (GCObject* child: node->get_children()) {
+            if (Node* child_node = dynamic_cast<Node*>(child)) {
+                walk(child_node);
+            }
+        }
+    };
+    walk(document.mod.get());
+    return out;
+}
+
 // the highlights of the word under the cursor: the words of the document that carry that word and
 // belong to **the binding the cursor is on**, each one a read, a write or the declaration itself.
 //
@@ -534,7 +587,9 @@ void parameter_words(FunctionDef* definition, std::string const& text, Lines con
 // comprehension or the class body that binds it otherwise. Only the `Name`s of that same scope are
 // the highlights of the word, so a cursor on a local of a function never highlights the module
 // name it shadows, a cursor on the module name never highlights the locals that shadow it, and a
-// name a class body binds is not the name its methods read. The words of the attributes (`pt.x`)
+// name a class body binds is not the name its methods read. The name of a `def` / `class` is
+// bound in the scope it is written in, so it is the declaration of the calls of that scope, and a
+// `nonlocal` name is the local of the function around that binds it. The words of the attributes (`pt.x`)
 // are not the words of the names: they are highlighted only under their own word, and never
 // together with the `Name`s.
 void collect_highlights(Document const& document, NameHit const& hit,
@@ -550,116 +605,118 @@ void collect_highlights(Document const& document, NameHit const& hit,
     bool const attribute_word = hit.kind == NameHit::WordKinds::Attribute;
 
     // the scope the binding of the word is in, as the node that holds it: the definition the word
-    // is a parameter of, the `def` / `class` whose name is under the cursor, the scope the scopes
-    // pass binds a `Name` in (python's LEGB rule), or the module itself for a word of a module
-    // level binding (a word of an import, a module level `def` / `class`)
-    Node* holder = nullptr;
-    if (hit.parameter && hit.node != nullptr && hit.node->kind == NodeKind::FunctionDef) {
+    // is a parameter of, the scope a `def` / `class` binds its name in (the module, or the function
+    // or class body it is written in: the calls of a function are bound where it is defined), the
+    // scope a `global` / `nonlocal` word names, the scope the scopes pass binds a `Name` in
+    // (python's LEGB rule), or the module itself for a word of a module level import
+    Module* const mod    = document.mod.get();
+    Node*         holder = nullptr;
+    if (attribute_word) {
+        holder = mod;
+    } else if (hit.parameter && hit.node != nullptr && hit.node->kind == NodeKind::FunctionDef) {
         holder = const_cast<Node*>(hit.node);
     } else if (hit.node != nullptr &&
                (hit.node->kind == NodeKind::FunctionDef || hit.node->kind == NodeKind::ClassDef)) {
-        holder = const_cast<Node*>(hit.node);
+        holder = const_cast<Node*>(tooling::definition_scope(mod, hit.node));
+    } else if (hit.node != nullptr &&
+               (hit.node->kind == NodeKind::Global || hit.node->kind == NodeKind::Nonlocal)) {
+        holder = const_cast<Node*>(tooling::declaration_scope(mod, hit.node, hit.id));
     } else if (Name const* name =
                    hit.node != nullptr ? dynamic_cast<Name const*>(hit.node) : nullptr) {
         // the scope that binds the word: the definition it is a local of, or the module itself
         // when the name is a module level name
-        Node const* scope = tooling::name_scope(document.mod.get(), name);
-        holder = const_cast<Node*>(scope != nullptr
-                                       ? scope
-                                       : static_cast<Node const*>(document.mod.get()));
+        Node const* scope = tooling::name_scope(mod, name);
+        holder = const_cast<Node*>(scope != nullptr ? scope : static_cast<Node const*>(mod));
     } else {
         // a word of an import statement, or a word the pass read no node for: the module holds
         // the binding, and the statements of its body bind the name
-        holder = document.mod.get();
+        holder = mod;
+    }
+    if (holder == nullptr) {
+        // a `nonlocal` word no function around binds: the word is its only highlight
+        out.push_back({hit.range, Write});
+        return;
     }
 
-    // the statements of the holder, the ones that bind the word: the body of the holder is walked
-    // without its nested definitions, a definition of its own binds its own names
-    std::vector<StmtNode*> statements;
-    body_statements(holder, statements);
-    std::vector<StmtNode*> owned;
-    for (StmtNode* statement: statements) {
-        if (statement != nullptr &&
-            (statement->kind == NodeKind::FunctionDef || statement->kind == NodeKind::ClassDef)) {
-            continue;
-        }
-        owned.push_back(statement);
-    }
+    // the words of the attributes are answered by the walk below alone: the declarations, the
+    // parameters and the targets are the words of the names
+    if (!attribute_word) {
+        // the statements of the holder, the ones that bind the word: the body of the holder is
+        // walked without its nested definitions, a definition of its own binds its own names
+        std::vector<StmtNode*> statements;
+        body_statements(holder, statements);
 
-    // the words the holder binds: the name of a `def` / `class` written in its own body (a nested
-    // definition of the holder is a definition of that holder's body, not of the scope around it),
-    // the targets of the statements that bind the word, and the parameters of a definition
-    if (holder != document.mod.get() &&
-        (holder->kind == NodeKind::FunctionDef || holder->kind == NodeKind::ClassDef)) {
-        Identifier const& named = holder->kind == NodeKind::FunctionDef
-                                      ? cast<FunctionDef>(holder)->name
-                                      : cast<ClassDef>(holder)->name;
-        if (named == word) {
-            if (DiagnosticRange const found = definition_word_range(holder, document.text, lines);
-                found.known()) {
-                out.push_back({found, Declaration});
-            }
-        }
-    }
-    // the parameters of the holder: a parameter is bound by the definition that takes it, so its
-    // word is a write of that binding whatever else the cursor is on
-    if (holder->kind == NodeKind::FunctionDef) {
-        parameter_words(cast<FunctionDef>(holder), document.text, lines, out);
-    }
-    // the word of a `global` / `nonlocal` statement of the holder: the name it declares is bound
-    // by the module (or by the scope around it), but the statement is a word of this document
-    // that carries the name, and it is a write of that binding. The word is looked for in the
-    // line of the statement, after the keyword that introduces it: the parser gives no location
-    // to the identifiers of such a statement, and the statement of a nested definition is written
-    // after its keyword
-    for (StmtNode* statement: owned) {
-        if (statement == nullptr ||
-            (statement->kind != NodeKind::Global && statement->kind != NodeKind::Nonlocal)) {
-            continue;
-        }
-        DiagnosticRange const range =
-            DiagnosticRange::of(static_cast<Node const*>(statement));
-        std::string const     line = range.known()
-                                         ? line_text(lines, document.text,
-                                                     std::size_t(range.lineno) - 1)
-                                         : std::string();
-        std::vector<BoundName> targets;
-        bound_names(statement, targets);
-        for (BoundName const& target: targets) {
-            std::string const name = bound_name(target);
-            if (name.empty() || name != std_string(word) || !range.known()) {
+        for (StmtNode* statement: statements) {
+            if (statement == nullptr) {
                 continue;
             }
-            // the keyword of the statement: `nonlocal` is longer than `global`
-            std::size_t const keyword = statement->kind == NodeKind::Global ? 6 : 8;
-            if (DiagnosticRange const found =
-                    word_range(line, range.lineno, name,
-                               std::size_t(std::max(range.col_offset, 0)) + keyword);
-                found.known()) {
-                // the statement that declares the name is a write of it: the identifier of a
-                // `global` statement carries the context of the name it names, which is not the
-                // context of the statement
-                out.push_back({found, Write});
-            }
-            break;
-        }
-    }
-    for (StmtNode* statement: owned) {
-        std::vector<BoundName> targets;
-        bound_names(statement, targets);
-        for (BoundName const& target: targets) {
-            if (bound_name(target) != std_string(word)) {
+            // a `def` / `class` is answered by the pass over the whole document below (the body
+            // of that definition is its own scope, it is not walked here)
+            if (statement->kind == NodeKind::FunctionDef ||
+                statement->kind == NodeKind::ClassDef) {
                 continue;
             }
-            // the word of the target: the word of the alias of an import is looked for at the
-            // location the parser gave that alias, the target of the other statements carries the
-            // range of its own identifier
-            DiagnosticRange found = bound_name_range(target, statement, document.text, lines);
-            if (!found.known() && target.node != nullptr) {
-                found = definition_word_range(const_cast<Node*>(target.node), document.text, lines);
+            // the `global` / `nonlocal` words are answered by the pass over the whole document
+            if (statement->kind == NodeKind::Global || statement->kind == NodeKind::Nonlocal) {
+                continue;
             }
-            if (found.known()) {
-                out.push_back({found, Write});
+            // the targets of the statements that bind the word
+            std::vector<BoundName> targets;
+            bound_names(statement, targets);
+            for (BoundName const& target: targets) {
+                if (bound_name(target) != std_string(word)) {
+                    continue;
+                }
+                // the word of the target: the word of the alias of an import is looked for at the
+                // location the parser gave that alias, the target of the other statements carries
+                // the range of its own identifier
+                DiagnosticRange found = bound_name_range(target, statement, document.text, lines);
+                if (!found.known() && target.node != nullptr) {
+                    found = definition_word_range(const_cast<Node*>(target.node), document.text,
+                                                  lines);
+                }
+                if (found.known()) {
+                    out.push_back({found, Write});
+                }
+            }
+        }
+        // the names of the `def` / `class` statements that bind the word in the holder (written in
+        // its body, under an `if` / `try` / `with` of it too) are the declaration of the word
+        std::function<void(Node*)> definitions = [&](Node* node) {
+            if (node == nullptr) {
+                return;
+            }
+            if (node->kind == NodeKind::FunctionDef || node->kind == NodeKind::ClassDef) {
+                Identifier const& named = node->kind == NodeKind::FunctionDef
+                                              ? cast<FunctionDef>(node)->name
+                                              : cast<ClassDef>(node)->name;
+                if (named == word && tooling::definition_scope(mod, node) == holder) {
+                    if (DiagnosticRange const found =
+                            definition_word_range(node, document.text, lines);
+                        found.known()) {
+                        out.push_back({found, Declaration});
+                    }
+                }
+            }
+            for (GCObject* child: node->get_children()) {
+                if (Node* child_node = dynamic_cast<Node*>(child)) {
+                    definitions(child_node);
+                }
+            }
+        };
+        definitions(mod);
+        // the parameters of the holder: a parameter is bound by the definition that takes it, so
+        // its word is a write of that binding whatever else the cursor is on
+        if (holder->kind == NodeKind::FunctionDef) {
+            parameter_words(cast<FunctionDef>(holder), document.text, lines, out);
+        }
+        // the words of the `global` / `nonlocal` statements of the whole document that name the
+        // binding of the holder: `global x` in a function is a word of the module `x`, `nonlocal
+        // x` a word of the `x` of the function around that binds it
+        for (DeclarationWord const& entry: declaration_words(document, lines, word)) {
+            if (tooling::declaration_scope(mod, entry.statement, entry.name) == holder) {
+                // the statement that declares the name is a write of it
+                out.push_back({entry.range, Write});
             }
         }
     }
@@ -802,7 +859,22 @@ jsonrpc::Value document_highlight(DocumentStore& store, jsonrpc::Value const& pa
     if (!lython_position(position, text, location)) {
         return jsonrpc::Value();
     }
-    NameHit const hit = name_at(document->mod.get(), document->sema != nullptr, location, text);
+    NameHit hit = name_at(document->mod.get(), document->sema != nullptr, location, text);
+    if (str(hit.id).empty()) {
+        // a word of a `global` / `nonlocal` statement: the parser gives it no node of its own, it
+        // is the word of the binding it names
+        Lines const lines = split_lines(text);
+        for (DeclarationWord const& entry: declaration_words(*document, lines, String())) {
+            if (entry.range.lineno == location.line && entry.range.col_offset <= location.col &&
+                location.col < entry.range.end_col_offset) {
+                hit.node  = entry.statement;
+                hit.id    = entry.name;
+                hit.range = entry.range;
+                hit.kind  = NameHit::Name;
+                break;
+            }
+        }
+    }
     if (str(hit.id).empty()) {
         return jsonrpc::Value();
     }

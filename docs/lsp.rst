@@ -304,9 +304,14 @@ A ``Name`` is a write when the parser gave it a storing context (the target of a
 a ``for``, of a ``with ... as``, of a ``del``, a walrus) and a read otherwise: the value side of
 ``total = value + 2`` is a read of ``value``, not a write of it. The attribute of ``pt.x`` is a
 write on a store and a read on a load. The target of a statement that binds the word, the word of
-an import that binds it and the parameter of a definition that binds it are writes (``2``); the
-name of a ``def`` / ``class`` is **not** a highlight of a use of it, it is the declaration itself
-(``textDocument/definition`` answers it).
+an import that binds it, the parameter of a definition that binds it and the word of a
+``global`` / ``nonlocal`` statement that names it are writes (``2``); the name of a ``def`` /
+``class`` is the declaration itself (``3``). A ``def`` / ``class`` is bound in the scope it is
+written in (the module, or the function or class body around it), so a cursor on the name of a
+``def`` highlights the calls of it in that scope, and a cursor on a call highlights the name of
+the ``def``: in the document of ``LSP_Document_Highlight`` the call ``main()`` of line 8 answers
+``8:0-8:4`` (a read) and ``4:4-4:8`` (the declaration), and a nested ``def inc()`` is highlighted
+with the call ``inc()`` another function nested in the same one makes.
 
 The highlights are the words of **one binding**: the scope the code query library binds the word
 in (``tooling::name_scope``, python's LEGB rule) holds them, and only the ``Name``\ s of that very
@@ -315,18 +320,23 @@ and the reads of it that are not the local of a function; a cursor on a local of
 highlights the words of that function only, never the module name it shadows; a cursor on a
 parameter highlights the parameter and the uses of it in that definition. A name a class body binds
 is not the name its methods read, a closure variable is the local of the function that binds it,
-and a ``global`` name is the module level binding of its word whatever the scope it is written in.
+a ``global`` name is the module level binding of its word whatever the scope it is written in,
+and a ``nonlocal`` name is the local of the function around that binds it (the target ``total = 0``
+of ``outer``, the ``nonlocal total`` of ``inc`` and the uses in ``inc`` are one binding). The
+word of a ``global`` / ``nonlocal`` statement is a cursor too.
 Measured in the unit tests of ``tests/lsp_test.cpp`` (``LSP_Document_Highlight``,
 ``LSP_Document_Highlight_Scopes``): a cursor on the target of a local ``name`` of ``def f()``
 answers ``2:4-2:9`` (the write) and ``3:11-3:16`` (the read of it) and never the module level
 ``name``; a cursor on the module level ``count`` of a ``global`` name answers ``0:0-0:5``,
-``3:4-3:9``, ``3:12-3:17``, ``9:6-9:11`` and ``13:15-13:20`` (the method of a class reads the
+``2:11-2:16`` (the word of ``global count``), ``3:4-3:9``, ``3:12-3:17``, ``9:6-9:11`` and
+``13:15-13:20`` (the method of a class reads the
 module level name, not the one of the class body); a cursor on the ``count = 5`` of a class body
 answers ``11:4-11:9`` alone.
 
 The words of the attributes are not the words of the names: under the word of an attribute only
 the attributes of that word are answered, and never the ``Name``\ s of the document (``self.name =
-name`` under the attribute ``name`` answers the attribute and the reads of it, not the parameter).
+name`` under the attribute ``name`` answers the attributes of that word, not the parameter nor a
+module level ``name``).
 A document that is not open, a position outside it, a word with no highlight and a document sema
 did not analyse answer ``null``.
 
@@ -347,10 +357,6 @@ Known limits of the outline and the highlights
 * a name of a parameter is highlighted only where the word of the source is: the name of a
   parameter is a word of the line of its ``def`` (the same rule as the hover), so a parameter
   written on a line of its own is not a highlight there;
-* the variable of a comprehension has no highlight of its own: the scopes pass reads the target of
-  a comprehension as a use of the name around it, so the word of the target of
-  ``[v for v in range(3)]`` is not a word of the scope of the comprehension and the request
-  answers ``null`` (measured in ``LSP_Document_Highlight_Scopes``);
 * the outline of a document whose analysis left a syntax error is partial: the statements the
   parser could not read are not symbols.
 
