@@ -1230,7 +1230,8 @@ TEST_CASE("RVM_weak_references_and_finalizers") {
 }
 
 // A coroutine that is never awaited is finalized with a RuntimeWarning (written to sys.stderr,
-// so a host that keeps it in a buffer sees it); a coroutine that started is closed silently
+// so a host that keeps it in a buffer sees it); a generator that started and is left suspended
+// is closed by its finalizer without a warning
 TEST_CASE("RVM_coroutine_never_awaited") {
     outlog().disable_all();
     rvm::VM           vm;
@@ -1241,27 +1242,30 @@ TEST_CASE("RVM_coroutine_never_awaited") {
     rvm::RunResult r = vm.run_source("import gc\n"
                                      "async def never_used():\n"
                                      "    return 1\n"
-                                     "def started():\n"
-                                     "    yield 1\n"
+                                     "def counting():\n"
+                                     "    try:\n"
+                                     "        yield 1\n"
+                                     "    finally:\n"
+                                     "        print('closed')\n"
                                      "c = never_used()\n"
                                      "del c\n"
                                      "gc.collect()\n"
-                                     "g = started()\n"
+                                     "g = counting()\n"
                                      "next(g)\n"
-                                     "g.close()\n"
                                      "del g\n"
                                      "gc.collect()\n");
     INFO(r.error);
     REQUIRE(r.ok);
-    REQUIRE(out.str().empty());
     // the warning of the coroutine, at the collection that finalized it (the safe point of the
-    // next call); the generator that started is closed without a word
+    // next call); the generator that started is closed by its finalizer, without a warning
     std::string const warnings = err.str();
     INFO(warnings);
+    REQUIRE(out.str() == "closed\n");
     REQUIRE(warnings.find("RuntimeWarning: coroutine 'never_used' was never awaited") != std::string::npos);
-    REQUIRE(warnings.find("started") == std::string::npos);
+    REQUIRE(warnings.find("counting") == std::string::npos);
     vm.shutdown();
-    // the finalizer ran once: no second warning at the end of the program
+    // the finalizers ran once: nothing more is printed or warned at the end of the program
+    REQUIRE(out.str() == "closed\n");
     REQUIRE(err.str() == warnings);
 }
 
