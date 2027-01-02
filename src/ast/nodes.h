@@ -900,6 +900,15 @@ struct Module: public ModNode {
     String name;
     String package;
 
+    // the source of the module and the bindings sema made of it, empty for a module that was not
+    // read from a file nor analysed. The doctest runner checks the examples of the docstrings of
+    // a module against its bindings and reports them at the lines of its source
+    // (doctest/runner.h, check_doctest_block). `Bindings` is declared in src/sema/bindings.h,
+    // which the AST does not include (sema is built on the AST, not the other way round): the
+    // field is a pointer to it, so the AST does not have to know the type
+    String                source;
+    struct Bindings const* bindings = nullptr;
+
     Module(): ModNode(NodeKind::Module) {}
     // the module of Parser::parse_module: it is made with `new`, its id is given to it
     explicit Module(uint32 node_id): ModNode(NodeKind::Module, node_id) {}

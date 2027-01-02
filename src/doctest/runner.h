@@ -17,8 +17,11 @@
 // python source, the `>>>` blocks of a .rst / .md file); the standard library is never doctested.
 //
 
+#include "ast/nodes.h"
+#include "diagnostics.h"
 #include "dtypes.h"
 #include "doctest/extract.h"
+#include "sema/bindings.h"
 
 #include <cstddef>
 #include <string>
@@ -31,10 +34,31 @@ struct VM;
 struct Dict;
 }  // namespace rvm
 
+class AbstractLexer;
+
 // the records of the extraction and of the results use the allocator of the project
 // (dtypes.h), like the rest of the language
 template <typename V>
 using DoctestList = Array<V>;
+
+// ---------------------------------------------------------------------------
+// the examples, checked by sema
+// ---------------------------------------------------------------------------
+
+// The records sema makes of the examples of one block: every example is parsed and analysed as
+// its own snippet (the `>>>` of the example on line 1 of it), against the bindings `module` has,
+// and each record is reported at the file of the module and at the line of the example it came
+// from -- the line of its `>>>`, or the line of the `...` continuation the node is on.
+//
+// A record carries no `anchor`: the node it points at belongs to the snippet, which is gone by
+// the time the record is printed. It carries `line_file`, `line` and `line_text` (see
+// Diagnostic) instead, and the columns of its range are the ones of `line_text` -- the
+// indentation of the example and its `>>> ` / `... ` prompt added to the columns of the snippet
+// -- so the printer puts the `^` under the expression of the line of the file.
+//
+// The names the examples of the block bind are carried over to the examples after them, the
+// ones of the module keep the type the module gave them.
+Array<Diagnostic> check_doctest_block(DoctestBlock const& block, Module const& module);
 
 // one example that did not do what it said
 struct DoctestFailure {

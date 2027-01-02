@@ -101,6 +101,18 @@ struct Diagnostic {
     // printer prints its statement when the lexer has no source line, an in process consumer
     // (TIDE) asks the definition of the name through it
     Node const* anchor = nullptr;
+    // the file and the line the diagnostic is reported at when they are not the ones of its
+    // node: a doctest example is analysed as its own snippet, so the node it points at is on the
+    // line 1 of that snippet and not on the line of the `>>>` inside the file. Empty file /
+    // -1 line: the diagnostic is reported where its node is (the default)
+    String line_file;
+    int    line = DIAGNOSTIC_UNKNOWN;
+    // the text of `line` in `line_file`, as the file holds it: the printer prints it as its
+    // source line and underlines the range of the record on it. The columns of the range are the
+    // ones of that line too (the runner adds the indentation of the example and its `>>> ` /
+    // `... ` prompt to the columns of the snippet), so the `^` lands under the expression of the
+    // line of the file. Empty: the printer asks its lexer for the line
+    String line_text;
 };
 
 // the diagnostics that stop the program (the errors), and how many of them there are
