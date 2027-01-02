@@ -1459,6 +1459,14 @@ SET_TESTS_PROPERTIES(lython_tests_strict PROPERTIES
   PASS_REGULAR_EXPRESSION "lython tests: .*test_strict.py.*NameError: name 'undefined_name' is not defined.*1 error.*no tests found.*status=2"
   FAIL_REGULAR_EXPRESSION "did not pass")
 
+# --strict over the examples of a docstring: the record of a bad example is reported at the line
+# of its `>>>` inside the file, with the `^` under the expression of that line and not under its
+# `>>> ` prompt. The fixture holds no `test_` function, so the run collects no test (exit 2)
+LYTHON_TESTS(doctest_strict --strict)
+SET_TESTS_PROPERTIES(lython_tests_doctest_strict PROPERTIES
+  PASS_REGULAR_EXPRESSION "line 7, in <module>.*>>> add.*\\^\\^\\^\\^\\^.*TypeError: expression .*1 error\\(s\\) in the examples.*status=2"
+  FAIL_REGULAR_EXPRESSION "did not pass")
+
 # the alias of the command: `lython test` is `lython tests`
 ADD_TEST(
   NAME lython_test_alias

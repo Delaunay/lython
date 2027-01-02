@@ -154,13 +154,22 @@ Diagnostic SemaException::diagnostic(String const& file) const {
 // expression the error points at (an error about a statement alone has no `^`)
 void SemaErrorPrinter::print(Diagnostic const& diag) {
     String parent = "<module>";
-    if (diag.anchor != nullptr) {
+    // a diagnostic that was remapped to a line of another file (a doctest example): its node is
+    // the one of the snippet it was analysed from, a printer that reads it would print a tree
+    // that is not the one of the file the record names
+    bool remapped = !diag.line_file.empty() || diag.line > DIAGNOSTIC_UNKNOWN;
+    if (diag.anchor != nullptr && !remapped) {
         parent = shortprint(get_parent(diag.anchor));
     }
 
-    int line = diag.range.lineno;
+    // the file and the line the diagnostic is reported at: its own when it has none (the range
+    // of its node), the ones it was remapped to otherwise (a doctest example: the line of its
+    // `>>>` inside the file, or the line of the `...` continuation it is on, not the line of the
+    // snippet the node comes from)
+    int    line    = diag.line > 0 ? diag.line : diag.range.lineno;
+    String const& where = diag.line_file.empty() ? diag.file : diag.line_file;
 
-    firstline() << "File \"" << diag.file << "\", line " << line << ", in " << parent;
+    firstline() << "File \"" << where << "\", line " << line << ", in " << parent;
 
     {
         auto         noline_buf = NoNewLine(out);
@@ -173,29 +182,41 @@ void SemaErrorPrinter::print(Diagnostic const& diag) {
         bool   complete = false;
         bool   written  = false;
 
-        // the line of the expression, the one of its statement otherwise (an expression statement
-        // has no line of its own)
-        int lineno = diag.anchor != nullptr && diag.anchor->family() == NodeFamily::Expression
-                         ? diag.range.lineno
-                         : -1;
-
-        if (lineno > 0 && lexer != nullptr && lexer->source_line(lineno, source, complete) &&
-            complete) {
-            current_line = source;
+        if (remapped) {
+            // the text of the line the diagnostic is reported at, as the file holds it (the
+            // runner gives it: the example was analysed as a snippet of its own). The columns of
+            // the record are the ones of that line -- the runner added the indentation of the
+            // example and its `>>> ` / `... ` prompt to the columns of the snippet -- so the
+            // `^` lands under the expression of the line of the file and not under its prompt,
+            // exactly as it does for a record of the module
+            current_line = diag.line_text;
             written      = true;
         } else if (diag.anchor != nullptr) {
-            StmtNode const* stmt = diag.anchor->family() == NodeFamily::Statement
-                                     ? (StmtNode const*)diag.anchor
-                                     : get_parent_stmt(const_cast<Node*>(diag.anchor));
-            current_line         = stmt != nullptr ? str(stmt) : str(diag.anchor);
-            written              = true;
+            // the line of the expression, the one of its statement otherwise (an expression
+            // statement has no line of its own)
+            int lineno = diag.anchor->family() == NodeFamily::Expression ? diag.range.lineno : -1;
+
+            if (lineno > 0 && lexer != nullptr && lexer->source_line(lineno, source, complete) &&
+                complete) {
+                current_line = source;
+                written      = true;
+            } else {
+                StmtNode const* stmt = diag.anchor->family() == NodeFamily::Statement
+                                         ? (StmtNode const*)diag.anchor
+                                         : get_parent_stmt(const_cast<Node*>(diag.anchor));
+                current_line         = stmt != nullptr ? str(stmt) : str(diag.anchor);
+                written              = true;
+            }
         }
         noline << current_line;
         noline.flush();
 
         // the `^` under the expression the error is about: an error that points at a statement
-        // alone (`import nope`) has none
-        if (written && diag.anchor != nullptr && diag.anchor->family() == NodeFamily::Expression) {
+        // alone (`import nope`) has none. A record that was remapped has no anchor (its node is
+        // gone with the snippet it was analysed from): the line it is printed on is the one of
+        // the example, so the range of the record is underlined on it
+        if (written && (remapped || (diag.anchor != nullptr &&
+                                     diag.anchor->family() == NodeFamily::Expression))) {
             underline(diag.range);
         }
     }

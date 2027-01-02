@@ -370,9 +370,16 @@ struct TestFile {
     // a document (.rst / .md): it has no module, its doctests run in a VM of their own and it
     // is not parsed nor analysed
     bool document = false;
-    // the diagnostics of the file as JSON records (the report ships them; made while the module
-    // the records point into is still there)
-    json::Array diagnostic_json;
+    // the diagnostics of the file as records (the report ships them as JSON; made while the
+    // module the records point into is still there)
+    Array<Diagnostic> diagnostics;
+    // the diagnostics of the examples of its docstrings (check_examples: at the line of their
+    // `>>>`), kept as records: --strict prints them like the ones of the module are, and the JSON
+    // report ships them with the diagnostics of the module
+    Array<Diagnostic> examples;
+    // the source of the file: the records of its examples name its lines and the printer prints
+    // them
+    std::string text;
     bool has_setup_module    = false;
     bool has_teardown_module = false;
     // the classes that have a setup / teardown method
@@ -426,6 +433,31 @@ std::string vm_module_name(std::string const& path) {
     return out;
 }
 
+// the diagnostics of the examples of a file, checked by sema against the bindings of the module
+// it analysed it with (check_doctest_block). `module` is the module sema analysed it with and
+// `text` is its source: the records name its lines and the printer prints them.
+Array<Diagnostic> check_examples(TestFile const& file, Module const& module, String const& text);
+
+// the text `lython tests --strict` prints for the examples of `file` that sema rejects: every
+// record like the ones of the module are (at the line of its `>>>`, not at the line of the
+// snippet the example was analysed from), and how many there are
+std::string example_errors(TestFile const& file) {
+    StringBuffer reader(file.text, String(file.path.c_str()));
+    Lexer        lex(reader);
+    std::stringstream ss;
+    std::size_t       blocking = 0;
+    for (Diagnostic const& diagnostic: file.examples) {
+        if (!is_blocking(diagnostic.severity)) {
+            continue;
+        }
+        blocking += 1;
+        SemaErrorPrinter(ss, &lex).print(diagnostic);
+        ss << "\n";
+    }
+    ss << blocking << " error(s) in the examples (--strict)";
+    return ss.str();
+}
+
 // read, parse and analyse one test file, fill its tests and its setup / teardown
 void analyse_file(TestFile& file, TestOptions const& options) {
     file.module = vm_module_name(file.path);
@@ -439,6 +471,7 @@ void analyse_file(TestFile& file, TestOptions const& options) {
     std::stringstream buffer;
     buffer << input.rdbuf();
     std::string code = buffer.str();
+    file.text        = code;
 
     StringBuffer reader(code, String(file.path.c_str()));
     Lexer      lex(reader);
@@ -468,6 +501,15 @@ void analyse_file(TestFile& file, TestOptions const& options) {
     sema.rewrite_calls = false;
     // the dial is set before the analysis: `sema_error` drops an error whose code it refuses
     sema.options = parser.options;
+    // the source of the module and the bindings the examples of its docstrings are checked
+    // against (check_examples): the analyser is gone at the end of this function and the records
+    // hold text, not nodes
+    mod->source = String(code.begin(), code.end());
+    // the bindings the examples of its docstrings are checked against (check_examples): the
+    // analyser is gone at the end of this function, its bindings are kept here and they point
+    // into the module, which lives until the end of it
+    std::unique_ptr<Bindings> kept = std::make_unique<Bindings>();
+    mod->bindings                  = kept.get();
     try {
         sema.exec(mod.get(), 0);
     } catch (RecursionDepthError const&) {
@@ -477,6 +519,10 @@ void analyse_file(TestFile& file, TestOptions const& options) {
         mod.reset();
         return;
     }
+    // the bindings the analyser made as it walked the module are the ones the examples are
+    // checked against: they are copied before check_examples runs, the analyser is gone when it
+    // does
+    *kept = sema.bindings;
 
     // the diagnostics of the errors of the module, printed like `lython lint` prints them
     Array<Diagnostic> diagnostics = sema.diagnostics(&lex);
@@ -500,7 +546,17 @@ void analyse_file(TestFile& file, TestOptions const& options) {
 
     // the diagnostics of the file, kept for the JSON report (they point into the module, which
     // is freed at the end of the function: the records of the report are made here, not after)
-    file.diagnostic_json = diagnostics_array(diagnostics);
+    file.diagnostics = diagnostics;
+
+    // the diagnostics of the examples of its docstrings, checked by sema against the bindings of
+    // the module it was analysed with (check_examples): every example is analysed in its own
+    // analyser seeded from those bindings, so a name keeps the type the module gave it in every
+    // example of the docstring and an example that rebinds a name does not poison the next one.
+    // Each record is reported at the file of the module and at the line of the example it came
+    // from (`Diagnostic::line_file` / `line` / `line_text`), never at the line of the snippet the
+    // node was analysed from. `--strict` is where a bad example is a diagnostic of the run; the
+    // records are in the report of every run
+    file.examples = check_examples(file, *mod, mod->source);
 
     // the tests of the module and the methods of its Test* classes, in the order of the file
     for (StmtNode* stmt: mod->body) {
@@ -563,6 +619,24 @@ void analyse_file(TestFile& file, TestOptions const& options) {
     mod.reset();
 }
 
+
+Array<Diagnostic> check_examples(TestFile const& file, Module const& module, String const& text) {
+    Array<Diagnostic> diagnostics;
+    // a document (.rst / .md) has no module to check its examples against. A source file whose
+    // module binds no name has nothing to check them against either, and its examples are still
+    // collected and run, so it is not skipped here
+    if (file.document) {
+        return diagnostics;
+    }
+    StringBuffer reader(text, String(file.path.c_str()));
+    Lexer        lex(reader);
+    for (DoctestBlock const& block: doctest_blocks(file.path)) {
+        for (Diagnostic const& diagnostic: check_doctest_block(block, module, &lex)) {
+            diagnostics.push_back(diagnostic);
+        }
+    }
+    return diagnostics;
+}
 
 // =============================================================================
 // Running the tests: one VM per file
@@ -1211,11 +1285,20 @@ json::Object report_json(int exit_code, std::size_t collected, std::size_t passe
     for (TestResult const& result: results) {
         std::string file, klass, name;
         split_id(result.id, file, klass, name);
-        // the diagnostics of the file the test comes from: what sema said of it
+        // the diagnostics of the file the test comes from: what sema said of it, and what it said
+        // of the examples of its docstrings (the records of the examples carry the file and the
+        // line of their `>>>`: Diagnostic::line_file / line). Made once per file, not once per
+        // test: the records hold text, so they are copied into the document of each test that
+        // reads them
         json::Array diagnostics;
         for (TestFile const& collected_file: files) {
             if (collected_file.path == file) {
-                diagnostics = collected_file.diagnostic_json;
+                // the records of the module and the ones of the examples of its docstrings, in
+                // the order the analysis made them
+                diagnostics = diagnostics_array(collected_file.diagnostics);
+                for (Diagnostic const& example: collected_file.examples) {
+                    diagnostics.push_back(diagnostic_json(example));
+                }
                 break;
             }
         }
@@ -1485,6 +1568,12 @@ int TestsCmd::main(argparse::ArgumentParser const& args) {
         if (file.broken) {
             broken += 1;
             std::cerr << "lython " << name << ": " << file.path << "\n" << file.error << "\n";
+        } else if (options.strict && !file.examples.empty()) {
+            // the examples of its docstrings that sema rejects: reported like the errors of the
+            // module are, and the file is not run (--strict)
+            broken += 1;
+            std::cerr << "lython " << name << ": " << file.path << "\n" << example_errors(file)
+                      << "\n";
         }
     }
 
@@ -1524,7 +1613,7 @@ int TestsCmd::main(argparse::ArgumentParser const& args) {
     // so the report holds the files of all of them merged by line and by branch
     auto measured = options.coverage_measure ? std::make_shared<rvm::Coverage>() : nullptr;
     for (TestFile& file: collected) {
-        if (file.broken) {
+        if (file.broken || (options.strict && !file.examples.empty())) {
             continue;
         }
         std::vector<FoundTest> tests;
@@ -1622,6 +1711,12 @@ int TestsCmd::main(argparse::ArgumentParser const& args) {
         if (file.broken) {
             broken += 1;
             std::cerr << "lython " << name << ": " << file.path << "\n" << file.error << "\n";
+            continue;
+        }
+        if (options.strict && !file.examples.empty()) {
+            broken += 1;
+            std::cerr << "lython " << name << ": " << file.path << "\n" << example_errors(file)
+                      << "\n";
             continue;
         }
         run_file(file, options, results, reports, stop, measured, select_blocks(run, wanted));
