@@ -340,7 +340,12 @@ def symbols_of(client, request_id, uri):
 
 
 def outline_text(symbols):
-    """The outline as the script checks it: "" when the server answered `null`."""
+    """The outline as the script checks it: "" when the server answered `null`.
+
+    Each symbol is written as "name/kind/selection range", the whole range of the symbol after a
+    "/" of its own (the LSP `range` is the whole definition, its `selectionRange` the word inside
+    it), and its children after a " " of their own.
+    """
     if symbols is None:
         return ""
     assert isinstance(symbols, list), "the outline is a list: %r" % (symbols,)
@@ -349,6 +354,9 @@ def outline_text(symbols):
         assert symbol.get("kind") is not None, "a symbol has a kind: %r" % (symbol,)
         start = symbol["selectionRange"]["start"]
         entry = "%s/%d/%d:%d" % (symbol["name"], symbol["kind"], start["line"], start["character"])
+        whole = symbol["range"]
+        entry += "/%d:%d-%d:%d" % (whole["start"]["line"], whole["start"]["character"],
+                                   whole["end"]["line"], whole["end"]["character"])
         children = outline_text(symbol.get("children"))
         if children:
             entry += " (%s)" % children
@@ -527,19 +535,27 @@ def flow(process, main_uri, package_uri, main_file, package_file,
     # the outline of the document that imports it: the names the imports bind and its own function
     #   MAIN[0] == 'from pkg.greeter import greet\n', MAIN[3] == 'def main() -> str:\n'
     ok &= check("outline of the importing document", symbols_of(client, 18, main_uri),
-                "greet/15/0:24 main/12/3:4")
-    # the outline of the document of the package: its function, the word of its name
+                "greet/15/0:24/0:0-0:29 main/12/3:4/3:0-4:25")
+    # the outline of the document of the package: its function, the word of its name and the whole
+    # of the definition (the `return` of its body included)
     #   GREETER[3] == 'def greet(name: str) -> str:\n'
     ok &= check("outline of the package", symbols_of(client, 19, package_uri),
-                "greet/12/3:4")
+                "greet/12/3:4/3:0-5:26")
 
-    # the highlights of the use of the imported name: the read of that use, and the word of the
-    # import that binds it (the `def` of the other document is not a word of this one)
+    # the highlights of the use of the imported name: the read of that use alone. The word of the
+    # import is the binding of the name (the scopes pass puts the use in the scope of the import),
+    # and the two words are not of the same binding: the `def` of the other document is not a word
+    # of this one, and the alias of the import is not a use of it
     #   MAIN[4] == '    return greet("world")\n'
     ok &= check("highlights of the imported name",
                 highlights_of(client, 20, main_uri, 4, used_column),
-                "4:%d-4:%d:1 0:%d-0:%d:2" % (used_column, used_column + len("greet"),
-                                             import_column, import_column + len("greet")))
+                "4:%d-4:%d:1" % (used_column, used_column + len("greet")))
+    # the word of the import is the binding the cursor is on then: the word of the import itself,
+    # and the uses of the name the import binds in this document
+    ok &= check("highlights of the word of the import",
+                highlights_of(client, 23, main_uri, 0, import_column),
+                "0:%d-0:%d:2 4:%d-4:%d:1" % (import_column, import_column + len("greet"),
+                                             used_column, used_column + len("greet")))
 
     # didChange: the document is analysed again, the diagnostics of the new text are published
     client.send(did_change(main_uri, 2, SECOND))

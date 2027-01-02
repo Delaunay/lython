@@ -274,6 +274,9 @@ String function_signature(FunctionDef* def) {
 
 // a scope of python: the module, a function, a lambda, a class body, a comprehension
 struct Scope {
+    // the node the scope belongs to: the `Module` for the module scope, the `FunctionDef` /
+    // `Lambda` / comprehension / `ClassDef` that binds the names of the scope
+    Node const* node           = nullptr;
     Scope const* parent        = nullptr;
     bool         class_body    = false;
     bool         comprehension = false;
@@ -289,18 +292,21 @@ struct Scopes: comptime::Walk {
     Dict<Node const*, Scope const*> of;
 
     explicit Scopes(Module* mod) {
-        open(false, false);
+        open(false, false, mod);
         body(mod->body);
     }
 
-    void open(bool class_body, bool comprehension) {
+    void open(bool class_body, bool comprehension, Node* owner = nullptr) {
         all.emplace_back();
+        all.back().node          = owner;
         all.back().parent        = stack.empty() ? nullptr : stack.back();
         all.back().class_body    = class_body;
         all.back().comprehension = comprehension;
         stack.push_back(&all.back());
     }
-    void scope_begin(Node* node) override { open(cast<ClassDef>(node) != nullptr, false); }
+    void scope_begin(Node* node) override {
+        open(cast<ClassDef>(node) != nullptr, false, node);
+    }
     void scope_end(Node*) override { stack.pop_back(); }
     void bind(StringRef const& name, bool declared) override {
         if (!declared) {
@@ -364,7 +370,7 @@ struct Scopes: comptime::Walk {
         if (!generators->empty()) {
             expr((*generators)[0].iter);
         }
-        open(false, true);
+        open(false, true, slot);
         for (std::size_t i = 0; i < generators->size(); i++) {
             Comprehension& gen = (*generators)[i];
             if (i > 0) {
@@ -418,6 +424,24 @@ Set<Node const*> local_names(Module* mod) {
         }
     }
     return locals;
+}
+
+Node const* name_scope(Module* mod, Name const* name) {
+    if (name == nullptr) {
+        return nullptr;
+    }
+    Scopes const scopes(mod);
+    auto const   found = scopes.of.find(name);
+    return found == scopes.of.end() ? nullptr : found->second->node;
+}
+
+bool is_module_level_name(Module* mod, Name const* name) {
+    if (name == nullptr) {
+        return true;
+    }
+    Scopes const scopes(mod);
+    auto const   found = scopes.of.find(name);
+    return found == scopes.of.end() || scopes.module_level(name);
 }
 
 // the walk that records the uses of the names and the call sites of one module. It is a

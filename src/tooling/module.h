@@ -159,6 +159,17 @@ constexpr int MAX_IMPORT_DEPTH = 100;
 // module level), see `Scopes::module_level`
 Set<Node const*> local_names(Module* mod);
 
+// the node the scope a `Name` is bound in belongs to: the `Module` itself, the `FunctionDef` /
+// `Lambda` / comprehension / `ClassDef` that binds it (python's LEGB rule, the same pass
+// `local_names` reads). nullptr when the pass read no binding for the name: it is the module level
+// binding of its name
+Node const* name_scope(Module* mod, Name const* name);
+
+// whether the `Name` is the module level binding of its name (python's LEGB rule: a name a scope
+// of its own binds -- a local, a parameter, a comprehension variable, a name of a class body -- is
+// not it, and a `global` name is), see `Scopes::module_level`
+bool is_module_level_name(Module* mod, Name const* name);
+
 // the modules of a program, the symbol table built from them, the uses and the call sites
 struct SourceIndex {
     SourceIndex();

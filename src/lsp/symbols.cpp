@@ -7,12 +7,16 @@
 //    DocumentSymbols: the definitions of the module body (functions, classes, the variables the
 //    module binds, the imports), the members of a class right after the class itself, and the
 //    definitions of a function body nested in one. The bodies of the functions are read one level
-//    deep and no deeper, so a document nested too deeply cannot make the walk overflow the stack;
+//    deep and no deeper, so a document nested too deeply cannot make the walk overflow the stack.
+//    The `range` of a symbol is the whole statement that defines it (a `def` / `class` down to the
+//    end of its body), its `selectionRange` is the range of its word;
 //  * `documentHighlight` answers the ranges of the word under the cursor that the same name has in
 //    the document, each with its kind (1 read, 2 write, 3 for the declaration itself). The word is
 //    read by the same pass the hover and the navigation read it with (`name_at`), and the ranges
-//    are the words of the source: the name of a `def` / `class` is looked for after its keyword,
-//    the attribute of `pt.x` after the dot.
+//    are the words of the source: the name of a `def` / `class` is looked for after its keyword.
+//    The highlights are the words of **one** binding: the uses of the module level name `x` are
+//    not the highlights of a local `x` of a function, and the attribute of `pt.x` is not the name
+//    `x` (it is highlighted only under its own word).
 //
 // The words of the source are looked for with the same rules as the navigation (src/lsp/
 // navigation.cpp): a word is a whole word of the line it is on, and the word of a definition is
@@ -169,6 +173,45 @@ DiagnosticRange alias_word_range(Document const* document, StmtNode* statement, 
         return word;
     }
     return DiagnosticRange();
+}
+
+// the range of a statement that defines a symbol: the statement itself, and for a `def` / `class`
+// the whole of it, the last statement of its body included (the LSP `range` of a DocumentSymbol is
+// the whole symbol, its `selectionRange` the name inside it)
+DiagnosticRange definition_range(Node* statement, std::string const& text, Lines const& lines) {
+    DiagnosticRange range = DiagnosticRange::of(statement);
+    if (!range.known()) {
+        return range;
+    }
+    // the end of the last statement of the body, when the body of the definition reaches further
+    // than the statement itself (a `def` of one line ends on its own line)
+    auto last_line = [&](Array<StmtNode*> const& body) -> int {
+        int last = 0;
+        for (StmtNode* stmt: body) {
+            if (stmt == nullptr) {
+                continue;
+            }
+            DiagnosticRange const span =
+                DiagnosticRange::of(static_cast<Node const*>(stmt));
+            if (span.known() && span.end_lineno > last) {
+                last = span.end_lineno;
+            }
+        }
+        return last;
+    };
+    int body_end = statement->kind == NodeKind::FunctionDef
+                       ? last_line(cast<FunctionDef>(statement)->body)
+                       : statement->kind == NodeKind::ClassDef
+                             ? last_line(cast<ClassDef>(statement)->body)
+                             : 0;
+    if (body_end > range.end_lineno) {
+        // the body ends on the last line of the definition: the range ends at the end of that
+        // line, whatever the column the last statement of it ends at
+        std::string const last = line_text(lines, text, std::size_t(body_end) - 1);
+        range.end_lineno     = body_end;
+        range.end_col_offset = int(last.size());
+    }
+    return range;
 }
 
 // the LSP kind of a symbol: LSP counts 1..25 (the order of the protocol, not the one of python)
@@ -377,11 +420,12 @@ void symbols_of(StmtNode* statement, std::vector<jsonrpc::Value>& out, bool in_c
         jsonrpc::Object members;
         members.emplace_back("name", jsonrpc::Value(std_string(str(named))));
         members.emplace_back("kind", jsonrpc::Value(symbol_kind(statement->kind)));
-        // the range of the symbol is the word of its name: the statement is more than its name
-        DiagnosticRange const word = definition_word_range(statement, text, lines);
-        jsonrpc::Value const   span = range_json(word, text, lines);
-        members.emplace_back("range", span);
-        members.emplace_back("selectionRange", span);
+        // the range of the symbol is the whole definition, its selection range the word of its
+        // name: the statement is more than its name
+        DiagnosticRange const word   = definition_word_range(statement, text, lines);
+        DiagnosticRange const whole  = definition_range(statement, text, lines);
+        members.emplace_back("range", range_json(whole.known() ? whole : word, text, lines));
+        members.emplace_back("selectionRange", range_json(word, text, lines));
         // the members of a class and the definitions of a function body, one level deep
         jsonrpc::Array children;
         symbols_of_body(statement, children, !function, text, lines, depth + 1);
@@ -411,9 +455,11 @@ void symbols_of(StmtNode* statement, std::vector<jsonrpc::Value>& out, bool in_c
         jsonrpc::Object members;
         members.emplace_back("name", jsonrpc::Value(std::move(name)));
         members.emplace_back("kind", jsonrpc::Value(symbol_kind(statement->kind)));
-        jsonrpc::Value const span = range_json(range, text, lines);
-        members.emplace_back("range", span);
-        members.emplace_back("selectionRange", span);
+        // the range of the symbol is the statement that binds it, its selection range the word of
+        // the name it binds
+        DiagnosticRange const whole = definition_range(statement, text, lines);
+        members.emplace_back("range", range_json(whole.known() ? whole : range, text, lines));
+        members.emplace_back("selectionRange", range_json(range, text, lines));
         out.push_back(jsonrpc::Value(std::move(members)));
     }
 }
@@ -434,93 +480,129 @@ struct Highlight {
     int             kind = Read;
 };
 
-// the highlights of one name of a document: every `Name` of the document that carries the name,
-// the attribute of an `Attribute` of that word, the word of the imports that bind it and the word
-// of the definitions that name it. The names a scope of their own binds (a local, a parameter) are
-// not highlights of the module name they shadow (python's LEGB rule, `tooling::local_names`)
-void collect_highlights(Document const& document, StringRef const& name,
-                        std::vector<Highlight>& out) {
-    if (document.mod == nullptr || str(name).empty()) {
+// the words of the parameters of a definition: the names of its arguments are identifiers of the
+// source, not nodes of the AST, and they are words of the line of the `def` (the same rule as the
+// hover reads them with)
+void parameter_words(FunctionDef* definition, std::string const& text, Lines const& lines,
+                     std::vector<Highlight>& out) {
+    if (definition == nullptr) {
         return;
     }
-    String const word = str(name);
-    Set<Node const*> const locals = tooling::local_names(document.mod.get());
-    Lines const           lines   = split_lines(document.text);
+    DiagnosticRange const range =
+        DiagnosticRange::of(static_cast<Node const*>(definition));
+    if (!range.known()) {
+        return;
+    }
+    std::string const line = line_text(lines, text, std::size_t(range.lineno) - 1);
+    auto parameter = [&](Identifier const& name) {
+        if (str(name).empty()) {
+            return;
+        }
+        if (DiagnosticRange const found =
+                word_range(line, range.lineno, std_string(str(name)),
+                           std::size_t(std::max(range.col_offset, 0)));
+            found.known()) {
+            // a parameter is bound by the definition: it is a write of the word
+            out.push_back({found, Write});
+        }
+    };
+    Arguments const& args = definition->args;
+    for (Arg const& arg: args.posonlyargs) {
+        parameter(arg.arg);
+    }
+    for (Arg const& arg: args.args) {
+        parameter(arg.arg);
+    }
+    if (args.vararg.has_value()) {
+        parameter(args.vararg.value().arg);
+    }
+    for (Arg const& arg: args.kwonlyargs) {
+        parameter(arg.arg);
+    }
+    if (args.kwarg.has_value()) {
+        parameter(args.kwarg.value().arg);
+    }
+}
 
-    std::function<void(Node*)> walk = [&](Node* node) {
+// the highlights of the word under the cursor: the words of the document that carry that word and
+// belong to **the binding the cursor is on**, each one a read, a write or the declaration itself.
+//
+// The binding is the one the scopes of the code query library put the word in (python's LEGB
+// rule, `tooling::name_scope`): the uses of the module level `value` are the highlights of a
+// cursor on that binding, and a cursor on a local of a function highlights the words of that
+// function only, never the module name it shadows. The words of the attributes (`pt.x`) are not
+// the words of the names: they are highlighted only under their own word.
+void collect_highlights(Document const& document, NameHit const& hit,
+                        std::vector<Highlight>& out) {
+    if (document.mod == nullptr || str(hit.id).empty()) {
+        return;
+    }
+    String  const word  = str(hit.id);
+    Lines const   lines = split_lines(document.text);
+
+    // the binding the word is on, as the node that holds it: the definition the word is a
+    // parameter of, the `def` / `class` whose name is under the cursor, the scope the scopes pass
+    // put a `Name` in (the module, a `def`, a `lambda`, a comprehension, a `class` body), or the
+    // module itself when the word is the module level binding of its name
+    Node* holder = nullptr;
+    if (hit.parameter && hit.node != nullptr && hit.node->kind == NodeKind::FunctionDef) {
+        holder = const_cast<Node*>(hit.node);
+    } else if (hit.node != nullptr &&
+               (hit.node->kind == NodeKind::FunctionDef || hit.node->kind == NodeKind::ClassDef)) {
+        holder = const_cast<Node*>(hit.node);
+    } else if (Name const* name =
+                   hit.node != nullptr ? dynamic_cast<Name const*>(hit.node) : nullptr) {
+        // the scope the scopes pass put the word in: the definition that binds it, or the module
+        // itself for a module level name
+        Node const* scope = tooling::name_scope(document.mod.get(), name);
+        holder = const_cast<Node*>(scope != nullptr
+                                       ? scope
+                                       : static_cast<Node const*>(document.mod.get()));
+    } else {
+        // a word of an import statement, or a word the pass read no node for: the module holds
+        // the binding, and the statements of its body bind the name
+        holder = document.mod.get();
+    }
+
+    // the definitions the word is bound by: the definitions of that name the holder holds
+    std::vector<Node*> definitions;
+    std::function<void(Node*)> collect_definitions = [&](Node* node) {
         if (node == nullptr) {
             return;
         }
-        if (node->kind == NodeKind::Name) {
-            Name* use = cast<Name>(node);
-            if (use != nullptr && use->id == word && locals.count(use) == 0) {
-                // a `Name` is a read, except the target of the statement that binds it: the
-                // context the parser gave it (`Store` on a target, `Del` on a `del`,
-                // `LoadStore` on a walrus), or the statement it is the target of
-                Node* parent = const_cast<Node*>(node->get_parent());
-                bool const stores = use->ctx != ExprContext::Load ||
-                                    (parent != nullptr &&
-                                     (parent->kind == NodeKind::Assign ||
-                                      parent->kind == NodeKind::AnnAssign ||
-                                      parent->kind == NodeKind::AugAssign ||
-                                      parent->kind == NodeKind::For ||
-                                      parent->kind == NodeKind::Delete ||
-                                      parent->kind == NodeKind::With ||
-                                      parent->kind == NodeKind::NamedExpr));
-                if (DiagnosticRange const found = name_word_range(&document, lines, use);
-                    found.known()) {
-                    out.push_back({found, stores ? Write : Read});
-                }
-            }
-        } else if (node->kind == NodeKind::Attribute) {
-            // the word of the attribute of `pt.x` is a word of the source too, and it is a
-            // highlight of the name when it is that word
-            Attribute const* attr = cast<Attribute>(const_cast<Node*>(node));
-            if (attr != nullptr && attr->attr == word) {
-                DiagnosticRange const range =
-                    DiagnosticRange::of(static_cast<Node const*>(attr));
-                if (range.known()) {
-                    std::string const line = line_text(lines, document.text,
-                                                       std::size_t(range.lineno) - 1);
-                    if (DiagnosticRange const found =
-                            word_range(line, range.lineno, std_string(str(attr->attr)),
-                                           std::size_t(std::max(range.col_offset, 0)));
-                            found.known()) {
-                            // the attribute of a store (`pt.x = 1`) is a write, the attribute of a
-                            // load (`return pt.x`) a read: the context the parser gave it
-                            out.push_back({found, attr->ctx == ExprContext::Store ? Write : Read});
-                        }
-                }
+        if (node->kind == NodeKind::FunctionDef || node->kind == NodeKind::ClassDef) {
+            Identifier const& named = node->kind == NodeKind::FunctionDef
+                                          ? cast<FunctionDef>(node)->name
+                                          : cast<ClassDef>(node)->name;
+            if (named == word) {
+                definitions.push_back(node);
             }
         }
         for (GCObject* child: node->get_children()) {
             if (Node* child_node = dynamic_cast<Node*>(child)) {
-                walk(child_node);
+                collect_definitions(child_node);
             }
         }
     };
-    walk(document.mod.get());
-
-    // the words of the definitions and of the imports of the document: the name of a `def` /
-    // `class` that carries the word, the target of the statements that bind it and the words of
-    // the imports that name it
     std::vector<StmtNode*> statements;
-    body_statements(document.mod.get(), statements);
+    body_statements(holder, statements);
+    for (StmtNode* statement: statements) {
+        collect_definitions(statement);
+    }
+    for (Node* definition: definitions) {
+        if (definition->kind == NodeKind::FunctionDef) {
+            parameter_words(cast<FunctionDef>(definition), document.text, lines, out);
+        }
+        if (DiagnosticRange const found = definition_word_range(definition, document.text, lines);
+            found.known()) {
+            out.push_back({found, Declaration});
+        }
+    }
+
+    // the words of the statements that bind the word in the holder
+    body_statements(holder, statements);
     for (StmtNode* statement: statements) {
         if (statement == nullptr) {
-            continue;
-        }
-        if (statement->kind == NodeKind::FunctionDef || statement->kind == NodeKind::ClassDef) {
-            Identifier const& named = statement->kind == NodeKind::FunctionDef
-                                          ? cast<FunctionDef>(statement)->name
-                                          : cast<ClassDef>(statement)->name;
-            if (named == word) {
-                if (DiagnosticRange const found = definition_word_range(statement, document.text,
-                                                                       lines);
-                    found.known()) {
-                    out.push_back({found, Declaration});
-                }
-            }
             continue;
         }
         std::vector<BoundName> targets;
@@ -541,6 +623,59 @@ void collect_highlights(Document const& document, StringRef const& name,
             }
         }
     }
+
+    // the uses of the word: every `Name` of the document that carries it and the binding of the
+    // cursor holds, and the attribute of `pt.x` only under the word of the attribute itself
+    bool const attribute_word = hit.kind == NameHit::WordKinds::Attribute;
+    std::function<void(Node*)> walk = [&](Node* node) {
+        if (node == nullptr) {
+            return;
+        }
+        if (node->kind == NodeKind::Name) {
+            Name* use = cast<Name>(node);
+            // the use is of the binding the cursor is on when the holder holds it: a name of
+            // another scope of its own (a local of another function, a parameter of another
+            // definition) is not a highlight of the name the cursor is on. A `global` name is the
+            // module level binding of its word, whatever the scope it is written in
+            if (use != nullptr && use->id == word &&
+                (GCObject::owned_by(use, holder) ||
+                 (holder == document.mod.get() &&
+                  tooling::is_module_level_name(document.mod.get(), use)))) {
+                // a `Name` is a write when the parser gave it a storing context (the target of
+                // an assignment, of a `for`, of a `with ... as`, of a `del`, a walrus) and a read
+                // otherwise: the value side of `total = value + 2` is a read
+                bool const stores = use->ctx != ExprContext::Load;
+                if (DiagnosticRange const found = name_word_range(&document, lines, use);
+                    found.known()) {
+                    out.push_back({found, stores ? Write : Read});
+                }
+            }
+        } else if (attribute_word && node->kind == NodeKind::Attribute) {
+            Attribute const* attr = cast<Attribute>(const_cast<Node*>(node));
+            if (attr != nullptr && attr->attr == word) {
+                DiagnosticRange const range =
+                    DiagnosticRange::of(static_cast<Node const*>(attr));
+                if (range.known()) {
+                    std::string const line = line_text(lines, document.text,
+                                                       std::size_t(range.lineno) - 1);
+                    if (DiagnosticRange const found =
+                            word_range(line, range.lineno, std_string(str(attr->attr)),
+                                       std::size_t(std::max(range.col_offset, 0)));
+                        found.known()) {
+                        // the attribute of a store (`pt.x = 1`) is a write, the attribute of a
+                        // load (`return pt.x`) a read: the context the parser gave it
+                        out.push_back({found, attr->ctx == ExprContext::Store ? Write : Read});
+                    }
+                }
+            }
+        }
+        for (GCObject* child: node->get_children()) {
+            if (Node* child_node = dynamic_cast<Node*>(child)) {
+                walk(child_node);
+            }
+        }
+    };
+    walk(document.mod.get());
 }
 
 // --------------------------------------------------------------------------------------------
@@ -636,7 +771,7 @@ jsonrpc::Value document_highlight(DocumentStore& store, jsonrpc::Value const& pa
     }
 
     std::vector<Highlight> found;
-    collect_highlights(*document, hit.id, found);
+    collect_highlights(*document, hit, found);
     if (found.empty()) {
         return jsonrpc::Value();
     }

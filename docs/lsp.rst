@@ -276,11 +276,16 @@ are read **one level deep and no deeper**: a ``def`` nested in a function is a c
 function, and a definition of a function nested in it is not indexed at all.
 
 The ``kind`` is the one of the LSP protocol: 12 a function, 5 a class, 13 a variable, 15 a module
-(an import binds a module). The ``range`` of a symbol is the range of its word and its
-``selectionRange`` is the same: the name of a ``def`` / ``class`` (looked for after its keyword,
-the statement is more than its name), the target of an assignment, or the word of an import. A
-target that is not a name (``a, b = xs``, ``pt.x = 1``) carries no name of its own, so it is not a
-symbol. A document with no definition of its own answers ``null``, not an empty array.
+(an import binds a module). The ``range`` of a symbol is the whole of it and its ``selectionRange``
+is the word inside that range: the range of a ``def`` / ``class`` reaches the end of its body (the
+last statement of it), the range of a variable is the statement that binds it, and the selection
+range is the name of a ``def`` / ``class`` (looked for after its keyword), the target of an
+assignment or the word of an import. Measured in the flow of ``tests/cli/lsp_document_flow.py``:
+``from pkg.greeter import greet`` gives ``greet`` with the selection range ``0:24-0:29`` and the
+range ``0:0-0:29`` of the whole statement, and ``def greet(name: str) -> str:`` gives the selection
+range ``3:4-3:9`` and the range ``3:0-5:26``, the ``return`` of its body included. A target that is
+not a name (``a, b = xs``, ``pt.x = 1``) carries no name of its own, so it is not a symbol. A
+document with no definition of its own answers ``null``, not an empty array.
 
 The highlights
 --------------
@@ -296,15 +301,29 @@ was read; a range is answered once. The ranges are the words of the source: the 
 ``def`` / ``class`` is looked for after its keyword, the attribute of ``pt.x`` after the dot.
 
 A ``Name`` is a write when the parser gave it a storing context (the target of an assignment, of
-a ``for``, of a ``with ... as``, of a ``del``, a walrus) and a read otherwise; the attribute of
-``pt.x`` is a write on a store and a read on a load. The name of a ``def`` / ``class`` that
-carries the word is the declaration (``3``), the target of a statement that binds the word and
-the word of an import that binds it are writes (``2``).
+a ``for``, of a ``with ... as``, of a ``del``, a walrus) and a read otherwise: the value side of
+``total = value + 2`` is a read of ``value``, not a write of it. The attribute of ``pt.x`` is a
+write on a store and a read on a load. The name of a ``def`` / ``class`` that carries the word is
+the declaration (``3``), the target of a statement that binds the word, the word of an import that
+binds it and the parameter of a definition that binds it are writes (``2``).
 
-A name a scope of its own binds is not a highlight of the module name it shadows: the scopes are
-the ones of the code query library (``tooling::local_names``, python's LEGB rule), the same rule
-the references follow. A document that is not open, a position outside it, a word with no
-highlight and a document sema did not analyse answer ``null``.
+The highlights are the words of **one binding**: the scopes of the code query library say which
+binding the word under the cursor is in (``tooling::name_scope``, python's LEGB rule, the same
+rule the references follow), and only the words of that binding are answered. A cursor on the
+module level ``value`` highlights the target of the assignment and the reads of it; a cursor on a
+local of a function highlights the words of that function only, never the module name it shadows;
+a cursor on a parameter highlights the parameter and the uses of it in that definition. A name a
+scope of its own binds is not a highlight of the module name it shadows, and a ``global`` name is
+the module level binding of its word whatever the scope it is written in. Measured in the unit
+tests of ``tests/lsp_test.cpp`` (``LSP_Document_Highlight``): a cursor on the target of a local
+``name`` of ``def f()`` answers ``2:4-2:9`` (the write) and ``3:11-3:16`` (the read of it), and
+never the module level ``name`` of the document.
+
+The words of the attributes are not the words of the names: the attribute of ``pt.x`` is a
+highlight only under the word of the attribute itself (``self.name = name`` highlights the
+parameter ``name`` under the cursor and the attribute under its own word, never both). A document
+that is not open, a position outside it, a word with no highlight and a document sema did not
+analyse answer ``null``.
 
 Known limits of the outline and the highlights
 ----------------------------------------------
@@ -314,9 +333,13 @@ Known limits of the outline and the highlights
   one of them is not a symbol of the document;
 * the highlights are the words of **one** document: the uses of a name in another document that
   imports it are not highlighted (``textDocument/references`` answers those);
-* the highlights of an imported name are the words of the import that binds it, not the ``def``
-  of the module it was read from: the two are different documents, and the highlights are about
-  the document the client asked for;
+* the highlights of a name an import binds are the words of that import and the uses of it in the
+  document, not the ``def`` of the module it was read from: the two are different documents, the
+  highlights are about the document the client asked for, and the scopes pass puts the use of an
+  imported name in the scope of the import that binds it. Measured in the flow of
+  ``tests/cli/lsp_document_flow.py``: the use of ``greet`` in ``return greet("world")`` answers
+  only ``4:11-4:16`` (a read), while the word of the import answers ``0:24-0:29`` (a write) and
+  that use;
 * a name of a parameter is highlighted only where the word of the source is: the name of a
   parameter is a word of the line of its ``def`` (the same rule as the hover), so a parameter
   written on a line of its own is not a highlight there;
