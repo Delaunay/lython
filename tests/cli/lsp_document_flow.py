@@ -180,6 +180,16 @@ def references(request_id, uri, line, character, include_declaration=False):
             "params": params}
 
 
+def document_symbol(request_id, uri):
+    return {"jsonrpc": "2.0", "id": request_id, "method": "textDocument/documentSymbol",
+            "params": {"textDocument": {"uri": uri}}}
+
+
+def document_highlight(request_id, uri, line, character):
+    return {"jsonrpc": "2.0", "id": request_id, "method": "textDocument/documentHighlight",
+            "params": position(uri, line, character)}
+
+
 class Client:
     """The stdio of the server: the messages are written and the replies are read, one at a time."""
 
@@ -321,6 +331,52 @@ def references_of(client, request_id, uri, line, column, include_declaration=Fal
     return reply.get("result")
 
 
+def symbols_of(client, request_id, uri):
+    """The outline of a document as "name/kind/line:char" of every symbol of its body, the
+    children of each of them after a " " of their own."""
+    client.send(document_symbol(request_id, uri))
+    reply, _ = client.wait_reply(request_id)
+    return outline_text(reply.get("result"))
+
+
+def outline_text(symbols):
+    """The outline as the script checks it: "" when the server answered `null`.
+
+    Each symbol is written as "name/kind/selection range", the whole range of the symbol after a
+    "/" of its own (the LSP `range` is the whole definition, its `selectionRange` the word inside
+    it), and its children after a " " of their own.
+    """
+    if symbols is None:
+        return ""
+    assert isinstance(symbols, list), "the outline is a list: %r" % (symbols,)
+    out = []
+    for symbol in symbols:
+        assert symbol.get("kind") is not None, "a symbol has a kind: %r" % (symbol,)
+        start = symbol["selectionRange"]["start"]
+        entry = "%s/%d/%d:%d" % (symbol["name"], symbol["kind"], start["line"], start["character"])
+        whole = symbol["range"]
+        entry += "/%d:%d-%d:%d" % (whole["start"]["line"], whole["start"]["character"],
+                                   whole["end"]["line"], whole["end"]["character"])
+        children = outline_text(symbol.get("children"))
+        if children:
+            entry += " (%s)" % children
+        out.append(entry)
+    return " ".join(out)
+
+
+def highlights_of(client, request_id, uri, line, column):
+    """The highlights of a position as "line:char-line:char:kind", "" for `null`."""
+    client.send(document_highlight(request_id, uri, line, column))
+    reply, _ = client.wait_reply(request_id)
+    result = reply.get("result")
+    if result is None:
+        return ""
+    assert isinstance(result, list), "the highlights are a list: %r" % (result,)
+    return " ".join("%d:%d-%d:%d:%d" % (h["range"]["start"]["line"], h["range"]["start"]["character"],
+                                        h["range"]["end"]["line"], h["range"]["end"]["character"],
+                                        h["kind"]) for h in result)
+
+
 def stop(process):
     """Stop the server if it is still running (the flow ended, failed or raised)."""
     if process is None or process.poll() is not None:
@@ -405,6 +461,10 @@ def flow(process, main_uri, package_uri, main_file, package_file,
     ok &= check("initialize hoverProvider", capabilities.get("hoverProvider"), True)
     ok &= check("initialize definitionProvider", capabilities.get("definitionProvider"), True)
     ok &= check("initialize referencesProvider", capabilities.get("referencesProvider"), True)
+    ok &= check("initialize documentSymbolProvider", capabilities.get("documentSymbolProvider"),
+                True)
+    ok &= check("initialize documentHighlightProvider",
+                capabilities.get("documentHighlightProvider"), True)
 
     # didOpen of the package: the module the flow imports, no diagnostic
     client.send(did_open(package_uri, 1, "".join(GREETER)))
@@ -472,6 +532,31 @@ def flow(process, main_uri, package_uri, main_file, package_file,
                            [(package_file, 3, definition_column, "greet")]),
                 [package_uri])
 
+    # the outline of the document that imports it: the names the imports bind and its own function
+    #   MAIN[0] == 'from pkg.greeter import greet\n', MAIN[3] == 'def main() -> str:\n'
+    ok &= check("outline of the importing document", symbols_of(client, 18, main_uri),
+                "greet/15/0:24/0:0-0:29 main/12/3:4/3:0-4:25")
+    # the outline of the document of the package: its function, the word of its name and the whole
+    # of the definition (the `return` of its body included)
+    #   GREETER[3] == 'def greet(name: str) -> str:\n'
+    ok &= check("outline of the package", symbols_of(client, 19, package_uri),
+                "greet/12/3:4/3:0-5:26")
+
+    # the highlights of the use of the imported name: the read of that use and the word of the
+    # import that binds it. Both are the words of the module level binding of the name (the import
+    # binds it, the use reads it), and the `def` of the other document is not a word of this one
+    #   MAIN[4] == '    return greet("world")\n'
+    ok &= check("highlights of the imported name",
+                highlights_of(client, 20, main_uri, 4, used_column),
+                "4:%d-4:%d:1 0:%d-0:%d:2" % (used_column, used_column + len("greet"),
+                                             import_column, import_column + len("greet")))
+    # the word of the import is the binding the cursor is on then: the word of the import itself,
+    # and the uses of the name the import binds in this document
+    ok &= check("highlights of the word of the import",
+                highlights_of(client, 23, main_uri, 0, import_column),
+                "0:%d-0:%d:2 4:%d-4:%d:1" % (import_column, import_column + len("greet"),
+                                             used_column, used_column + len("greet")))
+
     # didChange: the document is analysed again, the diagnostics of the new text are published
     client.send(did_change(main_uri, 2, SECOND))
     notification = read_notification(client)
@@ -512,6 +597,10 @@ def flow(process, main_uri, package_uri, main_file, package_file,
                                                                 used_column), None)
     ok &= check("references of a closed document, with the declaration",
                 references_of(client, 17, main_uri, 4, used_column, True), None)
+    # a closed document has no outline and no highlights either
+    ok &= check("outline of a closed document", symbols_of(client, 21, main_uri), "")
+    ok &= check("highlights of a closed document",
+                highlights_of(client, 22, main_uri, 4, used_column), "")
     # the package is still open: its definition is still answered
     value, span, kind = hover_of(client, 13, package_uri, 3, definition_column)
     ok &= check("hover of the package after the close", value, GREET_HOVER)

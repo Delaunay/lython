@@ -6,6 +6,7 @@ ADD_LIBRARY(liblython_lsp STATIC
     documents.cpp
     hover.cpp
     navigation.cpp
+    symbols.cpp
 )
 TARGET_LINK_LIBRARIES(liblython_lsp PUBLIC liblython liblythontooling)
 TARGET_INCLUDE_DIRECTORIES(liblython_lsp PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/..)

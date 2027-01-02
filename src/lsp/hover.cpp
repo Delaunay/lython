@@ -947,6 +947,8 @@ jsonrpc::Value lsp_capabilities() {
     server_capabilities.emplace_back("hoverProvider", jsonrpc::Value(true));
     server_capabilities.emplace_back("definitionProvider", jsonrpc::Value(true));
     server_capabilities.emplace_back("referencesProvider", jsonrpc::Value(true));
+    server_capabilities.emplace_back("documentSymbolProvider", jsonrpc::Value(true));
+    server_capabilities.emplace_back("documentHighlightProvider", jsonrpc::Value(true));
     return jsonrpc::Value(std::move(server_capabilities));
 }
 
@@ -960,6 +962,14 @@ void register_lsp_language_methods(jsonrpc::Dispatcher& dispatcher, DocumentStor
     dispatcher.register_method("textDocument/references", [&store](jsonrpc::Value const& params) {
         return references(store, params);
     });
+    dispatcher.register_method("textDocument/documentSymbol",
+                               [&store](jsonrpc::Value const& params) {
+                                   return document_symbol(store, params);
+                               });
+    dispatcher.register_method("textDocument/documentHighlight",
+                               [&store](jsonrpc::Value const& params) {
+                                   return document_highlight(store, params);
+                               });
 }
 
 }  // namespace lython

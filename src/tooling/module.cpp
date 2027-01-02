@@ -274,11 +274,15 @@ String function_signature(FunctionDef* def) {
 
 // a scope of python: the module, a function, a lambda, a class body, a comprehension
 struct Scope {
+    // the node the scope belongs to: the `Module` for the module scope, the `FunctionDef` /
+    // `Lambda` / comprehension / `ClassDef` that binds the names of the scope
+    Node const* node           = nullptr;
     Scope const* parent        = nullptr;
     bool         class_body    = false;
     bool         comprehension = false;
     Set<String>  local;     // the names it binds (targets, parameters, def, import, as, del, ...)
     Set<String>  global;    // the names it declares `global`
+    Set<String>  nonlocal;  // the names it declares `nonlocal`: bound by a function around it
 };
 
 // the first pass: the scopes of a module, and the scope each Name is in. A name is local to a
@@ -287,20 +291,26 @@ struct Scopes: comptime::Walk {
     std::deque<Scope>               all;  // stable addresses
     Array<Scope*>                   stack;
     Dict<Node const*, Scope const*> of;
+    // the scope a `def` / `class` statement binds its name in, and the scope a `global` /
+    // `nonlocal` statement is written in
+    Dict<Node const*, Scope const*> statement_scope;
 
     explicit Scopes(Module* mod) {
-        open(false, false);
+        open(false, false, mod);
         body(mod->body);
     }
 
-    void open(bool class_body, bool comprehension) {
+    void open(bool class_body, bool comprehension, Node* owner = nullptr) {
         all.emplace_back();
+        all.back().node          = owner;
         all.back().parent        = stack.empty() ? nullptr : stack.back();
         all.back().class_body    = class_body;
         all.back().comprehension = comprehension;
         stack.push_back(&all.back());
     }
-    void scope_begin(Node* node) override { open(cast<ClassDef>(node) != nullptr, false); }
+    void scope_begin(Node* node) override {
+        open(cast<ClassDef>(node) != nullptr, false, node);
+    }
     void scope_end(Node*) override { stack.pop_back(); }
     void bind(StringRef const& name, bool declared) override {
         if (!declared) {
@@ -320,7 +330,18 @@ struct Scopes: comptime::Walk {
             for (Identifier& name: decl->names) {
                 stack.back()->global.insert(str(name));
             }
+            statement_scope[stmt] = stack.back();
             return;
+        }
+        if (Nonlocal* decl = cast<Nonlocal>(stmt)) {
+            for (Identifier& name: decl->names) {
+                stack.back()->nonlocal.insert(str(name));
+            }
+            statement_scope[stmt] = stack.back();
+            return;
+        }
+        if (stmt->kind == NodeKind::FunctionDef || stmt->kind == NodeKind::ClassDef) {
+            statement_scope[stmt] = stack.back();
         }
         // the Indexer walks the bases of a class (the base walk does not), in the scope around it
         if (ClassDef* def = cast<ClassDef>(stmt)) {
@@ -364,7 +385,7 @@ struct Scopes: comptime::Walk {
         if (!generators->empty()) {
             expr((*generators)[0].iter);
         }
-        open(false, true);
+        open(false, true, slot);
         for (std::size_t i = 0; i < generators->size(); i++) {
             Comprehension& gen = (*generators)[i];
             if (i > 0) {
@@ -407,6 +428,43 @@ struct Scopes: comptime::Walk {
         }
         return true;
     }
+
+    // the scope the name of a `Name` node is bound in, python's LEGB rule: the module for a module
+    // level name (a name no scope of its own binds, a `global` name), otherwise the scope around
+    // it that binds that word first -- a function, a lambda, a comprehension, and a class body
+    // only for the names the class body itself binds (a class body is not seen from the methods of
+    // the class it is the body of). nullptr when the pass read no binding for the name
+    Scope const* binding_scope(Name const* name) const {
+        if (name == nullptr) {
+            return nullptr;
+        }
+        auto found = of.find(name);
+        if (found == of.end() || module_level(name)) {
+            return nullptr;
+        }
+        return binding_scope_from(found->second, str(name->id));
+    }
+
+    // the scope the word `id` read from `scope` is bound in (see `binding_scope`). A scope that
+    // declares the word `nonlocal` does not bind it: the function around it that binds it does
+    Scope const* binding_scope_from(Scope const* start, String const& id) const {
+        for (Scope const* scope = start; scope != nullptr; scope = scope->parent) {
+            if (scope->global.count(id) > 0) {
+                return nullptr;
+            }
+            if (scope->nonlocal.count(id) > 0) {
+                continue;
+            }
+            // a class body is seen only from the names it binds itself
+            if (scope->class_body && (scope != start || scope->local.count(id) == 0)) {
+                continue;
+            }
+            if (scope->local.count(id) > 0) {
+                return scope;
+            }
+        }
+        return nullptr;
+    }
 };
 
 Set<Node const*> local_names(Module* mod) {
@@ -418,6 +476,63 @@ Set<Node const*> local_names(Module* mod) {
         }
     }
     return locals;
+}
+
+Node const* name_scope(Module* mod, Name const* name) {
+    if (name == nullptr) {
+        return nullptr;
+    }
+    Scopes const scopes(mod);
+    // a module level name is bound by the module itself, the other names by the scope around it
+    // that binds them first (python's LEGB rule)
+    if (scopes.module_level(name)) {
+        return mod;
+    }
+    Scope const* scope = scopes.binding_scope(name);
+    return scope == nullptr ? nullptr : scope->node;
+}
+
+Node const* definition_scope(Module* mod, Node const* definition) {
+    if (definition == nullptr) {
+        return nullptr;
+    }
+    Scopes const scopes(mod);
+    auto const   found = scopes.statement_scope.find(definition);
+    if (found == scopes.statement_scope.end()) {
+        return nullptr;
+    }
+    return found->second->node;
+}
+
+Node const* declaration_scope(Module* mod, Node const* declaration, StringRef const& name) {
+    if (declaration == nullptr) {
+        return nullptr;
+    }
+    Scopes const scopes(mod);
+    auto const   found = scopes.statement_scope.find(declaration);
+    if (found == scopes.statement_scope.end()) {
+        return nullptr;
+    }
+    if (declaration->kind == NodeKind::Global) {
+        return mod;
+    }
+    // `nonlocal x`: the function around the one that declares it that binds `x`
+    Scope const* scope = found->second->parent == nullptr
+                             ? nullptr
+                             : scopes.binding_scope_from(found->second->parent, str(name));
+    if (scope == nullptr || scope->parent == nullptr) {
+        return nullptr;
+    }
+    return scope->node;
+}
+
+bool is_module_level_name(Module* mod, Name const* name) {
+    if (name == nullptr) {
+        return true;
+    }
+    Scopes const scopes(mod);
+    auto const   found = scopes.of.find(name);
+    return found == scopes.of.end() || scopes.module_level(name);
 }
 
 // the walk that records the uses of the names and the call sites of one module. It is a

@@ -1141,3 +1141,439 @@ TEST_CASE("LSP_References_Escaped_Uri") {
     fs::remove_all(base, err);
     REQUIRE(found == usesp_uri + "#1:0-1:5 " + usesp_uri + "#0:15-0:20");
 }
+
+// --------------------------------------------------------------------------------------------
+// The outline and the highlights: textDocument/documentSymbol, textDocument/documentHighlight
+
+namespace {
+
+// one symbol of an outline, as "name/kind/range" (both ranges are "line:char-line:char", the
+// whole of the symbol and its selection range), and its children after a " " of their own: the
+// tree is written in the order the server answered it
+std::string symbol_text(jsonrpc::Value const& symbol) {
+    REQUIRE(symbol.is_object());
+    jsonrpc::Value const* name = symbol.find("name");
+    jsonrpc::Value const* kind = symbol.find("kind");
+    REQUIRE(name != nullptr);
+    REQUIRE(name->is_string());
+    REQUIRE(kind != nullptr);
+    REQUIRE(kind->is_int());
+    std::string out = name->as_string() + "/" + std::to_string(int(kind->as_int())) + "/";
+    jsonrpc::Value const* selection = symbol.find("selectionRange");
+    REQUIRE(selection != nullptr);
+    REQUIRE(selection->is_object());
+    jsonrpc::Value const* start = selection->find("start");
+    jsonrpc::Value const* end   = selection->find("end");
+    REQUIRE(start != nullptr);
+    REQUIRE(end != nullptr);
+    out += std::to_string(int(start->find("line")->as_int())) + ":" +
+           std::to_string(int(start->find("character")->as_int())) + "-" +
+           std::to_string(int(end->find("line")->as_int())) + ":" +
+           std::to_string(int(end->find("character")->as_int()));
+    // the range of the symbol is the whole of it (the statement that defines it, the body of a
+    // `def` / `class` included) and its selection range is the word inside that range
+    jsonrpc::Value const* range = symbol.find("range");
+    REQUIRE(range != nullptr);
+    REQUIRE(range->is_object());
+    REQUIRE(range->find("start") != nullptr);
+    REQUIRE(range->find("end") != nullptr);
+    out += "/" + std::to_string(int(range->find("start")->find("line")->as_int())) + ":" +
+           std::to_string(int(range->find("start")->find("character")->as_int())) + "-" +
+           std::to_string(int(range->find("end")->find("line")->as_int())) + ":" +
+           std::to_string(int(range->find("end")->find("character")->as_int()));
+    jsonrpc::Value const* children = symbol.find("children");
+    if (children != nullptr && children->is_array() && !children->as_array().empty()) {
+        out += " (";
+        bool first = true;
+        for (jsonrpc::Value const& child: children->as_array()) {
+            if (!first) {
+                out += " ";
+            }
+            first = false;
+            out += symbol_text(child);
+        }
+        out += ")";
+    }
+    return out;
+}
+
+// the outline of a document, "" when the server answered nothing
+std::string outline_of(DocumentStore& store, std::string const& uri) {
+    jsonrpc::Object params;
+    params.emplace_back("textDocument",
+                        jsonrpc::Value(jsonrpc::Object{{"uri", jsonrpc::Value(uri)}}));
+    jsonrpc::Value result = document_symbol(store, jsonrpc::Value(std::move(params)));
+    if (result.is_null()) {
+        return std::string();
+    }
+    REQUIRE(result.is_array());
+    std::string out;
+    for (jsonrpc::Value const& symbol: result.as_array()) {
+        if (!out.empty()) {
+            out += " ";
+        }
+        out += symbol_text(symbol);
+    }
+    return out;
+}
+
+// the highlights of `line:character` of a document, as "line:char-line:char:kind" in the order
+// the server answered them, "" when the answer is null
+std::string highlights_of(DocumentStore& store, std::string const& uri, int line, int character) {
+    jsonrpc::Value params = navigation_params(uri, line, character);
+    jsonrpc::Value result = document_highlight(store, std::move(params));
+    if (result.is_null()) {
+        return std::string();
+    }
+    REQUIRE(result.is_array());
+    std::string out;
+    for (jsonrpc::Value const& highlight: result.as_array()) {
+        REQUIRE(highlight.is_object());
+        jsonrpc::Value const* range = highlight.find("range");
+        jsonrpc::Value const* kind  = highlight.find("kind");
+        REQUIRE(range != nullptr);
+        REQUIRE(range->is_object());
+        REQUIRE(kind != nullptr);
+        REQUIRE(kind->is_int());
+        if (!out.empty()) {
+            out += " ";
+        }
+        out += diagnostic_range(highlight);
+        out += ":";
+        out += std::to_string(int(kind->as_int()));
+    }
+    return out;
+}
+
+}  // namespace
+
+TEST_CASE("LSP_Document_Symbol") {
+    DocumentStore store;
+    std::string const uri("file:///lsp_outline/main.py");
+    //   0: value = 1
+    //   1: total = value + 2
+    //   2: class Point:
+    //   3:     x = 0
+    //   4:
+    //   5:     def move(self, dx: int) -> int:
+    //   6:         return self.x + dx
+    //   7:
+    //   8:
+    //   9: def main() -> int:
+    //  10:     inner = 1
+    //  11:     return inner
+    store.open(String(uri.c_str()), "value = 1\n"
+                    "total = value + 2\n"
+                    "class Point:\n"
+                    "    x = 0\n"
+                    "\n"
+                    "    def move(self, dx: int) -> int:\n"
+                    "        return self.x + dx\n"
+                    "\n"
+                    "\n"
+                    "def main() -> int:\n"
+                    "    inner = 1\n"
+                    "    return inner\n",
+               1);
+    // the definitions of the module body, in the order of the source: the members of the class
+    // right after the class itself, the definitions of the body of `main` as its children
+    REQUIRE(outline_of(store, "file:///lsp_outline/main.py") ==
+            // the range of a symbol is the whole of it, its selection range its word: the range of
+            // a `def` / `class` reaches the end of its body, the range of a variable is the
+            // statement that binds it
+            "value/13/0:0-0:5/0:0-0:9 "
+            "total/13/1:0-1:5/1:0-1:17 "
+            "Point/5/2:6-2:11/2:0-6:26 (x/13/3:4-3:5/3:4-3:9 move/12/5:8-5:12/5:4-6:26) "
+            "main/12/9:4-9:8/9:0-11:16 (inner/13/10:4-10:9/10:4-10:13)");
+    // the bodies of the functions are read one level deep and no deeper: `inner` of `main` is a
+    // child of `main`, and a definition of a function nested in it would not be indexed
+    store.open(String(uri.c_str()), "def outer():\n"
+                    "    def inner():\n"
+                    "        def deeper():\n"
+                    "            pass\n"
+                    "        return inner\n"
+                    "    return outer\n",
+               1);
+    REQUIRE(outline_of(store, "file:///lsp_outline/main.py") ==
+            "outer/12/0:4-0:9/0:0-5:16 (inner/12/1:8-1:13/1:4-4:20)");
+    // an import is a symbol of its own, and the name it binds is the one it is imported as
+    store.open(String(uri.c_str()), "import os\nfrom os import path as p\n", 1);
+    REQUIRE(outline_of(store, "file:///lsp_outline/main.py") ==
+            "os/15/0:7-0:9/0:0-0:9 p/15/1:23-1:24/1:0-1:24");
+    // a document with no definition of its own has no symbol to answer
+    store.open(String(uri.c_str()), "print(1)\n", 1);
+    REQUIRE(outline_of(store, "file:///lsp_outline/main.py").empty());
+    // a document that is not open has none either
+    REQUIRE(outline_of(store, "file:///lsp_outline/other.py").empty());
+}
+
+TEST_CASE("LSP_Document_Symbol_Unicode") {
+    // the columns of the answer are UTF-16 code units: a "é" is 2 bytes and 1 code unit, a "漢"
+    // is 3 bytes and 1 code unit, an emoji is 4 bytes and 2 (a surrogate pair)
+    DocumentStore store;
+    std::string const uri("file:///lsp_outline/uni.py");
+    store.open(String(uri.c_str()), "naïve = 1\n漢字 = naïve + 1\n", 1);
+    // `naïve` of line 0 is 6 bytes and 5 code units wide; `漢字` of line 1 starts at the byte 6,
+    // which is the code unit 0 of that line, and is 6 bytes and 2 code units wide
+    REQUIRE(outline_of(store, "file:///lsp_outline/uni.py") ==
+            "naïve/13/0:0-0:5/0:0-0:9 漢字/13/1:0-1:2/1:0-1:14");
+}
+
+TEST_CASE("LSP_Document_Highlight") {
+    DocumentStore store;
+    std::string const uri("file:///lsp_highlight/main.py");
+    //   0: value = 1
+    //   1: total = value + 2
+    //   2:
+    //   3:
+    //   4: def main() -> int:
+    //   5:     return value + total
+    //   6:
+    //   7:
+    //   8: main()
+    store.open(String(uri.c_str()), "value = 1\n"
+                    "total = value + 2\n"
+                    "\n"
+                    "\n"
+                    "def main() -> int:\n"
+                    "    return value + total\n"
+                    "\n"
+                    "\n"
+                    "main()\n",
+               1);
+    // the target of the assignment is a write (2), the use of it a read (1)
+    REQUIRE(highlights_of(store, "file:///lsp_highlight/main.py", 0, 0) ==
+            "0:0-0:5:2 1:8-1:13:1 5:11-5:16:1");
+    // the word under the cursor is answered first, then the rest of the document
+    REQUIRE(highlights_of(store, "file:///lsp_highlight/main.py", 1, 9) ==
+            "1:8-1:13:1 0:0-0:5:2 5:11-5:16:1");
+    // the call of the name of a `def` is a read of it, and the name of the `def` is the
+    // declaration itself (3): a cursor on either highlights both
+    REQUIRE(highlights_of(store, "file:///lsp_highlight/main.py", 8, 0) == "8:0-8:4:1 4:4-4:8:3");
+    REQUIRE(highlights_of(store, "file:///lsp_highlight/main.py", 4, 5) == "4:4-4:8:3 8:0-8:4:1");
+    // a name a scope of its own binds is not a highlight of the module name it shadows: the
+    // module level `value` is the target of the assignment and the reads of it that are not the
+    // local of `f`
+    store.open(String(uri.c_str()), "value = 1\n"
+                    "def f():\n"
+                    "    value = 2\n"
+                    "    return value\n",
+               1);
+    REQUIRE(highlights_of(store, "file:///lsp_highlight/main.py", 0, 0) == "0:0-0:5:2");
+    // and a cursor on the local highlights the words of that function only, never the module name
+    // it shadows: the target of the local is a write, the use of it a read
+    REQUIRE(highlights_of(store, "file:///lsp_highlight/main.py", 2, 4) == "2:4-2:9:2 3:11-3:16:1");
+    REQUIRE(highlights_of(store, "file:///lsp_highlight/main.py", 3, 11) ==
+            "3:11-3:16:1 2:4-2:9:2");
+    // a parameter is a word of the line of its `def`: a cursor on it highlights the parameter and
+    // the uses of it in that function, and the parameter of another definition is not one of them.
+    // The parameter is bound by the definition that takes it, so its word is a write (2)
+    store.open(String(uri.c_str()), "name = \"a\"\n"
+                    "def f(name):\n"
+                    "    return name\n"
+                    "def g(other):\n"
+                    "    return other\n",
+               1);
+    REQUIRE(highlights_of(store, "file:///lsp_highlight/main.py", 1, 7) == "1:6-1:10:2 2:11-2:15:1");
+    // the use of a parameter is a read of it, and the word of the parameter is a highlight of it
+    REQUIRE(highlights_of(store, "file:///lsp_highlight/main.py", 2, 11) ==
+            "2:11-2:15:1 1:6-1:10:2");
+    REQUIRE(highlights_of(store, "file:///lsp_highlight/main.py", 3, 7) == "3:6-3:11:2 4:11-4:16:1");
+    // the attribute of `pt.x` is a word of the source too: a read on a load, a write on a store.
+    // It is a word of the attribute, not of the name `x`: under the word of the attribute only
+    store.open(String(uri.c_str()), "pt = Point()\npt.x = 1\nprint(pt.x)\n", 1);
+    REQUIRE(highlights_of(store, "file:///lsp_highlight/main.py", 1, 3) == "1:3-1:4:2 2:9-2:10:1");
+    REQUIRE(highlights_of(store, "file:///lsp_highlight/main.py", 2, 9) == "2:9-2:10:1 1:3-1:4:2");
+    // a document that is not open, a position outside it and a word with no highlight have none
+    REQUIRE(highlights_of(store, "file:///lsp_highlight/other.py", 0, 0).empty());
+    REQUIRE(highlights_of(store, "file:///lsp_highlight/main.py", 99, 0).empty());
+}
+
+TEST_CASE("LSP_Document_Highlight_Binding") {
+    DocumentStore store;
+    std::string const uri("file:///lsp_highlight/binding.py");
+    //   0: name = 0
+    //   1: for name in xs:
+    //   2:     with open(f) as name:
+    //   3:         if (y := name):
+    //   4:             a, name = 1, 2
+    //   5:     name += 1
+    //   6: count: int = name
+    store.open(String(uri.c_str()), "name = 0\n"
+                    "for name in xs:\n"
+                    "    with open(f) as name:\n"
+                    "        if (y := name):\n"
+                    "            a, name = 1, 2\n"
+                    "    name += 1\n"
+                    "count: int = name\n",
+               1);
+    // every target of the module is a write (2) whatever the statement it is the target of: a
+    // `for`, a `with ... as`, a tuple target, an `AugAssign`, an `AnnAssign`; the walrus of a
+    // `LoadStore` context is a write, and the name it reads is a read
+    REQUIRE(highlights_of(store, "file:///lsp_highlight/binding.py", 0, 0) ==
+            "0:0-0:4:2 1:4-1:8:2 2:20-2:24:2 3:17-3:21:1 4:15-4:19:2 5:4-5:8:2 6:13-6:17:1");
+    // the read of the walrus is a read of the name of the module, and the annotation of an
+    // `AnnAssign` is not a target of it
+    REQUIRE(highlights_of(store, "file:///lsp_highlight/binding.py", 6, 9) == "6:7-6:10:1");
+    REQUIRE(highlights_of(store, "file:///lsp_highlight/binding.py", 3, 12) == "3:12-3:13:2");
+    // the attribute of `self.name` is a word of the attribute, not of the parameter of the method:
+    // under the word of the parameter, only the parameter and the uses of it in the method
+    store.open(String(uri.c_str()), "class C:\n"
+                    "    def m(self, name):\n"
+                    "        self.name = name\n"
+                    "        return self.name\n",
+               1);
+    REQUIRE(highlights_of(store, "file:///lsp_highlight/binding.py", 2, 9) ==
+            "2:8-2:12:1 1:10-1:14:2 1:16-1:20:2 3:15-3:19:1");
+    // the target of the `with ... as` of the module and the read of the walrus: the two are the
+    // words of the module level `name`. The parameter of the method is not one of them (it is the
+    // write of its own binding, see the case above), and the attribute of `self.name` is not
+    // either: it is a word of the attribute
+    REQUIRE(highlights_of(store, "file:///lsp_highlight/binding.py", 2, 14) ==
+            "2:13-2:17:2 3:20-3:24:1");
+    // the read of the parameter, the words of the parameters of the method (both are writes: a
+    // parameter is bound by the definition that takes it) and the parameter itself last: the word
+    // under the cursor keeps the kind the walk gave to that range, and the walk read the use of
+    // the parameter of that line as a read
+    REQUIRE(highlights_of(store, "file:///lsp_highlight/binding.py", 3, 16) ==
+            "3:15-3:19:1 1:10-1:14:2 1:16-1:20:2 2:8-2:12:1");
+    // an attribute cursor answers the attributes of its word alone: the module level `name` the
+    // value side of `self.name = name` reads is not one of them, nor is its target
+    //   0: name = "a"
+    //   1: class P:
+    //   2:     def __init__(self):
+    //   3:         self.name = name
+    store.open(String(uri.c_str()), "name = \"a\"\n"
+                    "class P:\n"
+                    "    def __init__(self):\n"
+                    "        self.name = name\n",
+               1);
+    REQUIRE(highlights_of(store, "file:///lsp_highlight/binding.py", 3, 14) == "3:13-3:17:2");
+    REQUIRE(highlights_of(store, "file:///lsp_highlight/binding.py", 0, 0) ==
+            "0:0-0:4:2 3:20-3:24:1");
+}
+
+TEST_CASE("LSP_Document_Highlight_Scopes") {
+    DocumentStore store;
+    std::string const uri("file:///lsp_highlight/scopes.py");
+    //   0: count = 0
+    //   1: def bump():
+    //   2:     global count
+    //   3:     count = count + 1
+    //   4: def outer():
+    //   5:     v = 1
+    //   6:     def inner():
+    //   7:         return v
+    //   8: squares = [v for v in range(3)]
+    //   9: print(count, v)
+    //  10: class K:
+    //  11:     count = 5
+    //  12:     def m(self):
+    //  13:         return count
+    store.open(String(uri.c_str()), "count = 0\n"
+                    "def bump():\n"
+                    "    global count\n"
+                    "    count = count + 1\n"
+                    "def outer():\n"
+                    "    v = 1\n"
+                    "    def inner():\n"
+                    "        return v\n"
+                    "squares = [v for v in range(3)]\n"
+                    "print(count, v)\n"
+                    "class K:\n"
+                    "    count = 5\n"
+                    "    def m(self):\n"
+                    "        return count\n",
+               1);
+    // a `global` name is the module level binding of its word, whatever the scope it is written
+    // in: the module binding, the target of the assignment and the read of it, and the read of the
+    // module level `count` of the method of `K`
+    // module level `count` of the method of `K`. The word of the `global` statement is a write of
+    // that binding too
+    REQUIRE(highlights_of(store, "file:///lsp_highlight/scopes.py", 0, 0) ==
+            "0:0-0:5:2 2:11-2:16:2 3:4-3:9:2 3:12-3:17:1 9:6-9:11:1 13:15-13:20:1");
+    // the target of the assignment of `bump` and the read of it: both are words of the module
+    // level `count` the `global` statement declares
+    REQUIRE(highlights_of(store, "file:///lsp_highlight/scopes.py", 3, 5) ==
+            "3:4-3:9:2 0:0-0:5:2 2:11-2:16:2 3:12-3:17:1 9:6-9:11:1 13:15-13:20:1");
+    // the word of the `global` statement is a cursor of its own: the module binding it names
+    REQUIRE(highlights_of(store, "file:///lsp_highlight/scopes.py", 2, 12) ==
+            "2:11-2:16:2 0:0-0:5:2 3:4-3:9:2 3:12-3:17:1 9:6-9:11:1 13:15-13:20:1");
+    // the local of `outer`: a closure reads it from `inner`, the comprehension variable of the
+    // list comprehension and the module level `v` of `print` are not it
+    REQUIRE(highlights_of(store, "file:///lsp_highlight/scopes.py", 5, 4) == "5:4-5:5:2 7:15-7:16:1");
+    REQUIRE(highlights_of(store, "file:///lsp_highlight/scopes.py", 7, 15) ==
+            "7:15-7:16:1 5:4-5:5:2");
+    // a module level name bound nowhere at module level is not the local of `outer` nor the
+    // variable of the comprehension: the read of it in `print` is its own, and it is a word of
+    // the module level binding of the name (the module binds it, the name is not bound anywhere)
+    REQUIRE(highlights_of(store, "file:///lsp_highlight/scopes.py", 9, 6) ==
+            "9:6-9:11:1 0:0-0:5:2 2:11-2:16:2 3:4-3:9:2 3:12-3:17:1 13:15-13:20:1");
+    // the variable of the comprehension is its own scope: the element reads it and the target of
+    // its `for` writes it, and neither is the local `v` of `outer` nor the module level `v`
+    REQUIRE(highlights_of(store, "file:///lsp_highlight/scopes.py", 8, 11) ==
+            "8:11-8:12:1 8:17-8:18:2");
+    REQUIRE(highlights_of(store, "file:///lsp_highlight/scopes.py", 8, 17) ==
+            "8:17-8:18:2 8:11-8:12:1");
+    // a class body is its own scope: the name it binds is not the module name of the same word,
+    // and the method of the class reads the module level name, not the one of the class body
+    REQUIRE(highlights_of(store, "file:///lsp_highlight/scopes.py", 11, 4) == "11:4-11:9:2");
+    REQUIRE(highlights_of(store, "file:///lsp_highlight/scopes.py", 13, 15) ==
+            "13:15-13:20:1 0:0-0:5:2 2:11-2:16:2 3:4-3:9:2 3:12-3:17:1 9:6-9:11:1");
+}
+
+TEST_CASE("LSP_Document_Highlight_Definitions") {
+    DocumentStore store;
+    std::string const uri("file:///lsp_highlight/defs.py");
+    //   0: def outer():
+    //   1:     total = 0
+    //   2:     def inc():
+    //   3:         nonlocal total
+    //   4:         total = total + 1
+    //   5:         return total
+    //   6:     def inner():
+    //   7:         return inc()
+    //   8:     return inner()
+    //   9: class Box:
+    //  10:     pass
+    //  11: b = Box()
+    //  12: if b:
+    //  13:     def late():
+    //  14:         return 2
+    //  15: late()
+    store.open(String(uri.c_str()), "def outer():\n"
+                    "    total = 0\n"
+                    "    def inc():\n"
+                    "        nonlocal total\n"
+                    "        total = total + 1\n"
+                    "        return total\n"
+                    "    def inner():\n"
+                    "        return inc()\n"
+                    "    return inner()\n"
+                    "class Box:\n"
+                    "    pass\n"
+                    "b = Box()\n"
+                    "if b:\n"
+                    "    def late():\n"
+                    "        return 2\n"
+                    "late()\n",
+               1);
+    // a nested `def` is bound in the function it is written in: its name is the declaration (3)
+    // of the call another nested function makes of it, from either end
+    REQUIRE(highlights_of(store, "file:///lsp_highlight/defs.py", 2, 8) == "2:8-2:11:3 7:15-7:18:1");
+    REQUIRE(highlights_of(store, "file:///lsp_highlight/defs.py", 7, 15) == "7:15-7:18:1 2:8-2:11:3");
+    // a `class` name and the call of it
+    REQUIRE(highlights_of(store, "file:///lsp_highlight/defs.py", 9, 6) == "9:6-9:9:3 11:4-11:7:1");
+    REQUIRE(highlights_of(store, "file:///lsp_highlight/defs.py", 11, 4) == "11:4-11:7:1 9:6-9:9:3");
+    // a `def` under an `if` of the module is a module level binding too
+    REQUIRE(highlights_of(store, "file:///lsp_highlight/defs.py", 15, 0) ==
+            "15:0-15:4:1 13:8-13:12:3");
+    // a `nonlocal` name is the local of the function around that binds it: the target of
+    // `outer`, the `nonlocal` word and the uses in `inc` are one binding, from every word of it
+    std::string const total = "1:4-1:9:2 3:17-3:22:2 4:8-4:13:2 4:16-4:21:1 5:15-5:20:1";
+    REQUIRE(highlights_of(store, "file:///lsp_highlight/defs.py", 1, 4) == total);
+    REQUIRE(highlights_of(store, "file:///lsp_highlight/defs.py", 4, 8) ==
+            "4:8-4:13:2 1:4-1:9:2 3:17-3:22:2 4:16-4:21:1 5:15-5:20:1");
+    REQUIRE(highlights_of(store, "file:///lsp_highlight/defs.py", 3, 18) ==
+            "3:17-3:22:2 1:4-1:9:2 4:8-4:13:2 4:16-4:21:1 5:15-5:20:1");
+}

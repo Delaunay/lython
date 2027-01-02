@@ -8,14 +8,16 @@ and are registered on the same dispatcher (``src/cli/commands/tooling.cpp``).
 The capabilities
 ----------------
 
-=============================== ===============================================
-capability                      what the server answers
-=============================== ===============================================
-``textDocumentSync``            ``1``: the documents are synchronised in full
-``hoverProvider``               ``textDocument/hover`` is answered
-``definitionProvider``          ``textDocument/definition`` is answered
-``referencesProvider``          ``textDocument/references`` is answered
-=============================== ===============================================
+================================ ===============================================
+capability                       what the server answers
+================================ ===============================================
+``textDocumentSync``             ``1``: the documents are synchronised in full
+``hoverProvider``                ``textDocument/hover`` is answered
+``definitionProvider``           ``textDocument/definition`` is answered
+``referencesProvider``           ``textDocument/references`` is answered
+``documentSymbolProvider``       ``textDocument/documentSymbol`` is answered
+``documentHighlightProvider``    ``textDocument/documentHighlight`` is answered
+================================ ===============================================
 
 The table is exactly what ``lsp_capabilities()`` (``src/lsp/hover.cpp``) writes: the whole
 ``capabilities`` member of the answer of ``initialize`` (which also carries ``serverInfo``,
@@ -256,6 +258,108 @@ a ``lambda``, a comprehension or a ``class`` body binds a word with a parameter,
 first component of ``import a.b``) or a nested ``def`` / ``class``; ``global`` keeps the module
 binding, and a class body is not seen from its methods.
 
+The outline
+-----------
+
+``textDocument/documentSymbol`` answers the hierarchical outline of the document, as an array of
+LSP ``DocumentSymbol``s (``document_symbol``, ``src/lsp/symbols.cpp``)::
+
+    [{"name": "greet", "kind": 12, "range": {...}, "selectionRange": {...}},
+     {"name": "main", "kind": 12, ..., "children": [{"name": "inner", "kind": 13, ...}]}]
+
+The definitions of the module body come first, in the order of the source: the ``def`` / ``class``
+of the module, the names the assignments and the other statements of the module bind, the names
+the imports bind (each one under the name it is imported as: ``from os import path as p`` gives
+``p``). The members of a class come right after the class itself as its ``children``, and the
+definitions of a function body are the ``children`` of that function. The bodies of the functions
+are read **one level deep and no deeper**: a ``def`` nested in a function is a child of that
+function, and a definition of a function nested in it is not indexed at all.
+
+The ``kind`` is the one of the LSP protocol: 12 a function, 5 a class, 13 a variable, 15 a module
+(an import binds a module). The ``range`` of a symbol is the whole of it and its ``selectionRange``
+is the word inside that range: the range of a ``def`` / ``class`` reaches the end of its body (the
+last statement of it), the range of a variable is the statement that binds it, and the selection
+range is the name of a ``def`` / ``class`` (looked for after its keyword), the target of an
+assignment or the word of an import. Measured in the flow of ``tests/cli/lsp_document_flow.py``:
+``from pkg.greeter import greet`` gives ``greet`` with the selection range ``0:24-0:29`` and the
+range ``0:0-0:29`` of the whole statement, and ``def greet(name: str) -> str:`` gives the selection
+range ``3:4-3:9`` and the range ``3:0-5:26``, the ``return`` of its body included. A target that is
+not a name (``a, b = xs``, ``pt.x = 1``) carries no name of its own, so it is not a symbol. A
+document with no definition of its own answers ``null``, not an empty array.
+
+The highlights
+--------------
+
+``textDocument/documentHighlight`` answers the ranges of the word under the cursor that the same
+name has in the document, as an array of ``{"range", "kind"}`` (``document_highlight``,
+``src/lsp/symbols.cpp``): ``1`` a read, ``2`` a write, ``3`` the declaration itself.
+
+The word is read by the same pass the hover and the navigation read it with (``name_at``), so the
+highlight is about the word the client put the cursor in. The word under the cursor is answered
+first, with the kind the walk gave to that range, then the rest of the document in the order it
+was read; a range is answered once. The ranges are the words of the source: the name of a
+``def`` / ``class`` is looked for after its keyword, the attribute of ``pt.x`` after the dot.
+
+A ``Name`` is a write when the parser gave it a storing context (the target of an assignment, of
+a ``for``, of a ``with ... as``, of a ``del``, a walrus) and a read otherwise: the value side of
+``total = value + 2`` is a read of ``value``, not a write of it. The attribute of ``pt.x`` is a
+write on a store and a read on a load. The target of a statement that binds the word, the word of
+an import that binds it, the parameter of a definition that binds it and the word of a
+``global`` / ``nonlocal`` statement that names it are writes (``2``); the name of a ``def`` /
+``class`` is the declaration itself (``3``). A ``def`` / ``class`` is bound in the scope it is
+written in (the module, or the function or class body around it), so a cursor on the name of a
+``def`` highlights the calls of it in that scope, and a cursor on a call highlights the name of
+the ``def``: in the document of ``LSP_Document_Highlight`` the call ``main()`` of line 8 answers
+``8:0-8:4`` (a read) and ``4:4-4:8`` (the declaration), and a nested ``def inc()`` is highlighted
+with the call ``inc()`` another function nested in the same one makes.
+
+The highlights are the words of **one binding**: the scope the code query library binds the word
+in (``tooling::name_scope``, python's LEGB rule) holds them, and only the ``Name``\ s of that very
+scope are answered. A cursor on the module level ``value`` highlights the target of the assignment
+and the reads of it that are not the local of a function; a cursor on a local of a function
+highlights the words of that function only, never the module name it shadows; a cursor on a
+parameter highlights the parameter and the uses of it in that definition. A name a class body binds
+is not the name its methods read, a closure variable is the local of the function that binds it,
+a ``global`` name is the module level binding of its word whatever the scope it is written in,
+and a ``nonlocal`` name is the local of the function around that binds it (the target ``total = 0``
+of ``outer``, the ``nonlocal total`` of ``inc`` and the uses in ``inc`` are one binding). The
+word of a ``global`` / ``nonlocal`` statement is a cursor too.
+Measured in the unit tests of ``tests/lsp_test.cpp`` (``LSP_Document_Highlight``,
+``LSP_Document_Highlight_Scopes``): a cursor on the target of a local ``name`` of ``def f()``
+answers ``2:4-2:9`` (the write) and ``3:11-3:16`` (the read of it) and never the module level
+``name``; a cursor on the module level ``count`` of a ``global`` name answers ``0:0-0:5``,
+``2:11-2:16`` (the word of ``global count``), ``3:4-3:9``, ``3:12-3:17``, ``9:6-9:11`` and
+``13:15-13:20`` (the method of a class reads the
+module level name, not the one of the class body); a cursor on the ``count = 5`` of a class body
+answers ``11:4-11:9`` alone.
+
+The words of the attributes are not the words of the names: under the word of an attribute only
+the attributes of that word are answered, and never the ``Name``\ s of the document (``self.name =
+name`` under the attribute ``name`` answers the attributes of that word, not the parameter nor a
+module level ``name``).
+A document that is not open, a position outside it, a word with no highlight and a document sema
+did not analyse answer ``null``.
+
+Known limits of the outline and the highlights
+----------------------------------------------
+
+* the outline reads the bodies of the functions one level deep and no deeper, and it never reads
+  the bodies of the ``if`` / ``while`` / ``try`` blocks of the module: a definition written inside
+  one of them is not a symbol of the document;
+* the highlights are the words of **one** document: the uses of a name in another document that
+  imports it are not highlighted (``textDocument/references`` answers those);
+* the highlights of a name an import binds are the words of that import and the uses of it in the
+  document, not the ``def`` of the module it was read from: the two are different documents, the
+  highlights are about the document the client asked for. Measured in the flow of
+  ``tests/cli/lsp_document_flow.py``: the use of ``greet`` in ``return greet("world")`` answers
+  ``4:11-4:16`` (a read) and the word of the import ``0:24-0:29`` (a write), and the ``def`` of
+  the package is not among them;
+* a name of a parameter is highlighted only where the word of the source is: the name of a
+  parameter is a word of the line of its ``def`` (the same rule as the hover), so a parameter
+  written on a line of its own is not a highlight there;
+* the outline of a document whose analysis left a syntax error is partial: the statements the
+  parser could not read are not symbols.
+
 Known limits of the navigation
 ------------------------------
 
@@ -273,8 +377,7 @@ Known limits of the navigation
 * a definition of another module is answered from the file the importer read: an unsaved change
   of that module in the client moves no range;
 * the references are looked for in the documents the server holds, not in the workspace of the
-  client: a use in a file that was never opened is not found. There is no workspace wide search
-  and no ``textDocument/documentSymbol``;
+  client: a use in a file that was never opened is not found. There is no workspace wide search.
 * a local or a parameter used inside a function body has no definition and no references: sema
   drops the scope of a function when it finishes with it (``Scope::~Scope``), so
   ``Bindings::find`` cannot see it. A local that shadows a name of the module is not answered
