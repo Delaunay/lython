@@ -35,25 +35,18 @@ the revision of the build, and its capabilities::
    {"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18"}}
    {"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2025-06-18",
      "serverInfo":{"name":"lython","version":"3962d711b1b99fa09bdf3aa2ff0aa6491dad0558"},
-     "capabilities":{"tools":{"listChanged":false}}}}
+     "capabilities":{"tools":{}}}}
 
 The version the client asked for is echoed back; when it sends none (or an empty one) the server
 advertises ``2025-06-18``, the version it implements. ``notifications/initialized`` is a
 notification and gets no reply. ``ping`` answers an empty object, not ``null`` (the LSP ``ping`` of
 the base protocol answers ``null``).
 
-The ``tools`` capability carries ``listChanged: false``: the table ``tools/list`` writes never
-changes while the server runs, so a client may cache it and need not listen for a
-``notifications/tools/list_changed``.
-
 The tools
 ---------
 
-``tools/list`` writes the table of the ten tools, each with the JSON schema of its parameters: the
-four that read the analysis cache (``diagnostics``, ``outline``, ``show``, ``type_of``) and the six
-usage tracing ones (``find_definition``, ``find_references``, ``callers``, ``callees``,
-``call_paths``, ``unused``). ``tools/call`` takes ``{"name": ..., "arguments": {...}}`` and answers
-with a result object::
+``tools/list`` writes the table of the tools, each with the JSON schema of its parameters.
+``tools/call`` takes ``{"name": ..., "arguments": {...}}`` and answers with a result object::
 
    {"content":[{"type":"text","text":<the summary>}],
     "structuredContent":<the document>,
@@ -62,8 +55,7 @@ with a result object::
 ``isError`` is the convention of the server for a call that failed: the message is the text of the
 result, there is no ``structuredContent``, and the JSON-RPC reply is a result, never an error
 object. A protocol error (an unknown method, a ``tools/call`` without a ``name``) is the only thing
-answered as an error object. An unknown **tool** name is an ``isError`` result, not a ``-32602``:
-the method ``tools/call`` exists, the tool it names does not.
+answered as an error object.
 
 ``diagnostics``
 ~~~~~~~~~~~~~~~
@@ -145,134 +137,44 @@ local ``x`` inside a function is not the ``x`` of the module that shadows it, an
 (``{"symbol": "pkg.mod.C.x"}``), which is what ``outline`` and ``show`` answer for.
 
 A type sema does not know is ``"unknown"``. A file that did not parse is an ``isError`` result
-naming the first record of the parser: sema never ran on it, so its names have no type (the usage
-tracing tools answer it too, with ``"error": true``; see below). A ``file`` given without a
-position and without a ``symbol`` is an ``isError`` result asking for ``'line'/'col' or 'symbol'``.
+naming the first record of the parser: sema never ran on it, so its names have no type. A ``file``
+given without a position and without a ``symbol`` is an ``isError`` result asking for
+``'line'/'col' or 'symbol'``.
 
-The usage tracing tools
------------------------
+``ast``
+~~~~~~~
 
-The six usage tracing tools read the source index of the code query library (``src/tooling``, see
-:doc:`tooling`) over one file of the workspace: the file is read, parsed and analysed, the modules
-it imports are loaded, and the symbol table, the uses and the call graph are built. Every one of
-them takes ``file`` (required, relative to the workspace, confined to the root like every other
-path) and ``max_results`` (optional, 50 by default, at most 500).
+``{"file": "clean.py"}`` gives the AST of one file as the JSON document of :doc:`ast`
+(``ast_json``, ``src/ast_json.h``): one object per node, with the stable id of the node, its kind,
+its range, the type sema gave it and its fields. The result holds ``file``, ``parsed`` and ``ast``,
+and its summary is the number of nodes the document holds (``6 node(s)`` for the fixture below, the
+module, the expression and the comment of its first line, the assign, the name it binds and the
+constant it binds it to)::
 
-The index is **not** cached: it is built for the call and freed when the call ends. A file edited
-between two calls is therefore read again, and the answer is the one of the file as it is now.
+    {"file":"clean.py","parsed":true,"ast":{"id":1,"kind":"Module",
+      "range":{"lineno":null,"col_offset":null,"end_lineno":null,"end_col_offset":null},
+      "fields":{"body":[{"id":2,"kind":"Expr","range":{"lineno":1,"col_offset":0,
+      "end_lineno":1,"end_col_offset":64},"fields":{"value":{"id":3,"kind":"Comment",
+      "range":{"lineno":1,"col_offset":0,"end_lineno":1,"end_col_offset":64},
+      "fields":{"comment":" the fixture of the MCP tools: a file with no diagnostic at all",
+      "element":-1,"own_line":false}},"comment":null}},
+      {"id":5,"kind":"Assign","range":{"lineno":2,"col_offset":0,
+      "end_lineno":2,"end_col_offset":9},"fields":{"targets":[{"id":4,"kind":"Name",
+      "range":{"lineno":2,"col_offset":0,"end_lineno":2,"end_col_offset":5},"type":"i32",
+      "fields":{"id":"VALUE","ctx":"Store"}}],"value":{"id":6,"kind":"Constant",
+      "range":{"lineno":2,"col_offset":8,"end_lineno":2,"end_col_offset":9},
+      "fields":{"value":1,"kind":null,"source":"1"}},"type_comment":null,"comment":null}}],
+      "docstring":null}}}
 
-Every answer ends with the same tail, so a consumer can rely on it whatever the tool::
+The document is the one of the module the workspace parsed and analysed, so the ids it holds are the
+ids of that analysis: the ones ``outline`` and ``type_of`` name are the ids of the same nodes, and
+the ids of a file are the same on every call while its file does not change (they are numbered from
+1 in the order the parser makes the nodes, see :doc:`ast`).
 
-   {"truncated":false,"total":1,"max_results":50,"unresolved":[]}
-
-``total`` counts every entry the query found, ``truncated`` says whether the answer stopped before
-it had read them all, and ``unresolved`` holds the notes of the index: a module that could not be
-loaded (``"trace.py: `nope` was not found"``), a module the runtime provides without a source
-(``"trace.py: `sys` is provided by the runtime (no source)"``), a call the index could not resolve
-(``obj.method()``, ``getattr(m, "f")()``), a name the analysis of the module left unresolved. The
-notes are the contract of the answer: **the answer may be incomplete, and it says so**. A tool never
-drops a name it could not resolve silently.
-
-A file that parsed with **syntax errors** is indexed too, and its answer carries ``"error": true``
-beside that tail: sema never ran on it, so its symbol table holds the names its statements bind and
-nothing more. The answer is not an ``isError`` result -- the query did answer, out of the part of
-the file that parses -- but a consumer must read the flag: the names of a file with syntax errors
-are the ones its statements bind, not the ones the program has.
-
-The source line a use is on and the arguments of a call site are bounded to 200 **characters**
-(``...`` is appended, and the cut lands on a character boundary, so the text stays valid UTF-8):
-one pathological line does not blow the reply.
-
-``find_definition``
-~~~~~~~~~~~~~~~~~~~
-
-``{"file": "trace.py", "symbol": "target"}`` gives the definitions of that name in the symbol table
-(the file itself first, then the modules it imports); ``{"file": "trace.py", "line": 15,
-"col": 4}`` gives the definition of the name at that position (python's 1-based ``line``, 0-based
-``col``, the way :func:`type_of` reads them)::
-
-   {"symbol":"target",
-    "definitions":[{"name":"target","qualified_name":"target","kind":"function",
-      "file":"/proj/trace.py","module":"",
-      "range":{"lineno":10,"col_offset":0,"end_lineno":11,"end_col_offset":16},
-      "signature":"def target(a, b = 1)","builtin":false,"native":false}],
-    "truncated":false,"total":1,"max_results":50,"unresolved":[]}
-
-``symbol`` is a bare name, a method (``C.m``) or the name of an imported module (``mod.k``). A name
-that is not there answers an empty ``definitions`` and a note; a file with neither ``symbol`` nor
-``line`` is an ``isError`` result asking for ``'symbol' or 'line'/'col'``.
-
-``find_references``
-~~~~~~~~~~~~~~~~~~~
-
-``{"file": "trace.py", "symbol": "target", "kind": "call"}`` gives every use of that definition --
-matched by node, not by name, so a local ``target`` is not a use of the module one -- filtered by
-``kind`` (``read``, ``write``, ``call``, ``import`` or ``all``, the default) and sorted by
-(file, lineno)::
-
-   {"symbol":"target","kind":"call",
-    "definitions":[...],
-    "uses":[{"file":"/proj/trace.py","module":"",
-      "range":{"lineno":15,"col_offset":4,"end_lineno":15,"end_col_offset":10},
-      "kind":"call","enclosing":"middle","line":"    target(1)","resolved":true,
-      "target":{...}}],
-    "truncated":false,"total":1,"max_results":50,"unresolved":[]}
-
-``enclosing`` is the scope the use is in (``"<module>"``, ``"middle"``, ``"C.m"``) and ``line`` is
-the source line it is on.
-
-``callers`` and ``callees``
-~~~~~~~~~~~~~~~~~~~~~~~~~~~
-
-``{"file": "trace.py", "function": "target", "depth": 2}`` gives the functions that call ``target``
-(``callees``: the functions ``start`` calls), ``depth`` walking the call graph (1 to 5, the default
-is 1; a value out of that range is an ``isError`` result). A group is one caller (or callee), with
-its call sites and the arguments of each one **as written**::
-
-   {"function":"target","depth":2,
-    "callers":[{"name":"middle","kind":"function","file":"/proj/trace.py","module":"",
-      "range":{...},"signature":"def middle()","builtin":false,"native":false,
-      "depth":1,"cycle":false,
-      "sites":[{"file":"/proj/trace.py","range":{...},"enclosing":"middle",
-        "line":"    target(1)","arguments":"(1)","variadic":false}]},
-      {"name":"start", ..., "depth":2, ...}],
-    "edges":[{"from":"middle","to":"target","depth":1,"cycle":false},
-             {"from":"start","to":"middle","depth":2,"cycle":false}],
-    "truncated":false,"total":3,"max_results":50,"unresolved":[]}
-
-A recursive function is a caller of itself: the edge is kept and marked ``"cycle": true``. The
-bound counts the **edges**: ``total`` is the number of call sites the traversal read.
-
-``call_paths``
-~~~~~~~~~~~~~~
-
-``{"file": "trace.py", "from": "start", "to": "target"}`` gives the call chains that reach ``to``
-from ``from``, read backwards over the call graph up to five edges and ``max_results`` paths. The
-entry point is a function name or ``<module>`` for the top level of the file::
-
-   {"from":"start","to":"target","paths":[["start","middle","target"]],
-    "truncated":false,"total":1,"max_results":50,"unresolved":[]}
-
-A path is answered once, however many call sites each of its callers has. ``from: "<module>"``
-answers the paths that start at a module top level: a chain that only runs through function bodies
-has none.
-
-``unused``
-~~~~~~~~~~
-
-``{"file": "trace.py"}`` gives the definitions of the file (``scope``, optional, names an imported
-module) that nothing refers to. The names of ``__all__``, the dunder methods, the names a decorator
-or a base class refers to and everything of a module that writes a name the index cannot see
-(``exec``, ``setattr``, ``builtins.x = v``) are left out::
-
-   {"scope":"",
-    "functions":[{"name":"start","definition":{...}},{"name":"never_used","definition":{...}}],
-    "classes":[{"name":"Box","definition":{...}}],
-    "methods":[],"imports":[],"variables":[],
-    "truncated":false,"total":3,"max_results":50,"unresolved":[]}
-
-A function is unused when no other definition of the index calls it: ``start`` is reported above
-because nothing calls it, ``target`` and ``middle`` are not because ``start`` and ``Box.open`` do.
+A file that did not parse is an ``isError`` result naming the first record of the parser: sema never
+ran on it, so its tree is the half built one of a parse that failed and there is no document to
+write. A path the workspace refuses is the error of the workspace (``path is outside the
+workspace: ...``).
 
 The error codes
 ---------------
@@ -287,11 +189,10 @@ code                                        when
                                              not a string
 =========================================== =====================================================
 
-A tool that cannot answer (a parameter of the wrong type or of the wrong size -- ``max_results`` is
-between 1 and 500, ``depth`` between 1 and 5 --, a path outside the root, a file that cannot be
-read, a position outside every name, an unknown symbol) is an ``isError`` result, not one of those
-codes: the client reads the message, it does not retry the call. A file that parsed with syntax
-errors is not one of them: it answers with ``"error": true``.
+A tool that cannot answer (a parameter of the wrong type, a path outside the root, a file that
+cannot be read, a position outside every name, an unknown symbol, a file that did not parse) is an
+``isError`` result, not one of those codes: the client reads the message, it does not retry the
+call.
 
 The analysis cache
 ------------------
@@ -304,14 +205,24 @@ only.
 
 The modules of the root are analysed by the server, never through ``ImportLib``: its ``importfile``
 keeps one ``SemanticAnalyser`` per imported module for the life of the process, so a long lived
-server would leak one analyser per import per file.
+server would leak one analyser per import per file. The modules the root's files *import* do go
+through it, which parses and analyses them once and keeps them: a known, bounded cost.
 
-The usage tracing tools build their own ``SourceIndex`` per call, which owns its modules and frees
-them when the call ends (the analysers first, then the modules). The index has its **own**
-``ImportLib``, so the modules it loads are the modules of the index: they are never parsed a second
-time, never kept by the process wide cache and never leak one analyser per import. The hooks of
-that library (the modules the runtime provides, the source of the modules of the host) are set on
-it, as ``lython lint`` sets them on the process wide one; ``ImportLib::instance()`` is not touched.
+The usage tracing tools (``find_definition``, ``find_references``, ``callers``, ``callees``,
+``call_paths``, ``unused``) read the code query library instead of the cache
+(:doc:`tooling`): each of them builds one ``SourceIndex`` per request -- one ``unique_ptr``, freed
+with the call, never cached and never a static -- with its **own** ``ImportLib`` (the process wide
+cache is never touched, so a module the index loads is never parsed twice and never freed by it).
+A file that parsed with syntax errors is indexed too: the answer carries ``"error": true`` and the
+records of the parser are still in the diagnostics of the index. The flag is the one of the index of
+the call, so it is on every answer of the six tools for that file (``partial``,
+``src/mcp/tools.cpp``).
+
+The source lines those tools answer with (the ``line`` of a use, the ``arguments`` of a call site)
+are the source of the file, bounded to 200 **code points** and cut on a code point boundary, so a
+pathological line neither blows the reply nor leaves a UTF-8 sequence half read: the answer holds
+the 200 code points of the line and ``...``, which is 203 code points whatever the line is made of.
+A line that is already short is answered verbatim.
 
 The path confinement
 --------------------
@@ -319,15 +230,29 @@ The path confinement
 A path is resolved against ``--root`` and must stay under it: an absolute path, and any ``..``
 escaping the root, are refused with ``path is outside the workspace: <path>``. The refusal is kept
 as the entry of that path, so the second call answers it from the cache without resolving the path
-again.
+again. The root itself is added to the import paths, so the files of the root import each other
+wherever the server was started, and a file of a subdirectory imports the module that sits beside
+it (the lookup is in the directory of the entry file, not in its parent). The imports are looked up
+in those paths and nowhere else: ``ImportLib::search_cwd`` is false on the cache of the process and
+on the import library of every index, so the working directory of the process is not an import path
+and an import of a file of the root is answered by the module of the root, never by a file of that
+name the process runs beside.
 
-The confinement reaches the imports of the source indexes too. The index of a file looks the
-modules it imports up in the directory of that file, then in the extra import paths of the server
-(``--path``), then in the root itself -- the working directory is **not** one of them: a module of
-the directory the server was started in is not a module of its root. A symbolic link is resolved
-before it is read, so a link inside the root that points out of it is not read either; the module
-is recorded as not found (``"a.py: `b` was not found"`` under ``unresolved``) rather than answered
-from outside the workspace.
+A symbolic link inside the root that points out of it is refused like any other path that leaves
+the root. The imports are confined too (``ImportLib::confined_to``, set by the server on the cache
+of the process and on the import library of every index): a module the lookup found is read only
+when its canonical path -- the links of the file and of every directory it sits in resolved -- sits
+under one of the confined directories, so neither a link to a file outside nor a link to a directory
+outside is read, and the import is a ``ModuleNotFoundError`` of the analysis of the file that
+imports it. The same rule answers the directories of the imports as namespace packages: a directory
+of the root that is a link out of it is not a package of the root.
+
+The confined directories are the ``--root`` and every ``--path`` the server was given, canonical
+(``weakly_canonical``); a module sits under ANY of them, not under all. ``add_to_path`` adds a
+directory to the confinement of a cache that is confined, so a module of a ``--path`` directory
+outside the root is read -- the server gives the same paths to the cache of the process and to the
+import library of every index -- while a module of the working directory, of ``PYTHONPATH`` or of
+any other directory is not.
 
 What is not implemented
 -----------------------
@@ -335,8 +260,3 @@ What is not implemented
 ``resources/list`` and ``resources/read`` for the files of ``--root``, the
 ``notifications/resources/list_changed`` notification and ``prompts/*`` are not implemented: the
 server advertises the ``tools`` capability only.
-
-There is no notion of a project beyond ``--root``: every usage tracing tool takes **one** file, and
-a query that spans the whole directory ("every reference in the repository") is out of scope. A
-cross-file query would need the source index of every file of the root; the analysis cache holds
-every file of it, the source index reads one.

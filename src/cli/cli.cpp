@@ -17,6 +17,7 @@
 #include "cli/commands/repl.h"
 #include "cli/commands/tooling.h"
 #include "cli/coverage_options.h"
+#include "cli/mode_options.h"
 
 #include "os/terminal.h"
 #include "utilities/metadata.h"
@@ -120,6 +121,10 @@ int main(int argc, const char* argv[]) {
     // argv (Command::argv), and `--coverage=lcov` must still be on it after the parser saw the
     // command line without it
     std::vector<std::string> coverage_tokens;
+    // the tokens the options of the dial take (cli/mode_options.h, docs/mode.rst): the same
+    // mechanism as the coverage options above, `--mode=python` and the ones argparse has no
+    // option for (`--enable-code`, `--disable-code`, `--feature`, `--python`, `--no-pyproject`)
+    std::vector<std::string> mode_tokens;
     for (std::size_t at = 0; at < parsed_argv.size(); at++) {
         std::string const& token = parsed_argv[at];
         if (token == "--coverage" || token == "--coverage-report" || token == "--cov-include" ||
@@ -131,24 +136,56 @@ int main(int argc, const char* argv[]) {
             }
             continue;
         }
+        if (token == "--mode" || token == "--enable-code" || token == "--disable-code" ||
+            token == "--feature" || token == "--python") {
+            mode_tokens.push_back(token);
+            if (at + 1 < parsed_argv.size()) {
+                mode_tokens.push_back(parsed_argv[at + 1]);
+                at += 1;
+            }
+            continue;
+        }
+        if (token == "--no-pyproject") {
+            mode_tokens.push_back(token);
+            continue;
+        }
         std::size_t const equal = token.find('=');
         if (equal != std::string::npos && token.compare(0, equal, "--coverage") == 0) {
             coverage_tokens.push_back(token);
+            continue;
+        }
+        if (equal != std::string::npos && (token.compare(0, equal, "--mode") == 0 ||
+                                           token.compare(0, equal, "--enable-code") == 0 ||
+                                           token.compare(0, equal, "--disable-code") == 0 ||
+                                           token.compare(0, equal, "--feature") == 0 ||
+                                           token.compare(0, equal, "--python") == 0)) {
+            mode_tokens.push_back(token);
         }
     }
-    read_coverage_options(parsed_argv);
     std::vector<const char*> parsed;
-    parsed.push_back(argv[0]);
-    for (std::string const& token: parsed_argv) {
-        parsed.push_back(token.c_str());
-    }
-
+    // the command line the parser is given, in the shape parse_args takes. `--mode bogus` is
+    // thrown as std::invalid_argument, which is not a std::runtime_error: the catch below would
+    // not see it and the process would abort instead of reporting a usage error
+    std::vector<std::string> parsed_text;
     try {
+        // the dial options first: the tokens of a repeatable one (`--enable-code`) are taken out
+        // of `parsed_argv` before `read_coverage_options` walks it, so a coverage option that
+        // follows one is not read as its value
+        read_mode_options(parsed_argv);
+        read_coverage_options(parsed_argv);
+        parsed_text.push_back(argv[0]);
+        for (std::string const& token: parsed_argv) {
+            parsed_text.push_back(token);
+        }
+        for (std::string const& token: parsed_text) {
+            parsed.push_back(token.c_str());
+        }
         lython_args.parse_args(int(parsed.size()), parsed.data());
-    } catch (const std::runtime_error& err) {
+    } catch (const std::exception& err) {
         std::cerr << err.what() << std::endl;
         std::cerr << lython_args;
-        return -1;
+        // the shape cli.cpp gives an option it cannot parse: exit status 2, not 255
+        return 2;
     }
 
     // -----------------
@@ -166,6 +203,10 @@ int main(int argc, const char* argv[]) {
             // the coverage tokens back on the command line of the command (cli.cpp gave the
             // parser the command line without them): the command reads the options off it
             for (std::string const& token: coverage_tokens) {
+                cmd->argv.push_back(token);
+            }
+            // the same for the options of the dial (cli/mode_options.h, docs/mode.rst)
+            for (std::string const& token: mode_tokens) {
                 cmd->argv.push_back(token);
             }
             return cmd->exec();

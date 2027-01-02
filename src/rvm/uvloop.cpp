@@ -9,6 +9,7 @@
 //
 
 #include "rvm/loop.h"
+#include "rvm/vm.h"
 
 #if WITH_LIBUV
 #include <uv.h>
@@ -294,9 +295,12 @@ struct UVLoop: LoopBackend {
     bool                                      woken = false;    // under the inbox mutex
     std::unordered_map<int64_t, UVStream*>    streams;
     int64_t                                   next_stream = 1;
+    // the VM this loop belongs to (VM::loop, rvm/loop.h): its wall time limit (VM::time_limit)
+    // ends the blocking waits (run_once)
+    VM* vm = nullptr;
     char                                      read_buffer[65536];
 
-    UVLoop() {
+    explicit UVLoop(VM* owner = nullptr): vm(owner) {
         if (uv_loop_init(&loop) != 0) {
             throw std::runtime_error("cannot initialize the libuv event loop");
         }
@@ -391,10 +395,25 @@ struct UVLoop: LoopBackend {
             std::lock_guard<std::mutex> lock(inbox_->mutex);
             block = inbox_->posted.empty();
         }
+        // the wall time of the VM (VM::time_limit): the deadline ends the wait. libuv is woken
+        // up at it (a timer of id 0, unref'd so it keeps no event pending), uv_run returns and
+        // the run stops on the deadline
+        std::chrono::steady_clock::time_point deadline;
+        if (block && vm != nullptr && vm->time_limit != 0) {
+            deadline = vm->wait_deadline();
+            if (deadline.time_since_epoch().count() != 0) {
+                double left =
+                    std::chrono::duration<double>(deadline - std::chrono::steady_clock::now()).count();
+                timer_start(0, std::max(left, 0.0));
+                uv_unref(reinterpret_cast<uv_handle_t*>(&timers[0]->handle));
+            }
+        }
         fired = &out;
         if (block) {
             // UV_RUN_ONCE also returns without any event (to run the close callbacks of the
-            // stopped timers...): it runs again until a timer fires, a post or a wakeup
+            // stopped timers...): it runs again until a timer fires, a post or a wakeup. The
+            // deadline of the run ends the wait: without it, a program whose events are all in
+            // the future would spin here until the host stops it
             std::size_t before = out.size();
             uv_ref(reinterpret_cast<uv_handle_t*>(&wake));
             while (true) {
@@ -403,13 +422,25 @@ struct UVLoop: LoopBackend {
                 if (out.size() != before || !inbox_->posted.empty() || woken) {
                     break;
                 }
+                if (deadline.time_since_epoch().count() != 0 &&
+                    std::chrono::steady_clock::now() >= deadline) {
+                    break;
+                }
             }
             woken = false;
             uv_unref(reinterpret_cast<uv_handle_t*>(&wake));
         } else {
             uv_run(&loop, UV_RUN_NOWAIT);
         }
+        if (deadline.time_since_epoch().count() != 0) {
+            timer_stop(0);
+        }
         fired = nullptr;
+        if (vm != nullptr) {
+            // the deadline of the run ends the wait above only when there is one: a VM without a
+            // wall time limit waits as long as its program asks (check_deadline ignores the epoch)
+            vm->check_deadline(deadline);
+        }
         drain(out);
     }
 
@@ -753,11 +784,11 @@ struct UVLoop: LoopBackend {
 
 }  // namespace
 
-std::unique_ptr<LoopBackend> make_libuv_loop() { return std::make_unique<UVLoop>(); }
+std::unique_ptr<LoopBackend> make_libuv_loop(VM* vm) { return std::make_unique<UVLoop>(vm); }
 
 #else
 
-std::unique_ptr<LoopBackend> make_libuv_loop() { return nullptr; }
+std::unique_ptr<LoopBackend> make_libuv_loop(VM*) { return nullptr; }
 
 #endif
 

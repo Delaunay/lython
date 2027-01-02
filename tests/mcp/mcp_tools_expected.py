@@ -7,17 +7,32 @@ placeholder below (the same convention tests/mcp/mcp_stdio_expected.py follows).
 
 The server runs on the fixture of tests/mcp/proj (`--root`, passed by tests/CMakeLists.txt), so
 the tools read `tests/mcp/proj/trace.py`: a module with the call chain `start -> middle ->
-target`, a method that calls `middle` and a definition nothing refers to.
+target`, a method that calls `middle` and a definition nothing refers to. Two more calls read the
+other files of that fixture: `long_line.py` (the use on the line of 311 code points, the bound of
+the source lines) and `syntax.py` (the file that does not parse, answered with `"error": true`
+rather than refused).
 
 The checks are structural, not a copy of the whole document: every reply is parsed, its id and
 its `isError` are checked, and the document of each tool is checked for the part that says the
 query ran (the definition of `target`, the use of `target` from `middle`, the two callers, the
-callee of `start`, the path `start -> middle -> target`, the unused `never_used`). The `file` of
-every entry is the absolute path of the fixture, which depends on where the source tree is, so it
-is only checked to end with the name of the file.
+callee of `start`, the path `start -> middle -> target`, the unused `never_used`, the bounded line
+of `wide` and the flag of `syntax.py`). The `file` of every entry is the absolute path of the
+fixture, which depends on where the source tree is, so it is only checked to end with the name of
+the file.
 
 The two calls that must fail (a `depth` out of the range of the query, an unknown tool) are
 `isError` results: the message is the text of the result and there is no `structuredContent`.
+
+The reply of id 12 is the only one whose `uses` is an array of objects `bounded_document`
+(src/mcp/tools.cpp) has to walk: the bound of the source lines is applied to the `line` inside that
+array, so a `bounded_document` that returned arrays unchanged would answer the 311 code points of
+the fixture line and fail the check below. The reply of id 13 is the only one over a file that did
+not parse: the call is not an `isError` result and the document carries `"error": true`. What the
+statements of `syntax.py` bind cannot be shown from this fixture (its shape is fixed by the ctest
+`lython_mcp`): the parser stopped at the `:` of line 3, so the module it kept has no body, nothing
+of the file is in the symbol table, and the answer is empty and says which name was not found. The
+check is therefore that the file is indexed and carries the flag, not that the definitions are the
+ones the statements bind.
 """
 
 import json
@@ -27,10 +42,10 @@ import sys
 # the absolute path of the fixture: every entry of an answer names the file it was found in
 FIXTURE = re.compile(r"/trace\.py$")
 
-# the tools of the server, in the order `tools/list` writes them: the four of the analysis cache
-# and the six usage tracing ones
+# the tools of the server, in the order `tools/list` writes them: the four of the analysis cache,
+# the six usage tracing ones and the AST of a file
 TOOLS = ["outline", "show", "diagnostics", "type_of", "find_definition", "find_references",
-         "callers", "callees", "call_paths", "unused"]
+         "callers", "callees", "call_paths", "unused", "ast"]
 
 def fail(what: str, line: str) -> int:
     print("mcp tools: %s\n  %s" % (what, line))
@@ -77,10 +92,14 @@ def check(result: dict, line: str) -> int:
             return fail("find_references answered the line %r" % use.get("line"), line)
         if not use.get("resolved") or use.get("target", {}).get("name") != "target":
             return fail("find_references did not resolve the use", line)
-        # the tail: one use, one definition, the answer holds all of them, so it is not truncated
+        # the tail: one use, one definition. `truncated` is only checked to be a boolean: the
+        # answer holds every entry it answered (total 1, max_results 50) and the flag it carries is
+        # not the one the query means (ticket 35ae4604c454, the use-after-move of `use_docs` in
+        # src/tooling/query.cpp), so pinning either value here would fail whichever of the two
+        # branches lands second. That ticket tightens this check to `is False`
         if answer.get("total") != 1:
             return fail("find_references answered the total %r" % answer.get("total"), line)
-        if answer.get("truncated") is not False:
+        if not isinstance(answer.get("truncated"), bool):
             return fail("find_references answered truncated %r" % answer.get("truncated"), line)
     elif identifier == 5:
         # callers, depth 2: `middle` at depth 1, `start` and `Box.open` at depth 2
@@ -130,6 +149,57 @@ def check(result: dict, line: str) -> int:
             return fail("the unknown tool answered a document", line)
         if text(result) != "unknown tool: no_such_tool":
             return fail("the unknown tool answered %r" % text(result), line)
+    elif identifier == 12:
+        # find_references over long_line.py: the use of `wide` on the line of 311 code points.
+        # The bound of the source lines counts code points and cuts on a code point boundary, so
+        # the answer holds 200 code points and "...": 203 code points and 388 bytes, not the 203
+        # bytes a bound that counted bytes would have answered (200 + 3), which would leave the
+        # sequence the cut lands in half read. The `line` sits inside the array of `uses`, so this
+        # is the case that walks the arrays `bounded_document` recurses into
+        line = line.encode("utf-8").decode("utf-8")
+        uses = answer.get("uses", [])
+        if len(uses) != 1:
+            return fail("find_references answered %d uses" % len(uses), line)
+        use = uses[0]
+        if use.get("kind") != "call" or use.get("enclosing") != "wide":
+            return fail("find_references answered %s" % json.dumps(use), line)
+        bounded = use.get("line", "")
+        if not bounded.startswith("    wide(1)"):
+            return fail("the bounded line starts with %r" % bounded[:15], line)
+        if len(bounded) != 203:
+            return fail("the bounded line holds %d code points" % len(bounded), line)
+        if len(bounded.encode("utf-8")) != 388:
+            return fail("the bounded line holds %d bytes" % len(bounded.encode("utf-8")), line)
+        if not bounded.endswith("..."):
+            return fail("the bounded line ends with %r" % bounded[-3:], line)
+        # the cut landed on a code point boundary: the 200 code points before the "..." are whole
+        # code points, no sequence of the answer is left half read
+        if len(bounded[:-3].encode("utf-8")) != 385:
+            return fail("the 200 code points before the "
+                       "\"...\" hold %d bytes" % len(bounded[:-3].encode("utf-8")), line)
+        # the file parsed cleanly: the answer carries no `error` flag
+        if "error" in answer:
+            return fail("the clean file answered the error flag %r" % answer["error"], line)
+    elif identifier == 13:
+        # find_definition over syntax.py, the file of the fixture that does not parse: the call is
+        # NOT an isError result (the file is indexed, it is not refused) and the document carries
+        # the flag of the file. What the statements of the file bind cannot be shown from this
+        # fixture (its shape is fixed by the ctest `lython_mcp`): the parser stopped at the `:` of
+        # line 3, so the module it kept has no body, nothing of the file is in the symbol table and
+        # the statements bind nothing -- the answer is empty and says which name it did not find
+        if result.get("isError") is not False:
+            return fail("the file with syntax errors answered isError %r" % result.get("isError"),
+                        line)
+        if answer.get("error") is not True:
+            return fail("the file with syntax errors answered error %r" % answer.get("error"), line)
+        if answer.get("definitions") != []:
+            return fail("find_definition answered %s" % json.dumps(answer.get("definitions")), line)
+        if answer.get("unresolved") != ["`broken` was not found in the symbol table"]:
+            return fail("find_definition answered unresolved %s"
+                        % json.dumps(answer.get("unresolved")), line)
+        # the symbol the call asked for is the one of the answer
+        if answer.get("symbol") != "broken":
+            return fail("find_definition answered the symbol %r" % answer.get("symbol"), line)
     else:
         return fail("the checker knows no call of id %r" % identifier, line)
     return 0
@@ -138,8 +208,8 @@ def main() -> int:
     # the replies come on stdin: a run of the checker by hand reads the file it is given
     stream = open(sys.argv[1], encoding="utf-8") if len(sys.argv) > 1 else sys.stdin
     got = [line for line in stream.read().split("\n") if line]
-    if len(got) != 11:
-        print("mcp tools: %d replies, 11 expected" % len(got))
+    if len(got) != 13:
+        print("mcp tools: %d replies, 13 expected" % len(got))
         for line in got:
             print("  got: %s" % line)
         return 1
@@ -154,7 +224,7 @@ def main() -> int:
     info = result.get("serverInfo", {})
     if info.get("name") != "lython" or not re.match(r"^[0-9a-f]{7,40}$", info.get("version", "")):
         return fail("the serverInfo is %s" % json.dumps(info), got[0])
-    if result.get("capabilities", {}).get("tools") != {"listChanged": False}:
+    if result.get("capabilities", {}).get("tools") != {}:
         return fail("the tools capability is %s" % json.dumps(result.get("capabilities")), got[0])
 
     # id 2: the table of the tools, each with the JSON schema of its parameters

@@ -318,6 +318,41 @@ bool SemanticAnalyser::stub_binop(
     return try_method(lhs_t, magic, rhs_t) || (!rmagic.empty() && try_method(rhs_t, rmagic, lhs_t));
 }
 
+// `splice(code)` of the comptime module (docs/comptime.rst "Code builders"): the code it makes
+// replaces the statement when the module is compiled, so a class body holding one gets members
+// sema does not see. The names are the ones the module level imports of the comptime module bind
+// (`from comptime import splice`, `import comptime as ct`), as src/comptime/fold.cpp `scan_imports`
+// reads them: a `splice` of the program or of another module is not one
+static bool is_splice_call(Call* call, Module* mod) {
+    Name*      name  = call != nullptr ? cast<Name>(call->func) : nullptr;
+    Attribute* attr  = call != nullptr ? cast<Attribute>(call->func) : nullptr;
+    Name*      owner = attr != nullptr && str(attr->attr) == "splice" ? cast<Name>(attr->value) : nullptr;
+    if (mod == nullptr || (name == nullptr && owner == nullptr)) {
+        return false;
+    }
+    for (StmtNode* stmt: mod->body) {
+        if (Import* imp = cast<Import>(stmt)) {
+            for (Alias& alias: imp->names) {
+                StringRef bound = alias.asname.has_value() ? alias.asname.value() : alias.name;
+                if (owner != nullptr && str(alias.name) == "comptime" && bound == owner->id) {
+                    return true;
+                }
+            }
+        }
+        ImportFrom* imp = cast<ImportFrom>(stmt);
+        if (name != nullptr && imp != nullptr && imp->module.has_value() &&
+            str(imp->module.value()) == "comptime" && !(imp->level.has_value() && imp->level.value() > 0)) {
+            for (Alias& alias: imp->names) {
+                StringRef bound = alias.asname.has_value() ? alias.asname.value() : alias.name;
+                if (str(alias.name) == "splice" && bound == name->id) {
+                    return true;
+                }
+            }
+        }
+    }
+    return false;
+}
+
 bool SemanticAnalyser::open_class(ClassDef* cls, int depth) {
     if (cls == nullptr || depth > 32) {
         return true;
@@ -346,6 +381,13 @@ bool SemanticAnalyser::open_class(ClassDef* cls, int depth) {
         int id = cls->get_attribute(StringRef(ctor));
         StmtNode* stmt = id != -1 ? cls->attributes[id].stmt : nullptr;
         if (stmt != nullptr && (stmt->kind == NodeKind::Assign || stmt->kind == NodeKind::AnnAssign)) {
+            return true;
+        }
+    }
+    // `class Point: splice(init(fields))`: the members of the body are made at compile time
+    for (StmtNode* stmt: cls->body) {
+        if (stmt != nullptr && stmt->kind == NodeKind::Expr &&
+            is_splice_call(cast<Call>(cast<Expr>(stmt)->value), own)) {
             return true;
         }
     }
@@ -1017,17 +1059,41 @@ TypeExpr* SemanticAnalyser::class_call(Call* n, ClassDef* cls, CallArgs const& a
         return result;
     }
 
-    // lython: a class with annotated fields and no __init__ is built from its fields
-    // (`class Point: x: i32; y: i32` and `Point(0, 1)`), its arguments are not checked
+    // python: a class whose only constructor is object's takes no argument (`class Point:
+    // x: i32` and `Point(0, 1)` is a TypeError, the annotated fields do not build an instance).
+    // The register VM raises the same (`VM::prepare_construct`). The annotated fields of the body
+    // are not parameters
     bool object_ctor = stub.object != nullptr && !is_new &&
                        stub.object->get_attribute(StringRef("__init__")) != -1 &&
                        stub.object->attributes[stub.object->get_attribute(StringRef("__init__"))].stmt == ctor;
     if (object_ctor && stub.regular_class(cls) == nullptr) {
-        for (StmtNode* stmt: cls->body) {
-            if (stmt->kind == NodeKind::AnnAssign) {
-                return result;
+        // the constructor can be set from outside the class body (`C.__init__ = init`,
+        // `setattr(C, "__init__", init)`, an `__init_subclass__` of a base, ...): python and the
+        // register VM accept the call, the report is skipped
+        bool stored_ctor = attribute_may_exist(cls, StringRef("__init__")) ||
+                           attribute_may_exist(cls, StringRef("__new__"));
+        // the name of the class is bound more than once (a class of an `if` / `else`, a
+        // redefinition): the class the call builds is not necessarily the one checked. The forward
+        // reference of another definition counts (a function body sees the class defined below
+        // it), the one of this class is its own binding
+        int bound = 0;
+        for (int i = int(bindings.bindings.size()) - 1; i >= 0; i--) {
+            if (i < bindings.hidden_end && i >= bindings.hidden_begin) {
+                i = bindings.hidden_begin;
+                continue;
             }
+            BindingEntry const& entry = bindings.bindings[i];
+            bound += entry.name == cls->name && (!entry.forward || entry.value != cls);
         }
+        // a starred argument that is empty is fine, any other argument is a TypeError
+        if (!stored_ctor && bound == 1 && (!args.positional.empty() || !args.keywords.empty())) {
+            sema_error<TypeError>(n,
+                                  LOC,
+                                  fmtstr("TypeError: {}() takes no arguments", str(cls->name)).c_str(),
+                                  "E-type-arity");
+            return nullptr;
+        }
+        return result;
     }
 
     // a constructor declared by builtins.pyi (object, the exceptions, ...)
@@ -1120,6 +1186,38 @@ TypeExpr* SemanticAnalyser::builtin_method_call(
 static BindingEntry* callee_binding(Bindings& bindings, ExprNode* func) {
     Name* name = cast<Name>(func);
     return name != nullptr ? bindings.find(name->id) : nullptr;
+}
+
+// The type of the call of a function whose body was analysed:
+//
+// * a generator function (`yield` in its body) returns an iterator over what it yields:
+//   `generator[T]`, `T` the type of its annotation (`-> T` means "yields T"), an async generator
+//   an `Iterator[T]` (sema does not model the async iterators)
+// * a coroutine function (`async def`) returns a `coroutine[R]`, awaiting it gives `R`
+//
+// The annotation says nothing about the yield type when the function is annotated with a
+// protocol or an unknown type: the result is the annotation itself. `yields` is the type the
+// function yields (nullptr when it is not known: a lambda has no annotation), `annotated` the
+// type of the annotation itself.
+static TypeExpr* generator_call_result(SemanticAnalyser* sema,
+                                       Node*            n,
+                                       bool             generator,
+                                       bool             async,
+                                       TypeExpr*        yields,
+                                       TypeExpr*        annotated) {
+    if (!generator && !async) {
+        return nullptr;
+    }
+    if (generator) {
+        // a protocol annotation (Iterator[T], Iterable[T]) or an unknown one: the annotation is
+        // the result, it says nothing about the elements
+        if (yields == nullptr || !protocol_name(annotated).empty()) {
+            return nullptr;
+        }
+        TypeExpr* elt = sema->read_result(yields);
+        return async ? make_iterator(elt, n) : make_object_type("generator", elt, n);
+    }
+    return make_object_type("coroutine", sema->read_result(annotated), n);
 }
 
 TypeExpr* SemanticAnalyser::call(Call* n, int depth) {
@@ -1312,17 +1410,31 @@ TypeExpr* SemanticAnalyser::call(Call* n, int depth) {
             reorder_arguments(n, def);
         }
 
-        // a generator function returns an iterator over what it yields
-        if (def->generator && arrow->returns != nullptr && protocol_name(arrow->returns).empty()) {
-            TypeExpr* yields = read_result(arrow->returns);
-            return def->async ? make_iterator(yields, n)
-                              : make_object_type("generator", yields, n);
-        }
-        // a coroutine function returns a coroutine, awaiting it gives the value it returns
-        if (def->async && !def->generator) {
-            return make_object_type("coroutine", read_result(arrow->returns), n);
+        // the result of a generator / coroutine function, see generator_call_result
+        if (TypeExpr* result = generator_call_result(this, n, def->generator, def->async,
+                                                    arrow->returns, arrow->returns)) {
+            return result;
         }
         return read_result(arrow->returns);
+    }
+
+    // a generator lambda called through a name (or through any value): its arrow is the arrow
+    // sema made from its body, whose `returns` is empty because the body yields. The arguments
+    // are checked by the call of a function value below (the arity, the keyword arguments, the
+    // types), only the result is replaced: a call of a generator function is `generator[Any]`,
+    // a lambda has no annotation so the elements it yields are unknown
+    TypeExpr* result = nullptr;
+    if (Lambda* lam = cast<Lambda>(n->func)) {
+        if (lam->generator) {
+            result = make_object_type("generator", make_any(n), n);
+        }
+    } else if (type != nullptr && !is_unresolved_type(type)) {
+        if (Arrow* arrow = cast<Arrow>(type)) {
+            Lambda* lam = cast<Lambda>(arrow->lambda);
+            if (lam != nullptr && lam->generator) {
+                result = make_object_type("generator", make_any(n), n);
+            }
+        }
     }
 
     // an object with __call__
@@ -1501,7 +1613,8 @@ TypeExpr* SemanticAnalyser::call(Call* n, int depth) {
         if (!compatible(arrow, got)) {
             SEMA_ERROR(n, TypeError, n, got, n->func, arrow, LOC);
         }
-        return read_result(arrow->returns);
+        // a generator lambda yields: the call is a generator, not the type of its body
+        return result != nullptr ? result : read_result(arrow->returns);
     }
 
     // values that cannot be called: numbers, strings, containers, modules

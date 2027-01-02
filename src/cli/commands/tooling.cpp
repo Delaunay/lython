@@ -1,5 +1,6 @@
 #include "cli/commands/tooling.h"
 
+#include "cli/mode_options.h"
 #include "diagnostics_json.h"
 #include "json/json.h"
 #include "lsp/lsp.h"
@@ -103,11 +104,7 @@ void register_mcp_methods(jsonrpc::Dispatcher& dispatcher, mcp::Workspace& works
         server_info.emplace_back("version", jsonrpc::Value(std::string(_HASH)));
 
         jsonrpc::Object capabilities;
-        // the server has tools: the client may cache the table it gets from `tools/list`, and it
-        // reads the listChanged capability as false (the table never changes while the server runs)
-        jsonrpc::Object tools;
-        tools.emplace_back("listChanged", jsonrpc::Value(false));
-        capabilities.emplace_back("tools", jsonrpc::Value(std::move(tools)));
+        capabilities.emplace_back("tools", jsonrpc::Value(jsonrpc::Object{}));
 
         jsonrpc::Object result;
         result.emplace_back("protocolVersion", version);
@@ -271,6 +268,10 @@ argparse::ArgumentParser* McpCmd::parser() {
         .help("additional import path")
         .default_value(std::string(""));
 
+    // the dial (docs/mode.rst): the mode, the features and the code overrides of the analyses of
+    // the workspace
+    add_mode_arguments(p);
+
     return p;
 }
 
@@ -282,6 +283,22 @@ int McpCmd::main(argparse::ArgumentParser const& args) {
     // the extra import path of the tools, as `lython lint --path`
     std::string path = args.get<std::string>("--path");
     workspace.add_import_path(path);
+
+    // the dial of the analyses of the workspace: the extension of each file, the pyproject.toml
+    // of its project and the command line on top (docs/mode.rst). The `=` spellings are read off
+    // the command line of the process (Command::argv, cli.cpp)
+    ModeOptions command_line;
+    try {
+        command_line = read_command_mode(argv, args);
+    } catch (std::invalid_argument const& error) {
+        std::cerr << error.what() << std::endl;
+        return 2;
+    }
+    workspace.options = resolve_options(String(root.c_str()), command_line);
+    // the source roots of the dial (`--python`, the `python-path` of pyproject.toml)
+    for (String const& root_path: workspace.options.import_paths) {
+        workspace.add_import_path(std::string(root_path.data(), root_path.size()));
+    }
 
     jsonrpc::Dispatcher dispatcher;
     register_transport_methods(dispatcher, jsonrpc::Framing::Line, &workspace);

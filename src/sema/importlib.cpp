@@ -146,6 +146,48 @@ String is_module(Array<String> const& module_frags, String path, bool& is_mod) {
 }
 
 
+// the file `path` as the disk sees it: the links of the file and of every directory it sits in
+// resolved, so a symbolic link inside a directory of the imports is read under the file it points
+// to. Empty when the path could not be resolved
+static std::string canonical_file(String const& path) {
+    namespace fs = std::filesystem;
+    std::error_code err;
+    fs::path        target = fs::weakly_canonical(fs::path(str(path).c_str()), err);
+    return err ? std::string() : target.generic_string();
+}
+
+// whether the cache is allowed to read the module the lookup found. With no confinement (the
+// python rule) every file of the import paths may be read; with one (an embedding that confines
+// its reads to a root, `confined_to`) the canonical path of the file must be that root or sit
+// under it, so a symbolic link inside the root that points out of it is not read -- the module is
+// then a module the cache did not find, and sema reports it as one
+bool ImportLib::allows_file(String const& path) const {
+    if (confined_to.empty()) {
+        return true;
+    }
+    std::string const found = canonical_file(path);
+    if (found.empty()) {
+        return false;
+    }
+    for (std::string const& directory: confined_to) {
+        std::string const root = canonical_file(String(directory.c_str()));
+        if (root.empty()) {
+            continue;
+        }
+        if (found == root || found.compare(0, root.size() + 1, root + "/") == 0) {
+            return true;
+        }
+    }
+    return false;
+}
+
+// whether the directory `path` may be answered as a namespace package of the imports: the same
+// rule as `allows_file`, a directory a symbolic link of the root points out of is not one of the
+// root (the module is then one the cache did not find, as a file that is not there)
+bool ImportLib::allows_directory(String const& path) const {
+    return allows_file(path);
+}
+
 String ImportLib::lookup_module(StringRef const& module_path, Array<String> const& paths) {
     // First lookup for builtin module names
     // Then list of directories inside th sys.path
@@ -172,23 +214,26 @@ String ImportLib::lookup_module(StringRef const& module_path, Array<String> cons
 
      bool is_mod = false;
 
-    std::string cwd;
-    files::getcwd(cwd);
-    String path = String(cwd.c_str());
+    // the working directory first (python's own rule), unless the cache was told not to search it
+    if (search_cwd) {
+        std::string cwd;
+        files::getcwd(cwd);
+        String path = String(cwd.c_str());
 
-    auto path_mod = is_module(
-        module_frags,                           //
-        path,     //
-        is_mod                                  //
-    );
+        auto path_mod = is_module(
+            module_frags,                           //
+            path,     //
+            is_mod                                  //
+        );
 
-    if (is_mod) {
-        return path_mod;
+        if (is_mod && allows_file(path_mod)) {
+            return path_mod;
+        }
     }
 
     for (auto const& path: paths) {
         auto path_mod = is_module(module_frags, path, is_mod);
-        if (is_mod) {
+        if (is_mod && allows_file(path_mod)) {
             return path_mod;
         }
     }
@@ -205,7 +250,10 @@ bool ImportLib::is_namespace_package(StringRef const& modulepath) const {
         std::lock_guard<std::recursive_mutex> lock(mutex);
         paths = syspaths;
     }
-    {
+    // the working directory is a directory of the imports only when the cache searches it (the
+    // same rule as lookup_module): a confined cache does not answer a directory the process runs
+    // beside as a namespace package of the root
+    if (search_cwd) {
         std::string cwd;
         files::getcwd(cwd);
         paths.push_back(String(cwd.c_str()));
@@ -215,7 +263,8 @@ bool ImportLib::is_namespace_package(StringRef const& modulepath) const {
             continue;
         }
         std::error_code err;
-        if (fs::is_directory(fs::path((path + "/" + relative).c_str()), err)) {
+        if (fs::is_directory(fs::path((path + "/" + relative).c_str()), err) &&
+            allows_directory(path + "/" + relative)) {
             return true;
         }
     }
@@ -398,6 +447,8 @@ ImportLib::ImportedLib* ImportLib::importfile(StringRef const& modulepath) {
     if (sema->has_errors()) {
         // the errors of the module are its own: the module importing it is not blamed for them
         sema->errors.clear();
+        sema->dropped_errors.clear();
+        sema->all_errors.clear();
     }
 
     if (host_source) {
@@ -450,12 +501,37 @@ bool ImportLib::is_runtime_module(StringRef const& name) const {
 
 void ImportLib::add_to_path(String const& path) {
     std::lock_guard<std::recursive_mutex> lock(mutex);
+    // an embedding that confined its reads (the MCP server, `confined_to`) is given the extra
+    // import paths of its tools through here: a path it gives is a directory it may read, so it is
+    // confined to it too. Without this the modules of a `lython mcp --path` directory outside the
+    // root are refused by `allows_file`, and every import of one is a ModuleNotFoundError
+    if (!path.empty() && !confined_to.empty()) {
+        std::string const directory = canonical_file(path);
+        if (!directory.empty()) {
+            for (std::string const& other: confined_to) {
+                if (other == directory) {
+                    return;
+                }
+            }
+            confined_to.push_back(directory);
+        }
+    }
     for (auto& other: syspaths) {
         if (path == other) {
             return;
         }
     }
     syspaths.push_back(path);
+}
+
+void ImportLib::remove_path(String const& path) {
+    std::lock_guard<std::recursive_mutex> lock(mutex);
+    for (std::size_t index = 0; index < syspaths.size(); ++index) {
+        if (syspaths[index] == path) {
+            syspaths.erase(syspaths.begin() + static_cast<std::ptrdiff_t>(index));
+            return;
+        }
+    }
 }
 
 bool ImportLib::add_module(String const& name, Module* module) 

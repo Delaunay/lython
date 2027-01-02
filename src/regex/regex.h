@@ -22,6 +22,7 @@
 // There is no global state: a Program is immutable, a match uses its own stack.
 //
 
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <exception>
@@ -127,6 +128,27 @@ struct Captures {
     int                  lastindex = -1;  // python's Match.lastindex, -1: None
 };
 
+// The work of a match, in steps of the budget of the host that runs it (rvm/vm.h, VM::step):
+// a backtracking matcher has no safe point of its own, a catastrophic pattern (`re.match("(a+)+b",
+// "a" * 40)`) explores more paths than there are atoms in the universe. `budget` is the number of
+// steps the match may take, 0 when the host set none: past it the match stops and reports
+// `exhausted` (the run of the host stops at its next safe point, VM::check_limits).
+struct Budget {
+    int64_t steps = 0;
+    bool    exhausted = false;
+    // the instructions the match ran (the matcher counts them): what the host charges to the
+    // budget of the run when the match is over
+    int64_t work = 0;
+    // the wall time the match may take (the deadline of the run of the host, rvm/vm.h
+    // VM::wait_deadline): the epoch when the host has none. The matcher reads the clock every
+    // 64 instructions like it reads the steps, so a catastrophic pattern of a run with a wall
+    // time limit stops at its deadline and not at the bound of the steps above
+    std::chrono::steady_clock::time_point deadline;
+    // the match ran past its deadline (Budget::deadline): the run of the host stops with its
+    // wall time limit at its next safe point
+    bool timed_out = false;
+};
+
 // A match of the program in text[0, end) from pos (python's pattern.match / search / fullmatch
 // (string, pos, endpos)). must_advance: an empty match at pos is not a match (the iteration of
 // findall / sub / split after an empty match)
@@ -134,6 +156,12 @@ bool match(ProgramView program, uint8_t const* text, std::size_t end, std::size_
            bool must_advance, Captures& out, Unicode const& unicode = default_unicode());
 bool match(ProgramView program, char32_t const* text, std::size_t end, std::size_t pos, Mode mode,
            bool must_advance, Captures& out, Unicode const& unicode = default_unicode());
+
+// the same, under a work budget (Budget::steps: 0 keeps no bound)
+bool match(ProgramView program, uint8_t const* text, std::size_t end, std::size_t pos, Mode mode,
+           bool must_advance, Captures& out, Unicode const& unicode, Budget& budget);
+bool match(ProgramView program, char32_t const* text, std::size_t end, std::size_t pos, Mode mode,
+           bool must_advance, Captures& out, Unicode const& unicode, Budget& budget);
 
 // The replacement template of sub(): literal text and group references
 struct TemplateItem {

@@ -35,11 +35,41 @@ String entry_directory(SourceIndex const& index) {
     return slash == String::npos ? String() : entry_file.substr(0, slash);
 }
 
-// the file a module is looked up in: the directory of the entry file first, then the import paths
-// of the index's own import library. A file the index is not allowed to read (`SourceIndex::allows`,
-// the confinement of the MCP server: `--root`) is not returned -- the module is not found rather
-// than read from outside. The working directory is **not** one of the paths: the server runs
-// wherever it was started, and a module of that directory is not a module of its root
+// the canonical path of `path`, empty when it could not be resolved
+String canonical_path(String const& path) {
+    namespace fs = std::filesystem;
+    std::error_code err;
+    fs::path        target = fs::weakly_canonical(fs::path(path.c_str()), err);
+    return err ? String() : String(target.generic_string().c_str());
+}
+
+// whether the canonical path of `file` is `root` or sits under it (both canonicalised: the links
+// of the directories they sit in are the ones the two are compared under)
+bool under_root(String const& file, String const& root) {
+    String const found = canonical_path(file);
+    String const base  = canonical_path(root);
+    if (found.empty() || base.empty()) {
+        return false;
+    }
+    return found == base || found.compare(0, base.size() + 1, base + "/") == 0;
+}
+
+// whether the file `path` (the one a module is looked up in) may be read: one of the roots the
+// embedding confined the imports to, canonicalised, holds it. Empty when the index is not confined
+bool confined_file(SourceIndex const& index, String const& path) {
+    if (index.confined_roots().empty()) {
+        return true;
+    }
+    for (std::string const& root: index.confined_roots()) {
+        if (under_root(path, String(root.c_str()))) {
+            return true;
+        }
+    }
+    return false;
+}
+
+// the file a module is looked up in, the way ImportLib does it (the directory of the entry file
+// first, then the import paths): empty when there is no such file
 String resolve_module(SourceIndex const& index, String const& module, String const& entry_dir) {
     namespace fs = std::filesystem;
 
@@ -56,35 +86,50 @@ String resolve_module(SourceIndex const& index, String const& module, String con
         } else {
             path += ".py";
         }
-        if (!fs::exists(fs::path(path.c_str()), err)) {
-            return String();
+        if (fs::exists(fs::path(path.c_str()), err)) {
+            return path;
         }
-        // the file the module would be read from: a symbolic link is followed (weakly_canonical),
-        // so a link inside a directory the index may read that points out of it is not read either
-        std::error_code resolved;
-        fs::path        target = fs::weakly_canonical(fs::path(path.c_str()), resolved);
-        if (!resolved) {
-            path = target.generic_string();
-        }
-        if (!index.allows(std::string(path.data(), path.size()))) {
-            return String();
-        }
-        return path;
+        return String();
     };
 
-    String found = in(entry_dir);
+    // the directory of the entry file, canonical: the index loads it under the path it was given,
+    // and a caller that confined that path to a root (the MCP server) must not be led out of it by
+    // a link the root holds. `weakly_canonical` resolves the links of the directory the file sits
+    // in without requiring the file itself to exist.
+    //
+    // `entry_dir` is already a directory (`entry_directory` cuts the file name off), so it is not
+    // walked up one level: `.parent_path()` there looked the modules up in the parent of the entry
+    // directory, which answers a module that sits one level above the root of a confined caller and
+    // loses the module a file of a subdirectory imports beside it
+    std::error_code err;
+    fs::path        directory = fs::weakly_canonical(fs::path(entry_dir.c_str()), err);
+    String          base = err ? String() : String(directory.generic_string().c_str());
+
+    // every file the lookup can answer is checked, not only the first one: `in()` answers the path
+    // as it was written, so a symbolic link of the root reads the file it points to, and a file
+    // outside the roots the embedding confined the imports to is not read -- the module is one the
+    // index does not have, exactly as one that is not there at all
+    auto allowed = [&](String const& path) -> String {
+        return !path.empty() && confined_file(index, path) ? path : String();
+    };
+
+    String found = allowed(in(base));
     if (!found.empty()) {
         return found;
     }
     // the import paths of the index's own import library (not the cache: it has its own, see
     // `SourceIndex::SourceIndex`)
     for (String const& path: index.import_paths()) {
-        found = in(path);
+        found = allowed(in(path));
         if (!found.empty()) {
             return found;
         }
     }
-    return String();
+    // and that is all: the working directory of the process is not an import path. An embedding
+    // that confines its reads to a root (the MCP server) gives the index its own paths, and a
+    // module looked up in the directory the process happens to run in would answer a file the
+    // caller was never allowed to read
+    return found;
 }
 
 // the name a definition node binds: the name of a FunctionDef / ClassDef, the name of a Name
@@ -448,7 +493,10 @@ struct Indexer: comptime::Walk {
         }
         BindingEntry const* entry = source->sema->bindings.find(name);
         if (entry == nullptr || entry->value == nullptr) {
-            return definition;
+            // a module sema bound to nothing (it has no search path): the import of the symbol
+            // table, the module the index loaded, is what the name holds
+            Definition own = index.symbol_of(source, definition.name);
+            return own.kind == TargetKind::Import && own.resolved() ? own : definition;
         }
         definition.node = entry->value;
 
@@ -873,7 +921,13 @@ Location Location::of(CommonAttributes const* node) {
 
 Location Location::of(Node const* node) { return of(DiagnosticRange::attributes(node)); }
 
-SourceIndex::SourceIndex() = default;
+SourceIndex::SourceIndex(): imports_(std::make_unique<ImportLib>()) {
+    // the empty path of the import library is not a directory: `resolve_module` looks a module up
+    // in every path of the library, and an empty one would answer the file of the working directory
+    // of the process (`"" + "/" + "mod.py"`), the one place an index confined to a root must never
+    // look. An embedding that confines its reads gives the library its own paths
+    imports_->remove_path(String());
+}
 
 SourceIndex::~SourceIndex() {
     // the analysers first: they refer to the nodes of the modules
@@ -883,7 +937,7 @@ SourceIndex::~SourceIndex() {
     }
     // the import library of the index goes first: it holds the modules it parsed, and those are
     // the ModuleSource objects freed below (it does not free them: the index owns them)
-    import_library.reset();
+    imports_.reset();
     for (ModuleSource* source: modules_) {
         delete source->mod;
         delete source->lex;
@@ -913,7 +967,12 @@ ModuleSource* SourceIndex::load(String file, String name) {
     for (Diagnostic const& diagnostic: parser.diagnostics()) {
         diagnostics_.push_back(diagnostic);
     }
-    source->error = source->mod == nullptr || !parser.get_errors().empty();
+    // the index is partial when the file did not parse: the parser stopped at its first error and
+    // kept the statements it had read before it, so the module is indexed and answered, and the
+    // answer says so. `parser.get_errors()` is not the list to read: it holds the records of the
+    // parse of a module the parser recovered from, and a file that parsed with an error carries one
+    // there whatever `diagnostics()` says
+    source->error = source->mod == nullptr || !parser.diagnostics().empty();
     // the text of every line of the file, read before the analysis: `Use::line` and
     // `CallSite::arguments` read it without lexing the file again, the arguments as written are the
     // source text of the call, and the name of a name the analysis could not resolve is read out of
@@ -921,7 +980,7 @@ ModuleSource* SourceIndex::load(String file, String name) {
     read_source_lines(*source, file);
 
     if (source->mod != nullptr) {
-        source->sema = new SemanticAnalyser(import_library.get());
+        source->sema = new SemanticAnalyser(imports_.get());
         try {
             source->sema->exec(source->mod, 0);
             // the flags of the analysis of the module: sema clears `dynamic_names` /
@@ -957,7 +1016,12 @@ ModuleSource* SourceIndex::load(String file, String name) {
         for (Diagnostic const& diagnostic: source->sema->diagnostics(source->lex)) {
             diagnostics_.push_back(diagnostic);
         }
-        if (source->sema->has_errors()) {
+        // the analysis of the module left a record: sema assumes a syntactically correct AST
+        // (src/wasm/api.cpp, `lython format`), so a module that did not parse is not analysed and
+        // the records above are the ones of the parser. The flag is read out of those records, not
+        // out of `sema->has_errors()`: the analyser of a module it did not run on holds no error of
+        // its own, and a flag read from it would say the file parsed
+        if (!source->sema->diagnostics(source->lex).empty()) {
             source->error = true;
         }
 
@@ -1057,26 +1121,31 @@ bool SourceIndex::load_imports() {
                 return;
             }
 
-            // the file the module is looked up in: the directory of the entry file, then the
-            // import paths. A file the index is not allowed to read (a symbolic link out of the
-            // root, a module of a directory outside it) is a module that was not found, never a
-            // module read from outside the workspace
             String path = resolve_module(*this, module, entry_dir);
-            if (path.empty()) {
-                skipped[module] = true;
-                complete        = false;
-                String note     = source->file + ": `" + module + "` was not found";
-                notes.push_back(note);
-                import_notes.push_back(note);
-                return;
-            }
-            if (loaded.find(path) != loaded.end()) {
+            if (path.empty() || loaded.find(path) != loaded.end()) {
+                if (path.empty()) {
+                    skipped[module] = true;
+                    complete        = false;
+                    String note     = source->file + ": `" + module + "` was not found";
+                    notes.push_back(note);
+                    import_notes.push_back(note);
+                }
                 return;
             }
             if (depth >= MAX_IMPORT_DEPTH) {
                 skipped[module] = true;
                 complete        = false;
                 String note     = source->file + ": `" + module + "` is imported too deeply";
+                notes.push_back(note);
+                import_notes.push_back(note);
+                return;
+            }
+            // the file the lookup answered is the one the module is loaded from: a link of the
+            // root that points out of it is not read, exactly as a module that is not there
+            if (!confined_file(*this, path)) {
+                skipped[module] = true;
+                complete        = false;
+                String note     = source->file + ": `" + module + "` was not found";
                 notes.push_back(note);
                 import_notes.push_back(note);
                 return;
@@ -1186,10 +1255,21 @@ void SourceIndex::build() {
                     // file is the one the index looked the module up in, so an attribute of the
                     // module resolves even when sema bound the name to another module
                     ModuleSource* loaded = module_of_name(full);
-                    definition.bound     = loaded != nullptr ? loaded->mod : nullptr;
                     if (loaded == nullptr) {
                         String path = resolve_module(*this, full, entry_directory(*this));
                         loaded      = module_of(path.empty() ? full : path);
+                    }
+                    // the module the index loaded is the one the name is bound to, and only that
+                    // one: sema bound the name to a module of its own when it read the file of the
+                    // import itself, and that module is not in the table -- a name read through it
+                    // would be answered out of a module the index never read (the LSP and the MCP
+                    // server read the files of a root through the import library, so its module of
+                    // `mod` is never the one of the table)
+                    definition.bound = loaded != nullptr ? loaded->mod : nullptr;
+                    if (definition.node == nullptr) {
+                        // sema bound the name to nothing (it has no search path): the name holds
+                        // the module the index loaded
+                        definition.node = definition.bound;
                     }
                     if (loaded != nullptr) {
                         definition.file = loaded->file;
@@ -1219,7 +1299,8 @@ void SourceIndex::build() {
                     definition.module  = source->name;
                     definition.range   = Location::of(static_cast<Node const*>(stmt));
                     definition.node    = const_cast<Node*>(static_cast<Node const*>(stmt));
-                    definition.bound   = imported != nullptr ? imported->mod : nullptr;
+                    // as above: the names are bound to the modules the index loaded
+                    definition.bound = nullptr;
                     definition.native  = is_runtime_module(module);
                     definition.builtin = definition.native;
                     definitions[symbol_key(source->name, bound)] = definition;

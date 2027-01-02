@@ -14,11 +14,16 @@ One ``SourceIndex`` is one query. It is built in four steps, each of which may b
 
 .. code-block:: cpp
 
-   SourceIndex index;
-   ModuleSource* entry = index.load("prog.py");   // parse + analyse one file
-   index.load_imports();                          // load the modules it imports
-   index.build();                                 // the symbol table
-   index.collect();                               // the uses and the call sites
+   std::unique_ptr<SourceIndex> index = std::make_unique<SourceIndex>();
+   ModuleSource* entry = index->load("prog.py");   // parse + analyse one file
+   index->load_imports();                          // load the modules it imports
+   index->build();                                 // the symbol table
+   index->collect();                               // the uses and the call sites
+
+The index is not copyable and it owns what it made (see below), so a caller holds it by
+``unique_ptr`` and frees it with the call: ``lython mcp`` builds one per request
+(``Workspace::index``), never one it keeps. A ``Use`` or a ``Definition`` copied out of it points
+into it and dangles once it is gone.
 
 ``load`` is exactly what ``ImportLib`` does for an imported module: a ``FileBuffer``, a ``Lexer``,
 a ``Parser`` and a ``SemanticAnalyser``. The diagnostics of the parser and of sema are **collected,
@@ -29,16 +34,11 @@ not reported** (``SourceIndex::diagnostics``): a tool answers on a file with err
 ``load_imports`` walks the ``import`` / ``from ... import`` statements of every module loaded so
 far -- the ones nested in an ``if``, a ``try`` or a function too -- and loads the modules they
 name, the way ``ImportLib`` looks them up (the directory of the entry file first, then the import
-paths of the index's own library; the working directory is not one of them). A module that cannot
-be found, that is provided by the runtime, or that is a relative import is recorded as unresolved
-(``unresolved_notes``) instead of being loaded. A visited set and ``MAX_IMPORT_DEPTH`` (python's
-own limit is 100, counted per import, not per module) keep a cycle or a diamond from loading a
-module twice. Calling it twice records the same notes and no more: a module already walked is not
-walked again.
-
-The caller may confine the index to a directory it owns (``set_guard``, the MCP server does it with
-``--root``): a symbolic link is resolved before it is read, so a module whose file is not under
-that directory is not read -- it is recorded as not found rather than answered from outside.
+paths). A module that cannot be found, that is provided by the runtime, or that is a relative
+import is recorded as unresolved (``unresolved_notes``) instead of being loaded. A visited set and
+``MAX_IMPORT_DEPTH`` (python's own limit is 100, counted per import, not per module) keep a cycle
+or a diamond from loading a module twice. Calling it twice records the same notes and no more: a
+module already walked is not walked again.
 
 ``build`` makes the symbol table out of the bindings of every module, and ``collect`` walks every
 module once and records the uses of the names and the call sites.
@@ -78,11 +78,10 @@ The ownership rules
 * the index owns every ``Module``, ``Lexer``, ``FileBuffer``, ``SemanticAnalyser`` and
   ``ModuleSource`` it made, and frees them in that order (the analysers first: they refer to the
   nodes). One index per request, never a static.
-* the index has its **own** ``ImportLib`` (``SourceIndex::imports()``): the modules it loads are
-  the modules of the index, the process wide cache never parses a second copy of them and never
-  frees them. The caller sets the hooks of that library -- ``runtime_module``, ``read_source`` --
-  on it, the way ``lython lint`` sets them on ``ImportLib::instance()``; the process wide instance
-  is not touched, and the index never deletes an ``ImportedLib::mod``.
+* the index has its **own** ``ImportLib``: the modules it loads are the modules of the index, the
+  process wide cache never parses a second copy of them and never frees them. It does not set the
+  ``runtime_module`` hook of ``ImportLib::instance()`` either (the caller does, like ``lython
+  lint`` does), and it never deletes an ``ImportedLib::mod``.
 * a ``Use`` or a ``Definition`` copied out of the index (its ``node``, its ``bound``, the
   ``ModuleSource*`` of the module it belongs to) points into the index: it dangles once the index
   is destroyed.
@@ -134,17 +133,13 @@ The queries
 -----------
 
 ``src/tooling/query.h`` (``query.cpp``, the library ``liblythontooling``) is the layer a tool calls:
-one function per tool, each of them taking a ``SourceIndex const&`` and answering a ``json::Value``.
-The MCP server calls them through ``mcp::Workspace::index`` (``src/mcp/workspace.h``), which builds
-the index of one file of ``--root`` and returns it by value; see :doc:`mcp` for the tools they
-answer.
-
-Every answer ends with the same tail -- ``truncated``, ``total``, ``max_results`` and ``unresolved``
--- built by ``bounded_result``, so the six queries cannot drift. ``unresolved`` holds the notes of
-the index (a module that could not be loaded, a call the index could not resolve) and the names the
-analysis of the module left unresolved: a note is never dropped silently. The notes are not entries
-of the answer, so an answer that holds every definition of a name is not ``truncated`` because of
-them.
+one function per tool, each of them taking a ``SourceIndex const&`` and answering a ``json::Value``
+by ``unique_ptr``, one per request. Every answer ends with the same tail -- ``truncated``,
+``total``, ``max_results`` and ``unresolved`` -- built by ``bounded_result``, so the six queries
+cannot drift. ``unresolved`` holds the notes of the index (a module that could not be loaded, a
+call the index could not resolve) and the names the analysis of the module left unresolved: a note
+is never dropped silently. The notes are not entries of the answer, so an answer that holds every
+definition of a name is not ``truncated`` because of them.
 
 .. code-block:: cpp
 

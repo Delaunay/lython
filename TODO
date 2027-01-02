@@ -1,12 +1,6 @@
 
 Lexer / Parser
 --------------
-* [x] AST locations: the ones compared with python's (Parser_Python_Locations) are the
-      expressions, statements and patterns; the arguments, keywords, aliases, except handlers,
-      comprehensions, with items and match cases have python's four attributes too, except that
-      python gives no location to a comprehension, a with item or a match case (lython keeps the
-      span of the clause for the line information of the compiler); an `elif` has no If node of
-      its own (it is a test of its If), the name of a type alias is not a Name
 * [ ] Deep nesting: the limit of the AST passes is the C stack (utilities/recursion.h). The
       chains of binary operations (`a + b + ...`) are handled by loops in the parser, the
       printer, sema, the folding (comptime/walk.h enter_operation) and the lowering (flat
@@ -17,12 +11,6 @@ Lexer / Parser
       RecursionError in a -O0 build), the other visitors (equality, context, circle, the clang / llvm codegen)
 * [ ] `lython vm` (tree evaluator) crashes on any call of a builtin: `print(1)` is a SIGSEGV in
       VMExec::call (cast<VMNativeFunction> of a bad pointer, vm.cpp:783)
-* [ ] Comments inside brackets: the elements of a call, a list / tuple / set / dict display, a
-      `from m import (...)`, the bases of a class and the parameters of a def keep them
-      (Comment::element, printed one element per line). Elsewhere (a subscript, a comprehension,
-      a parenthesized expression, a `for` / `with` target) they become comment lines before
-      their statement, or at the start of the body of a compound statement (its header); in
-      an f-string replacement field they are comment lines too
 * [ ] Speed of a -O0 debug build (the tests run one): the parser still copies every token
       into the line kept for the error messages (TokenBuffer, the slots are reused), every
       identifier is interned (StringDatabase) and the operators are looked up by their text
@@ -44,9 +32,7 @@ for: only the intentional runtime errors and the annotation violations (python i
 
 * [ ] `lython rvm --strict` (VM::strict_sema) makes the sema diagnostics fatal for the files of
       the program, not for the standard library (lib/ is not analysed by the corpus test, its
-      modules are dynamic on purpose) nor for exec / eval / compile strings. The VM's sema
-      treats every import as a runtime module (unknown content): a missing module is not
-      reported, even with --strict
+      modules are dynamic on purpose) nor for exec / eval / compile strings
 * [ ] Soundness rules are still coarse: done — an attribute stored on a class of the module
       (`C.x = v`, `setattr(C, "x", v)`, where an undecorated `class C:` is the only binding of
       `C` in the module) exists on the classes related to C by inheritance only (its subclasses,
@@ -112,23 +98,20 @@ for: only the intentional runtime errors and the annotation violations (python i
       and the classes sema does not model (type, super, property, ...: every attribute is unknown).
       Left: the element type of `tuple(xs)` (the elements of an arbitrary iterable are not known)
       and the attributes of `type(...)` / `super()` beyond `__getattr__`
-* [x] The modules of the register VM (rvm::provides_module) are analysed: the embedding gives
-      sema the source of the modules it has (ImportLib::read_source, rvm::module_source: the
-      frozen modules and the modules of lib/), the native modules (C++ code) stay unknown
-      (runtime_module). The module knows its own name and package (Module::name /
-      Module::package): the relative imports resolve against them, a relative import outside a
-      package is an ImportError. The errors of an imported module are its own
 * [ ] Generics are erased: a type parameter (`def f[T]`, `class C[T]`) is an unknown type in the
       annotations, `Box[i32]` is `Box`
-* [ ] Class bodies: the names bound by `for`, `with`, `a, b = ...` or imports in a class body are
-      class attributes of unknown type
 * [ ] Calls of the functions of the program are checked without changing the AST, then
       reorder_arguments still rewrites the call (keywords to positional) for the tree evaluator
-* [ ] lython: a class with annotated fields and no `__init__` is built from its fields
-      (`Point(0, 1)`), python would reject it; its constructor arguments are not checked
+* [x] A class whose only constructor is `object`'s takes no argument (python's rule, the one the
+      register VM raises): `class Point: x: i32` and `Point(0, 1)` is `TypeError: Point() takes no
+      arguments` (docs/sema.rst, "A class whose only constructor is ``object``'s")
 * [ ] Protocols are satisfied by the presence of the methods (their signatures are not compared)
-* [ ] Native classes: `.attribute<T>("x")` on NativeClassBinder is a no-op, attributes come from
-      meta::ReflectionTrait (register_member) instead; methods (`.def<&T::m>`) are not meta members
+* [x] Native classes: the attributes of a native class are the members of its metadata
+      (meta::ReflectionTrait / register_member), typed by sema with the sema name of the C++ type of
+      the member (an attribute the class does not have is an AttributeError, a member of a type sema
+      does not know is unknown); the methods (`.def<&T::m>`) are registered as members too, once.
+      `.attribute<T>("x")` is ignored: the C++ layout wins, a member the class does not declare is
+      a warning of the log
 * [ ] Native `__init__` gets a synthetic `self` argument for sema only, the VM calls the
       native constructor without it
 * [ ] Types built by sema can point into the AST of another module (the cached `ClassDef::ctor_t`
@@ -175,17 +158,20 @@ for: only the intentional runtime errors and the annotation violations (python i
       list of names (transparent_decorators), not declared in builtins.pyi; descriptors: any
       attribute whose class defines __get__ / __set__ (class or instance attribute) is read as
       what __get__ returns and assigned without check.
-* [ ] The argument of a decorator is a `Callable[[A], R]`: its arguments and its return type are
-      compared. A call through a `Callable[[A, B], R]` value is checked by name (the keyword
-      arguments, the required keyword only ones, `f(**kw)`); `Callable[..., R]` takes any
-      arguments and gives the return type
 * [ ] Unannotated functions whose returns disagree (`return 1` / `return None`) return an unknown
       type, not a union: sema does not narrow (`if x is not None`), the members of an inferred
       union would be reported at every use; the termination analysis does not know NoReturn
       functions (sys.exit) or exhaustive matches
-* [ ] Generators: `-> T` means "yields T" (a lython convention, python writes `-> Iterator[T]`); a
+* [x] Generators: `-> T` means "yields T" (a lython convention, python writes `-> Iterator[T]`); a
       call is `generator[T]` once the body of the generator was analysed, `T` before;
-      GeneratorExp is `generator[T]`, an async def call `coroutine[R]`
+      GeneratorExp is `generator[T]`, an async def call `coroutine[R]`. Done: `check_yielded`
+      types every `yield` (and the elements of a `yield from`) against the annotation, a generator
+      body is exempt from "missing return" and from the return inference and its `return value` is
+      not checked against the yielded type (it is the StopIteration value), a generator function,
+      a generator lambda (called directly or through its name) and a GeneratorExp give
+      `generator[T]` (`Iterator[T]` for an async generator function, unknown for an async
+      GeneratorExp), an `async def` call `coroutine[R]`.
+      Left: the async generators have no object type (`aiter` / `anext` answer `Any`)
 * [ ] match: patterns do not narrow the subject type (`case int(x)` on a `i32 | str` union),
       mapping patterns on a class subject are not checked
 * [ ] Forward references: the bodies of the module level functions are analysed at the end of the
@@ -200,13 +186,6 @@ for: only the intentional runtime errors and the annotation violations (python i
 * [ ] Canonical types for annotations (list[i32] -> Array[i32]) are internal, the AST keeps the user annotation
 * [ ] `in` / user comparisons can pass sema with no native_operator set: the tree evaluator
       gives up on them (`is` compares the values), the codegen does not handle them
-* [x] `global x` for a module variable that does not exist yet bound it locally in sema: the
-      other functions saw `x` with an unknown type. Done: the names a `global` statement of the
-      module declares are bound before its body is analysed (like the forward references), the
-      first binding of one of them gives it its type and the other functions use that type
-      (`SemanticAnalyser::module`, `collect_global_declarations`); a comprehension variable keeps
-      its own scope (`add_name`). Tests `SEMA_Global`, `rvm.global_declared_first`; docs/sema.rst,
-      Forward references
 * [ ] SEMA_* tests with no assertions left: InvalidStatement (a case needs a parse error, which
       the parser round trip tests reject), SEMA_Match_Details (empty), and the internal nodes
       (Exported, Placeholder, the *Type nodes, XML) that do not come from python source
@@ -215,9 +194,6 @@ Lowering (src/lowering/anf.*)
 -----------------------------
 * [ ] Temporaries emitted in a class body are class attributes in the printed lowered code
       (the register VM keeps them in registers, other backends would not)
-* [ ] `and` / `or` chains, chained comparisons and conditional expressions are lowered to
-      nested ifs: the printed lowered code of a chain of 100 terms is more than python's 100
-      levels of indentation (it does not parse again), a chain of ~20000 terms is a RecursionError
 * [ ] The temporary prefix is chosen by printing the whole module and searching it (an identifier
       collector would be cheaper)
 * [ ] Helper builtins (getitem, setitem, delitem, __builtin_unpack, __builtin_unpack_ex,
@@ -242,13 +218,6 @@ Tree VM (src/vm)
 
 Diagnostics (src/diagnostics.*)
 -------------------------------
-* [x] One record the parser and sema both emit (`src/diagnostics.h`: a stable code, a severity,
-      the message, the file, python's four location attributes, the related locations), the
-      functions that return them (`SemanticAnalyser::diagnostics`, `Parser::diagnostics`), their
-      JSON document (`src/diagnostics_json.h`, `lython lint --json`, `ly.sema(code).diagnostics`)
-      and the text printers rebuilt on them (docs/sema.rst). The codes are the ones of the error
-      classes of sema (the `TypeError`s: the kind of type error) and of the error kinds of the
-      parser
 * [ ] One code per message: the ~40 messages of SemaSyntaxError share `E-syntax`, the parser
       messages share the code of their kind. A table of codes (E-syntax-return-outside-function,
       ...) would let a quickfix key on what is wrong, not on the class of the error. The
@@ -278,8 +247,6 @@ Tests / CI
       (a tag is expected on a master commit that tests.yml already tested)
 * [ ] The nightly pre-release is moved on every push to master (publish-nightly): there is no
       dated archive of the previous nightlies
-* [ ] `rvm_test RVM_programs -c <name>` (the rvm.<name> ctests) passes when no program is
-      named <name> (Catch2 runs no section): a typo in a hand written filter goes unnoticed
 * [ ] Parser_Failure_* checks that truncated inputs either fail or print as code that parses
       again (the hand written allow list was dropped): it does not check that invalid prefixes
       are rejected
@@ -311,30 +278,19 @@ WebAssembly (src/wasm, scripts/build_wasm.sh)
 * [ ] The hashes of str / bytes / objects are std::hash (size_t): 32 bits in wasm32, the
       numeric hashes are 64 bits everywhere (python: Py_hash_t)
 * [ ] The JS API (src/wasm/api.cpp): every run makes a new VM (no REPL-like session keeping
-      the globals between runs). The input is done: input() reads what the page gives
-      (Session.setInput, VM::input_host in rvm/vm.h). The output is
+      the globals between runs). The output is
       streamed (Session.setOutput) by the JSPI bundle only, at the suspensions: the waits, print
       every 0.1 s; a program that computes without printing nor waiting does not yield (no
       check in the interpreter loop) and stdout / stderr are sent apart (their order is lost)
-* [ ] The browser loop (lython-jspi.js, the "host" backend of rvm/loop.h): needs JSPI
-      (WebAssembly.Suspending: Chrome / Edge 137+; Firefox / Safari get lython.js, whose waits
-      busy wait in the worker, and no streaming). Asyncify is not an option: binaryen's pass
-      aborts on the wasm exceptions of the VM (and would instrument every indirect call).
-      One run at a time (a suspended run owns the C stack: a run() meanwhile rejects); the
-      module js only has fetch_text (no DOM, no JS callbacks into python, no generic
-      `await <js promise>`); a cancelled fetch keeps its result in Module.lyDone. The host is
-      the VM's (VM::loop_host, the state of the yields too): the VMs of threads.Thread have
-      none (their "host" backend falls back to the default one), a JS host for VMs on Web
-      Workers would need one per worker
 * [ ] Threads in wasm: the build has no pthreads, `threads.available` is False and
       Thread.start() a RuntimeError (channels, shared buffers and atomics work in the one VM: a
       wait that nothing can end is a RuntimeError, a wait with a timeout returns at once);
       tests/rvm/threads_module is skipped. VMs on threads would be Web Workers with
       SharedArrayBuffer + Atomics (-pthread, the page served with COOP / COEP headers), a single
       threaded build must keep working
-* [ ] Playground (web/playground): one file (the API takes more: no UI to add modules), no share
-      link; Stop kills the worker (the VM has no interrupt: with JSPI a cooperative stop could be
-      checked at the yields). Deployed from master: https://delaunay.github.io/lython/playground/
+* [ ] Playground (web/playground): Stop kills the worker (the VM has no interrupt: with JSPI a
+      cooperative stop could be checked at the yields). Deployed from master:
+      https://delaunay.github.io/lython/playground/
 * [ ] The conan emscripten profile (conan/emscripten) is not used by the wasm build (fmt comes
       from the submodule, cmake/ConfigureWasm.cmake); the old embind DOM bindings
       (src/wasm/interface.cpp, ext.cpp) are not built and do not compile anymore: port or delete
@@ -419,17 +375,6 @@ Register VM (src/rvm)
       gives the same dict through mappingproxy.__ror__); the argument count errors of the dunders
       say `__trunc__() takes exactly 0 arguments (1 given)` (python: `float.__trunc__() takes no
       arguments (1 given)`)
-* [x] Event loop backends (src/rvm/loop.h, docs/stdlib.rst): timers, the inbox (ids posted from
-      any thread) and TCP streams on libuv (the host names are resolved synchronously,
-      "localhost" is 127.0.0.1); no files / pipes / subprocesses / UDP; a stream nobody closes is
-      closed by the finalizer of its StreamWriter (no ResourceWarning); a Server nobody closes
-      stays open until its VM is destroyed; the portable backend has no I/O (NotImplementedError)
-      and blocks its thread while it waits (wasm: lython-jspi.js uses the "host" backend, the
-      VM suspended on the JS event loop); a wakeup from another thread does not end a wait of
-      the host; without threads a loop whose tasks only wait for channels / threads raises
-      RuntimeError (nothing can post);
-      the backend is chosen with VM::loop_backend / `lython rvm --loop`, the repl always uses
-      the default one
 * [ ] Threads (src/rvm/threads.cpp, module `threads`): a VM per OS thread, values copied
       through channels (portable.h), shared memory + atomics. Channels and threads are awaited
       with ch.recv_async() / ch.send_async(v) / t.join_async() (the loop's inbox); left: the
@@ -451,9 +396,8 @@ Register VM (src/rvm)
       StringRef of the AST (a mutex taken by each StringRef copy / destruction: contention when
       compiling on many threads, it never shrinks), the TypeRegistry (allocation statistics are
       relaxed atomics updated by every AST allocation), the LogSystem (one mutex for the outputs)
-* [ ] The sema pipeline is not thread safe: ImportLib::instance() is a process wide cache of the
-      parsed / analysed modules (sema of two threads importing the same module share its AST),
-      the builtin type nodes of sema/builtin.cpp are shared static nodes
+* [ ] The sema pipeline is not thread safe: the builtin type nodes of sema/builtin.cpp are shared
+      static nodes
 * [ ] Generators have no gi_frame / gi_code (there are no frame or code objects)
 * [ ] Sets iterate in python's order (HashTable::python_set: CPython's set table) when their keys
       hash like python's: int, float, complex, bool, None, str / bytes (siphash13 with the key
@@ -495,14 +439,6 @@ Register VM (src/rvm)
       is a SourceFileLoader), `__cached__` is None; ImportError.name / path / msg are class attributes
       None (python's member descriptors); `from m import x` imports the submodule m.x itself when
       m has no attribute x, without the replaced `builtins.__import__`
-* [ ] Capabilities (rvm/capabilities.h): FileRead / FileWrite gate open() and the os
-      functions (rvm/os.cpp), Input input() and os.read(0) (the host can give VM::in instead);
-      without Environment os.environ is an empty mapping (its changes stay in the VM), os.cpu_count()
-      None; os.path.exists() & co are False without FileRead (python's genericpath catches the
-      PermissionError, an OSError); Threads only gates threads.Thread.start;
-      `lython rvm` / repl always grant everything (no command line option to restrict them);
-      a gated native module is an ImportError, the rest a PermissionError (python has no such
-      sandbox errors)
 * [ ] compile / exec / eval (rvm/exec.cpp): the locals of exec / eval must be a dict or a dict
       subclass (python: any mapping); the `__builtins__` of the globals is not used (the builtins
       are the VM's: `exec(code, {'__builtins__': {}})` does not restrict them); compile() ignores

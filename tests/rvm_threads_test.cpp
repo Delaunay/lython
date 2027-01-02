@@ -1,6 +1,7 @@
 #include <catch2/catch_all.hpp>
 
 #include "logging/logging.h"
+#include "libtest.h"
 #include "revision_data.h"
 #include "rvm/loop.h"
 #include "rvm/vm.h"
@@ -133,9 +134,11 @@ void run_parts(std::size_t nthreads, std::size_t gc_stress) {
     REQUIRE(program_parts.size() == 5);
     for (std::size_t part = 0; part < program_parts.size(); part++) {
         SECTION("part" + std::to_string(part)) {
+            require_section("part" + std::to_string(part));
             run_concurrently(nthreads, gc_stress, load_programs(program_parts[part]));
         }
     }
+    require_a_section_ran();
 }
 
 }  // namespace

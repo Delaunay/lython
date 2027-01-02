@@ -98,4 +98,51 @@ std::size_t count_blocking(Array<Diagnostic> const& diagnostics) {
     return count;
 }
 
+bool diagnostic_allowed(Diagnostic const& diagnostic, AnalysisOptions const& options) {
+    String const& code = diagnostic.code;
+    // the codes the command line enabled: reported whatever the mode is
+    for (String const& enabled: options.enabled_codes) {
+        if (enabled == code) {
+            return true;
+        }
+    }
+    return level_allowed(diagnostic_level(code), options.mode);
+}
+
+bool diagnostic_shown(Diagnostic const& diagnostic, AnalysisOptions const& options) {
+    String const& code = diagnostic.code;
+    // the codes the command line dropped (`--disable-code`): a display choice, applied here at the
+    // consumer and not by the analyser
+    for (String const& disabled: options.disabled_codes) {
+        if (disabled == code) {
+            return false;
+        }
+    }
+    return diagnostic_allowed(diagnostic, options);
+}
+
+namespace {
+
+Array<Diagnostic> keep(Array<Diagnostic> diagnostics, AnalysisOptions const& options,
+                       bool (*shown)(Diagnostic const&, AnalysisOptions const&)) {
+    Array<Diagnostic> kept;
+    kept.reserve(diagnostics.size());
+    for (Diagnostic const& diagnostic: diagnostics) {
+        if (shown(diagnostic, options)) {
+            kept.push_back(diagnostic);
+        }
+    }
+    return kept;
+}
+
+}  // namespace
+
+Array<Diagnostic> filter_diagnostics(Array<Diagnostic> diagnostics, AnalysisOptions const& options) {
+    return keep(diagnostics, options, &diagnostic_shown);
+}
+
+Array<Diagnostic> filter_for_mode(Array<Diagnostic> diagnostics, AnalysisOptions const& options) {
+    return keep(diagnostics, options, &diagnostic_allowed);
+}
+
 }  // namespace lython

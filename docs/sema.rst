@@ -241,6 +241,34 @@ path that reaches the end of the body is one of the values returned. When the re
 A function whose returns do not agree has no type: ``f(1)`` is an unknown value, an annotation it
 is assigned to is not checked against it.
 
+Generators
+----------
+
+A function whose body has a ``yield`` is a generator function, and its annotation says what it
+*yields*: ``def gen() -> i32`` yields ``i32`` (python writes ``-> Iterator[i32]``, lython keeps the
+element type). Every ``yield v`` is checked against it, and so are the elements of a
+``yield from it``. A generator is not "missing a return statement" and it has no inferred return
+type: the value of a ``return`` is the value of the ``StopIteration``, the annotation says nothing
+about it and it is not checked (``yield from`` gives that value back).
+
+The call of a generator function is ``generator[T]``, ``T`` the type it yields, once the body of
+the function was analysed; before that (a call at module level, before the body of the function is
+analysed) it is ``T`` itself, so ``for x in gen()`` knows the elements. A generator expression is
+``generator[T]`` too, ``T`` the type of its element; an asynchronous generator expression is of
+unknown type (sema does not model the async iterators). A ``yield`` inside an annotation of a
+function body still makes the function a generator (python's compiler sees it), the value is never
+yielded and not checked.
+
+A lambda is a function: a lambda whose body yields is a generator function and a call of it is
+``generator[Any]`` (a lambda has no annotation, the elements it yields are unknown), whether it is
+called directly, ``(lambda: (yield 1))()``, or through the name it was bound to,
+``f = lambda: (yield 1); f()``. Its arguments are checked like the ones of any function value
+(arity, keyword arguments, the types). An ``async def``
+function is a coroutine function: a call of it is ``coroutine[R]``, ``R`` what it returns, and
+``await`` of a ``coroutine[T]`` is ``T``. A lambda that does not yield, called directly,
+``(lambda x: x)(1)``, is a function value like any other: its arguments are checked and the call
+gives the type of its body.
+
 Forward references
 ------------------
 
@@ -281,6 +309,18 @@ Their names are types in the annotations (``def f() -> range``, ``g: generator[i
 ``d: dict[str, dict_keys[int]]``) even when the name is bound to something else (``range`` is the
 function of the stub). The classes of the stub inherit the methods of ``object`` (unless the
 class declares the attribute, ``__hash__: None``).
+
+A class of a native module (``NativeModuleBuilder``, ``src/sema/native_module.h``) is a ``ClassDef``
+over a C++ class: its attributes are the members of the metadata of that class (``meta::
+ReflectionTrait<T>::register_members``, the ``register_member<&T::x>`` of the fields, and the
+methods the builder declares with ``.def<&T::m>``, which the builder registers as members too, so a
+native object answers them through ``getattr`` as well). The type of an attribute is the sema name of
+the C++ type of the member (``i32``, ``f64``, ``bool``, ...), so ``p.x + 1`` is checked; a member of
+a type sema does not know (a struct of the program, a ``str``) is of unknown type, and an attribute
+the class does not have is an ``AttributeError`` (a C++ class has a fixed set of members).
+``.attribute<T>("x")`` of the builder declares a member it knows: the declaration is ignored, the
+layout of the C++ class wins (a member the class does not declare is a warning of the log, not a
+diagnostic, and sema answers it with an ``AttributeError``).
 
 The classes sema does not model (``type``, ``super``, ``property``, ``staticmethod``,
 ``classmethod``, ``bytearray``, ``memoryview``, ``slice``) answer every attribute: their
@@ -429,6 +469,40 @@ checker would (python ignores them). The element type of an annotated container 
 (``xs: list[i32]`` then ``xs[0] = "a"`` or ``xs.append("a")``), and so are the parameter defaults
 and the return type of a function.
 
+A class whose only constructor is ``object``'s
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+The annotated fields of a class body do not build an instance: a class with fields and no
+``__init__`` of its own takes no argument, as python says and as the register VM raises
+(``VM::prepare_construct``). Sema reports the arguments of such a call (``E-type-arity``), the
+instance type of the class is unchanged, so ``p.x`` keeps the type of the field.
+
+.. code-block:: python
+
+   class Point:
+       x: i32
+       y: i32
+
+   a = Point()            # ok, an instance of Point with no value in its fields
+   b = Point(0, 1)        # TypeError: Point() takes no arguments
+   c = Point(x=0, y=1)    # TypeError: Point() takes no arguments
+
+* the fields of the body, the fields of a base class, a field written with a value
+  (``y: str = "s"``), ``__slots__`` and ``ClassVar`` change nothing: the call takes no argument
+  either way
+* the classes sema does not model (a decorator, a metaclass, ``__getattr__``, a base it does not
+  know, a ``splice()`` of the ``comptime`` module in the body: the members of such a class are
+  made at compile time) and the classes of ``builtins.pyi`` keep python's own rule: the arguments
+  of their constructors are checked against the declarations of the stub
+* a constructor set from outside the class body is not seen by sema, the report is skipped: the
+  name ``__init__`` or ``__new__`` is stored somewhere in the module (``C.__init__ = init``,
+  ``setattr(C, "__init__", init)``, an ``__init_subclass__`` of a base, a dynamic
+  ``setattr(C, name, init)``), or the module stores attributes anywhere (``__dict__``, ``getattr``,
+  ``vars``, ...). ``C(1)`` is then accepted, as python and the register VM run it
+* the name of the class is bound more than once in the scope of the call (a class of an ``if`` /
+  ``else``, a redefinition): the class the call builds is not necessarily the one sema checked,
+  the report is skipped
+
 The errors do not cascade: the uses of a value of unknown type are not reported again. A name sema
 could not resolve (``undefined_name``: a ``NameError``; a module name of ``if TYPE_CHECKING:`` is
 not reported and is unknown too) gives an unknown type: ``undefined_name.foo``,
@@ -502,24 +576,35 @@ fails on the warnings too, nothing emits one yet).
 The codes of the errors of sema are the ones of their class (the ones of a ``TypeError`` are the
 ones of what it reports):
 
-=========================================== ===============================
-error                                       code
-=========================================== ===============================
-``NameError``                               ``E-name-undefined``
-``AttributeError``                          ``E-attr-undefined``
-``TypeError``                               ``E-type-incompatible``
-``TypeError`` (name redeclared)              ``E-type-redeclared``
-``TypeError`` (not callable)                ``E-type-not-callable``
-``TypeError`` (wrong number of arguments)   ``E-type-arity``
-``UnsupportedOperand``                      ``E-type-unsupported-operand``
-``ModuleNotFoundError``                     ``E-import-module-not-found``
-``ImportError``                             ``E-import-name-not-found``
-``ValueError``                              ``E-value-unpack``
-``IndexError``                              ``E-index-out-of-range``
-``SemaSyntaxError``                         ``E-syntax``
-``RecursionError``                          ``E-recursion``
-``RecursiveDefinition``                     ``E-definition-recursive``
-=========================================== ===============================
+Every code has a **level** (``src/diagnostic_codes.h``, `mode <mode.html>`_): ``core`` is what
+python also reports, ``type`` the type diagnostics python's type checker also has, ``lython-only``
+the rules that are lython's own. The level is what the dial filters on.
+
+=========================================== =============================== =================
+error                                       code                              level
+=========================================== =============================== =================
+``NameError``                               ``E-name-undefined``              core
+``AttributeError``                          ``E-attr-undefined``              core
+``TypeError``                               ``E-type-incompatible``           type
+``TypeError`` (name redeclared by an
+annotation)                                 ``E-lython-redeclared``           lython-only
+``TypeError`` (a name of another type is
+assigned to it)                             ``E-type-redeclared``             type
+``TypeError`` (not callable)                ``E-type-not-callable``           type
+``TypeError`` (wrong number of arguments)   ``E-type-arity``                  type
+``UnsupportedOperand``                      ``E-type-unsupported-operand``    type
+``ModuleNotFoundError``                     ``E-import-module-not-found``     core
+``ImportError``                             ``E-import-name-not-found``       core
+``ValueError``                              ``E-value-unpack``                type
+``IndexError``                              ``E-index-out-of-range``          type
+``SemaSyntaxError``                         ``E-syntax``                      core
+``RecursionError``                          ``E-recursion``                   core
+``RecursiveDefinition``                     ``E-definition-recursive``        type
+=========================================== =============================== =================
+
+The codes of the rules that are lython's own are the ``E-lython-*`` ones: ``E-lython-redeclared``
+(the "one name, one type" rule), ``E-lython-generator-arrow`` (``-> T`` meaning "yields T"),
+``E-lython-fixed-width`` (the fixed width literal types).
 
 The codes of the parser are the ones of its error kinds: ``E-syntax`` (``SyntaxError``),
 ``E-indentation`` (``IndentationError``), ``E-tab`` (``TabError``), ``E-recursion``.

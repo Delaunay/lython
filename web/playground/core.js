@@ -1,7 +1,7 @@
 // The requests of the playground, answered with the lython module (lython-jspi.js or lython.js):
 // shared by the Web Worker (worker.js) and the node test (tests/wasm/playground_test.mjs)
 //
-//   request:  {op: "run" | "format" | "tokens" | "lowered" | "sema" | "disassemble", code, files}
+//   request:  {op: "run" | "format" | "tokens" | "lowered" | "sema" | "ast" | "disassemble", code, files}
 //   response: {ok, output, error, status} (a Promise)
 //
 // `files` ({path: content}) are the modules the program can import; the names are checked here
@@ -49,6 +49,7 @@ export async function handle(ly, request, onOutput) {
         case "tokens":
         case "lowered":
         case "sema":
+        case "ast":
         case "disassemble": {
             const r = ly[request.op](code);
             return { ok: r.ok, output: r.ok ? r.output : r.error, error: r.error, status: r.ok ? 0 : 1 };

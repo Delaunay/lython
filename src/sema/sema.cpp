@@ -1910,6 +1910,7 @@ TypeExpr* SemanticAnalyser::lambda(Lambda* n, int depth) {
     PopGuard stars(except_star_depth, 0);
 
     auto* funtype = n->new_object<Arrow>();
+    funtype->lambda = n;
     PopGuard funtypes(function_types, funtype);
     check_unique_arguments(n->args, n);
     add_arguments(n->args, funtype, nullptr, depth);
@@ -1920,6 +1921,9 @@ TypeExpr* SemanticAnalyser::lambda(Lambda* n, int depth) {
     PopGuard blocks(code_blocks, block);
     auto* type       = exec(n->body, depth);
     funtype->returns = get_context().yield ? nullptr : type;
+    // a lambda whose body yields is a generator function: a call of it is `generator[T]`
+    n->generator = get_context().yield;
+    n->type      = funtype;
     return funtype;
 }
 TypeExpr* SemanticAnalyser::ifexp(IfExp* n, int depth) {
@@ -3484,6 +3488,58 @@ bool SemanticAnalyser::builtin_exception(ClassDef* cls, int depth) {
     return false;
 }
 
+// The attributes of a native class: the members of its C++ metadata (meta::ReflectionTrait::
+// register_members, the members the native module builder registered for its methods). sema reads
+// them instead of the attribute tables of the class (the builder owns that module, sema does not
+// write into a class of an imported one): the type is the sema name of the C++ type of the member.
+// Returns the type of the member, nullptr when sema does not know it (a user struct, ...): the
+// attribute is then of unknown type, not an error.
+TypeExpr* SemanticAnalyser::native_attribute(Attribute* n, ClassDef* class_t) {
+    meta::Property const& prop = meta::member(class_t->type_id, std::string(str(n->attr)));
+    if (prop.name.empty()) {
+        return nullptr;
+    }
+
+    // a method of the class (`.def<&T::m>` of the builder registers it): the type of the attribute
+    // is the arrow of the FunctionDef the builder put in the class, not the type of the member.
+    // The attribute stays resolved on that FunctionDef: the tree evaluator calls a native method
+    // through it (TreeEvaluator::attribute)
+    int attrid = class_t->get_attribute(n->attr);
+    if (attrid != -1 && prop.callable) {
+        return nullptr;
+    }
+
+    n->attrid   = attrid;
+    n->resolved = nullptr;
+
+    switch (meta::ValueTypes(prop.type)) {
+    case meta::ValueTypes::i8: return make_ref(n, "i8", Type_t());
+    case meta::ValueTypes::i16: return make_ref(n, "i16", Type_t());
+    case meta::ValueTypes::i32: return make_ref(n, "i32", Type_t());
+    case meta::ValueTypes::i64: return make_ref(n, "i64", Type_t());
+    case meta::ValueTypes::u8: return make_ref(n, "u8", Type_t());
+    case meta::ValueTypes::u16: return make_ref(n, "u16", Type_t());
+    case meta::ValueTypes::u32: return make_ref(n, "u32", Type_t());
+    case meta::ValueTypes::u64: return make_ref(n, "u64", Type_t());
+    case meta::ValueTypes::f32: return make_ref(n, "f32", Type_t());
+    case meta::ValueTypes::f64: return make_ref(n, "f64", Type_t());
+    case meta::ValueTypes::i1: return make_ref(n, "bool", Type_t());
+    default: break;
+    }
+
+    // the members are read by name at runtime (the tree evaluator, meta::getattr): the type of a
+    // member of another type is unknown rather than a name sema would have to resolve
+    kwdebug(semalog, "native attribute {} of {} has an unknown type", str(n->attr), str(class_t->name));
+    return nullptr;
+}
+
+// True when `n` is an attribute of a native class that is a member of its metadata (a data member:
+// a method keeps the arrow of the FunctionDef the builder put in the class)
+bool SemanticAnalyser::native_member(Attribute* n, ClassDef* class_t) {
+    meta::Property const& prop = meta::member(class_t->type_id, std::string(str(n->attr)));
+    return !prop.name.empty() && !prop.callable;
+}
+
 bool SemanticAnalyser::attribute_may_exist(ClassDef* cls, StringRef name) {
     // __annotations__: an instance reads the one of the first class of its mro that has
     // annotations (python creates it for the annotated classes)
@@ -3616,30 +3672,12 @@ TypeExpr* SemanticAnalyser::attribute(Attribute* n, int depth) {
         }
     }
 
+    // a native class: its attributes are the members of its C++ metadata (the builder records the
+    // methods of the class as members too), not the attribute tables of the class
     if (class_t->type_id > -1) {
-        // in the case of a method this does not work
-        // because the type was not created
-        // can we remove that piece of custom code
-        // out and into the native module builder instead
-        int tid;
-        std::tie(n->attrid, tid) = meta::member_id(class_t->type_id, str(n->attr).c_str());
-
-        if (tid > -1) {
-            int i = 0;
-            for (BindingEntry& bind: bindings.bindings) {
-                if (bind.type_id == tid) {
-                    Name* name = n->new_object<Name>();
-                    name->id   = bind.name;
-                    // name->varid = i;
-                    name->type = bind.type;
-                    return name;
-                }
-                i += 1;
-            }
+        if (TypeExpr* native_t = native_attribute(n, class_t)) {
+            return native_t;
         }
-
-        kwdebug(semalog, "native attribute not found");
-        // return nullptr;
     }
 
     n->attrid = class_t->get_attribute(n->attr);
@@ -3651,8 +3689,11 @@ TypeExpr* SemanticAnalyser::attribute(Attribute* n, int depth) {
             return fun != nullptr && fun->type != nullptr ? read_result(fun->type->returns) : nullptr;
         }
         // `except BaseException as e: e.code`: the exception caught is often an instance of a
-        // subclass (SystemExit), the attributes of the exceptions of builtins.pyi are not checked
-        if (!open_class(class_t) && !attribute_may_exist(class_t, n->attr) && !builtin_exception(class_t)) {
+        // subclass (SystemExit), the attributes of the exceptions of builtins.pyi are not checked.
+        // A native class answers the members of its metadata: the ones it does not have are the
+        // ones it does not have (python does the same with a C extension type)
+        if (!open_class(class_t) && !attribute_may_exist(class_t, n->attr) && !builtin_exception(class_t) &&
+            (class_t->type_id == -1 || !native_member(n, class_t))) {
             SEMA_ERROR(n, AttributeError, class_t, n->attr);
         }
         return nullptr;
@@ -5056,6 +5097,10 @@ void SemanticAnalyser::functiondef_body(FunctionDef* n, Arrow* fun_type, TypeExp
     block.node  = n;
     PopGuard blocks(code_blocks, block);
 
+    // the parser saw a `yield` in the body: the annotation is what the function yields, even
+    // before the first `yield` is analysed (a `return` before it is the StopIteration value)
+    get_context().generator = n->generator;
+
     exec_body(n->body, depth);
 
     if (n->async && get_context().yield && current_block()->value_return != nullptr) {
@@ -5996,8 +6041,13 @@ TypeExpr* SemanticAnalyser::returnstmt(Return* n, int depth) {
     Arrow* fun_t = function_types[function_types.size() - 1];
 
     // the value must be what the annotation says (an i32 can be returned as a f64, not the reverse)
+    //
+    // In a generator the annotation says what the function *yields* (`-> T` means "yields T"):
+    // the value of a `return` is the value of the StopIteration, nothing is known about it.
+    // A generator is a generator whatever the body does: a `return` before the first `yield` is
+    // one too (python runs it), so the parser's flag is used, not the yields seen so far
     if (fun_t != nullptr && fun_t->returns != nullptr && return_t != nullptr &&
-        !compatible(fun_t->returns, return_t)) {
+        !get_context().generator && !compatible(fun_t->returns, return_t)) {
         SEMA_ERROR(n->value.fold(nullptr), TypeError, n->value.fold(nullptr), return_t, nullptr, fun_t->returns, LOC);
     }
 
@@ -7936,7 +7986,11 @@ Array<Diagnostic> SemanticAnalyser::diagnostics(AbstractLexer* lexer) {
     for (auto const& error: errors) {
         diagnostics.push_back(error.get()->diagnostic(SemaErrorPrinter::filename(lexer)));
     }
-    return diagnostics;
+    // the mode again (src/diagnostics.h): `sema_error` already drops what the mode refuses, an
+    // error raised outside of it (a direct `errors.push_back`) is filtered here. The codes the
+    // command line dropped (`--disable-code`) are *not* dropped here: they are a display choice,
+    // the consumers filter them with filter_diagnostics at their own boundary
+    return filter_for_mode(diagnostics, options);
 }
 
 void SemanticAnalyser::show_diagnostic(std::ostream& out, AbstractLexer* lexer) {

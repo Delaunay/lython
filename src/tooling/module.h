@@ -28,9 +28,7 @@
 // See docs/tooling.rst.
 //
 
-#include <functional>
 #include <memory>
-#include <string>
 
 #include "dtypes.h"
 #include "sema/sema.h"
@@ -226,22 +224,17 @@ struct SourceIndex {
 
     // the import paths the modules are looked up in: the ones of the index's own import library
     // (the PYTHONPATH of the process and what `add_to_path` added), not the ones of the cache
-    Array<String> import_paths() const { return import_library->paths(); }
+    Array<String> import_paths() const { return imports_->paths(); }
 
-    // the directories the modules are looked up in, and the guard on the file each of them gives:
-    // a caller that confines the index to a root (the MCP server: `--root`) sets it before
-    // `load_imports`, and an imported module whose file is not under it is recorded as unresolved
-    // ("`m` is outside the workspace") instead of being read. Unset: every file is read
-    void add_import_path(String const& path) { import_library->add_to_path(path); }
-    // the import library of the index: the caller sets the hooks of its embedding on it (the
-    // modules the runtime provides, the source of the modules of the host), as `lython lint` sets
-    // them on the process wide one
-    ImportLib& imports() { return *import_library; }
-    void set_guard(std::function<bool(std::string const& path)> guard) { this->guard = std::move(guard); }
-    // false when the index has a guard and the file is not one it may read
-    bool allows(std::string const& path) const {
-        return guard == nullptr || guard(path);
-    }
+    // the import library of the index: the modules it reads are the modules of the index, the
+    // process wide cache is never touched. An embedding that confines its reads (the MCP server,
+    // the LSP) sets its `runtime_module` hook on it and gives it its own paths
+    ImportLib& imports() const { return *imports_; }
+
+    // the directories the modules of the index are confined to (`ImportLib::confined_to`, set by
+    // the embedding): a module the lookup found outside them is not read, and the import is a
+    // ModuleNotFoundError of the analysis of the module that imports it
+    Array<std::string> const& confined_roots() const { return imports_->confined_to; }
 
     // the diagnostics of the parser and of sema of every module (not reported, see above)
     Array<Diagnostic> const& diagnostics() const { return diagnostics_; }
@@ -296,9 +289,7 @@ private:
 
     // the import library of the index: the modules it parsed are the modules of the index, the
     // cache never frees them (the index owns them) and never parses a second copy
-    std::unique_ptr<ImportLib> import_library = std::make_unique<ImportLib>();
-    // the guard on the file an import is read from (`allows`), unset: every file is read
-    std::function<bool(std::string const& path)> guard;
+    std::unique_ptr<ImportLib> imports_;
 };
 
 }  // namespace tooling

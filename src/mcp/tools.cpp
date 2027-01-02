@@ -1,14 +1,16 @@
 // The tools of `lython mcp`: what an agent asks about the code of `--root`, answered as a JSON
 // document.
 
-#include "ast/nodes.h"
-#include "ast/ops.h"
-#include "diagnostics_json.h"
 #include "mcp/tools.h"
 
+#include "mcp/workspace.h"
+
+#include "ast/nodes.h"
+#include "ast/ops.h"
+#include "ast_json.h"
+#include "diagnostics_json.h"
 #include "jsonrpc/jsonrpc.h"
 #include "lexer/buffer.h"
-#include "mcp/workspace.h"
 #include "sema/sema.h"
 #include "tooling/query.h"
 #include "utilities/magic.h"
@@ -17,6 +19,7 @@
 #include <algorithm>
 #include <climits>
 #include <cstdio>
+#include <functional>
 #include <stdexcept>
 #include <utility>
 
@@ -57,7 +60,6 @@ json::Value property(char const* type, char const* description) {
     return json::Value(std::move(members));
 }
 
-
 // the string of a parameter: false when it is absent (an absent parameter is not an error, the
 // tool decides what it means), ToolError when it is of another type
 bool get_string(json::Value const& params, char const* key, std::string& out) {
@@ -72,35 +74,34 @@ bool get_string(json::Value const& params, char const* key, std::string& out) {
     return true;
 }
 
-// the string of a parameter the tool cannot do without: ToolError when it is absent or empty
+// the string of a required parameter: ToolError when it is absent or of another type
 std::string require_string(json::Value const& params, char const* key) {
     std::string out;
     if (!get_string(params, key, out)) {
         throw ToolError(std::string("parameter '") + key + "' is required");
     }
-    if (out.empty()) {
-        throw ToolError(std::string("parameter '") + key + "' must not be empty");
-    }
     return out;
 }
 
-// the integer of an optional parameter, kept between `low` and `high`: absent gives `fallback`,
-// another type or a value out of the range is a ToolError
-int get_int(json::Value const& params, char const* key, int fallback, int low, int high) {
+// the integer of a parameter: `default` when it is absent, ToolError when it is of another type or
+// out of [low, high]
+int get_int(json::Value const& params, char const* key, int default_value, int low, int high) {
     json::Value const* value = params.find(key);
     if (value == nullptr || value->is_null()) {
-        return fallback;
+        return default_value;
     }
     if (!value->is_int()) {
         throw ToolError(std::string("parameter '") + key + "' must be an integer");
     }
-    int given = int(value->as_int());
-    if (given < low || given > high) {
+    int number = int(value->as_int());
+    if (number < low || number > high) {
         throw ToolError(std::string("parameter '") + key + "' must be between " +
                         std::to_string(low) + " and " + std::to_string(high));
     }
-    return given;
+    return number;
 }
+
+
 
 // the answer of a call that failed: the message as the text of the result, isError
 ToolResult error_result(std::string const& message) {
@@ -128,6 +129,49 @@ std::string summary_of(Array<Diagnostic> const& diagnostics) {
     char text[128];
     std::snprintf(text, sizeof(text), "%zu error(s), %zu warning(s)", errors, warnings);
     return std::string(text);
+}
+
+// the nodes of a document of `ast_json`: the size of the AST a tool is given. The document is
+// read, not the tree it was written from: the GC tree of a module holds the nodes the passes made
+// (the type expressions of sema, the temporaries of the lowering) as well as the ones the export
+// writes, so counting the children of a node counts more than the document does. The document is a
+// tree (the export never writes a node twice), so the walk visits every node once
+std::size_t count_nodes(json::Value const& document) {
+    if (!document.is_object()) {
+        return 0;
+    }
+    std::size_t count = 1;
+    json::Value const* fields = document.find("fields");
+    if (fields == nullptr || !fields->is_object()) {
+        return count;
+    }
+    // a field holds one node, an array of them, or a value that is not a node (a name, a number):
+    // only the objects that hold a `kind` are nodes
+    std::function<void(json::Value const&)> walk = [&](json::Value const& value) {
+        if (value.is_object()) {
+            if (value.find("kind") != nullptr) {
+                count += 1;
+                json::Value const* sub = value.find("fields");
+                if (sub != nullptr && sub->is_object()) {
+                    for (auto const& member: sub->as_object()) {
+                        walk(member.second);
+                    }
+                }
+                return;
+            }
+            // not a node: an object of plain values (a range, a position)
+            return;
+        }
+        if (value.is_array()) {
+            for (json::Value const& item: value.as_array()) {
+                walk(item);
+            }
+        }
+    };
+    for (auto const& member: fields->as_object()) {
+        walk(member.second);
+    }
+    return count;
 }
 
 // the records of one file of the workspace, with the summary of them
@@ -224,10 +268,6 @@ std::string module_name_of(std::string const& path) {
             }
         }
     }
-    if (stem.empty()) {
-        return path;
-    }
-
     // the directories of the path, as `pkg.`, then the stem of the file itself
     std::string out;
     if (slash != std::string::npos) {
@@ -241,6 +281,34 @@ std::string module_name_of(std::string const& path) {
     }
     out += stem;
     return out;
+}
+
+// the name of a file as the index of src/tooling names it: the stem of the file, the extension
+// dropped (`pkg/mod.py` gives `mod`, `pkg/__init__.py` gives `pkg`). It is the name python's own
+// imports give, so the symbol table of the index keys the definitions of that file on it
+std::string index_module_name(std::string const& path) {
+    std::size_t slash = path.find_last_of('/');
+    std::string stem  = path.substr(slash == std::string::npos ? 0 : slash + 1);
+    std::size_t dot   = stem.find_last_of('.');
+    if (dot != std::string::npos && dot > 0) {
+        stem = stem.substr(0, dot);
+    }
+    return stem;
+}
+
+// the qualified name the index holds for the file it loaded under the name `name`: the entry module
+// is the file itself, an imported one is the name of its module. The qualified names of the index
+// are the ones `outline` reports, so the two agree (`pkg.mod.C.m`)
+std::string index_qualified_name(std::string const& path, std::string const& name) {
+    return name.empty() ? module_name_of(path) : name;
+}
+
+// whether the index of the call was made out of a file that did not parse: the entry module of the
+// index is the one the tool read, and its analysis left a record. A file that parsed with syntax
+// errors is indexed too (its statements still bind their names), and the answer says so
+bool partial(tooling::SourceIndex const& index) {
+    tooling::ModuleSource const* entry = index.entry();
+    return entry != nullptr && entry->error;
 }
 
 // the text of a node, `...` when it is nested too deeply to be printed (print() throws
@@ -260,14 +328,14 @@ std::string text_of(Node const* node) {
     return std::string(text.c_str(), text.size());
 }
 
-
 // the text of an expression, empty when there is none
 std::string expr_text(ExprNode const* node) {
     return node == nullptr ? std::string() : text_of(node);
 }
 
-// the number of UTF-8 characters of a text (the continuation bytes of a sequence are not counted)
-std::size_t text_length(std::string const& text) {
+// the number of UTF-8 code points of a text: the continuation bytes of a multi byte sequence are
+// not code points of their own, so they are not counted
+std::size_t code_point_length(std::string const& text) {
     std::size_t count = 0;
     for (unsigned char byte: text) {
         if ((byte & 0xC0) != 0x80) {
@@ -278,27 +346,40 @@ std::size_t text_length(std::string const& text) {
 }
 
 // the text of one line of a query answer: the `line` of a use and the `arguments` of a call site
-// are the source of the file, and one pathological line must not blow the reply. The bound counts
-// **characters**, not bytes, and the cut lands on a character boundary: a byte count would cut a
-// line of non-ASCII text inside a UTF-8 sequence, and half of a character is not a string a JSON
-// client can read
+// are the source of the file, and one pathological line must not blow the reply.
+//
+// The bound counts **code points**, not bytes, and the cut lands on a code point boundary: a byte
+// count would cut a line of non-ASCII text inside a UTF-8 sequence, and half of a character is not
+// a string a JSON client can read. The answer is then the `limit` code points of the text and `...`
 std::string bounded_text(std::string const& text, std::size_t limit = 200) {
-    if (text_length(text) <= limit) {
+    if (code_point_length(text) <= limit) {
         return text;
     }
-    std::size_t cut = limit;
-    // (byte & 0xC0) == 0x80: a continuation byte of a multi byte sequence
-    while (cut > 0 && cut < text.size() &&
-           (static_cast<unsigned char>(text[cut]) & 0xC0) == 0x80) {
-        cut -= 1;
+    // the byte index just past the `limit`-th code point: the bytes before it are whole code
+    // points, so the cut lands on a code point boundary and no UTF-8 sequence is left half read.
+    // The index is walked over the bytes, counting the ones that start a sequence (the continuation
+    // ones, (byte & 0xC0) == 0x80, are not code points); a counted code point is walked over whole,
+    // continuation bytes and all, so the sequence the count stopped on is never left half read
+    std::size_t cut  = 0;
+    std::size_t seen = 0;
+    while (cut < text.size() && seen < limit) {
+        if ((static_cast<unsigned char>(text[cut]) & 0xC0) != 0x80) {
+            seen += 1;
+        }
+        cut += 1;
+        while (cut < text.size() && (static_cast<unsigned char>(text[cut]) & 0xC0) == 0x80) {
+            cut += 1;
+        }
     }
     return text.substr(0, cut) + "...";
 }
 
 // the document of a query answer, with its `line` / `arguments` bounded: the queries write the
 // source line a use is on and the arguments of a call as written, and a tool answers a document a
-// client reads, never a file. The whole document is walked -- an array of uses, the sites of a
-// caller, the target of a use -- so a bound is never left out by the shape of the answer
+// client reads, never a file.
+//
+// The whole document is walked -- an array of uses, the sites of a caller, the target of a use --
+// so a bound is never left out by the shape of the answer
 json::Value bounded_document(json::Value const& document);
 
 json::Value bounded_document(json::Value const& document) {
@@ -312,82 +393,77 @@ json::Value bounded_document(json::Value const& document) {
     if (!document.is_object()) {
         return document;
     }
+
     json::Object members;
     for (auto const& item: document.as_object()) {
-        json::Value value = item.second;
-        if (item.first == "line" || item.first == "arguments") {
-            if (value.is_string()) {
-                value = json::Value(bounded_text(value.as_string()));
+        std::string const& key = item.first;
+        if (key == "line" || key == "arguments") {
+            if (item.second.is_string()) {
+                members.emplace_back(key, json::Value(bounded_text(item.second.as_string())));
+                continue;
             }
-        } else if (value.is_array() || value.is_object()) {
-            value = bounded_document(value);
         }
-        members.emplace_back(item.first, std::move(value));
+        members.emplace_back(key, bounded_document(item.second));
     }
     return json::Value(std::move(members));
 }
 
-// the text of a query answer: the counts of the document it holds, one line an agent reads before
-// the JSON itself
+// the summary of a query answer: the counts of the document itself. `truncated` is read out of the
+// bounded document, before it is moved into the result
 std::string document_summary(json::Value const& document) {
-    std::string text;
-    for (char const* key: {"definitions", "uses", "callers", "callees", "paths", "functions",
-                           "classes", "methods", "imports", "variables"}) {
-        json::Value const* found = document.find(key);
-        if (found == nullptr || !found->is_array()) {
-            continue;
+    if (!document.is_object()) {
+        return std::string();
+    }
+    json::Value const* cut = document.find("truncated");
+    bool const         stopped = cut != nullptr && cut->is_bool() && cut->as_bool();
+
+    // the entries of the answer, however the query shapes them: `definitions`, `uses`, `callers`,
+    // `callees`, `paths`, `functions`, `classes`, `methods`, `imports`, `variables`
+    std::size_t shown = 0;
+    for (auto const& item: document.as_object()) {
+        if (item.second.is_array()) {
+            shown += item.second.as_array().size();
         }
-        if (!text.empty()) {
-            text += ", ";
-        }
-        text += std::to_string(found->as_array().size());
-        text += ' ';
-        text += key;
     }
-    if (text.empty()) {
-        text = "no answer";
-    }
-    if (json::Value const* cut = document.find("truncated"); cut != nullptr && cut->is_bool() &&
-                                                             cut->as_bool()) {
-        text += " (truncated)";
-    }
-    return text;
+
+    char text[128];
+    std::snprintf(text, sizeof(text), "%zu entr%s%s", shown, shown == 1 ? "y" : "ies",
+                  stopped ? " (truncated)" : "");
+    return std::string(text);
 }
 
-// the answer of one usage tracing tool: the document of the query, verbatim, with its `line` and
-// its `arguments` bounded and the `error` of the file it was read from (a file that parsed with
-// syntax errors is indexed too, and the answer says so)
-ToolResult query_result(json::Value const& document, bool error = false) {
-    json::Value bounded = bounded_document(document);
-    if (error && bounded.is_object()) {
+// the `error: true` flag of a document read out of a file that parsed with errors. The flag is
+// carried whatever shape the document has: a query answers an object, but a document that is an
+// array (the documents of one file) or a scalar is not one, and a flag that could not be carried
+// would be dropped silently -- the answer would say the file parsed
+json::Value with_flag(json::Value document) {
+    if (document.is_object()) {
         json::Object members;
-        for (auto const& item: bounded.as_object()) {
+        for (auto const& item: document.as_object()) {
             members.emplace_back(item.first, item.second);
         }
         members.emplace_back("error", json::Value(true));
-        bounded = json::Value(std::move(members));
+        return json::Value(std::move(members));
+    }
+    json::Object members;
+    members.emplace_back("error", json::Value(true));
+    json::Array  wrapped;
+    wrapped.push_back(std::move(document));
+    members.emplace_back("documents", json::Value(std::move(wrapped)));
+    return json::Value(std::move(members));
+}
+
+// the answer of one usage tracing tool: the document of the query, verbatim, with its `line` and
+// its `arguments` bounded, and the `error` of the file it was read from (a file that parsed with
+// syntax errors is indexed too, and the answer says so)
+ToolResult query_result(json::Value const& document, bool error = false) {
+    json::Value bounded = bounded_document(document);
+    if (error) {
+        bounded = with_flag(std::move(bounded));
     }
     return ToolResult{bounded, document_summary(bounded), false};
 }
 
-// the source index of `file` and the parameters of a usage tracing tool: the file is required, the
-// bounds are the ones of the code query library (`max_results` 50 by default, capped at 500)
-struct QueryCall {
-    std::unique_ptr<tooling::SourceIndex> index;
-    json::Value const&                    arguments;
-
-    QueryCall(Workspace& workspace, json::Value const& params): arguments(tool_params(params)) {
-        file  = require_string(arguments, "file");
-        index = workspace.index(file);
-    }
-
-    int max_results() const {
-        return get_int(arguments, "max_results", tooling::MAX_RESULTS, 1, tooling::HARD_CAP);
-    }
-
-  private:
-    std::string file;
-};
 
 // the name a target binds: a `Name` is the name. An `Attribute` (`a.b`), a subscript (`a[0]`) or a
 // tuple target is not a name the index knows
@@ -694,6 +770,17 @@ std::string source_of(FileAnalysis const& analysis, SymbolEntry const& entry) {
         out.append(view.data(), view.size());
     }
     return out;
+}
+
+// the document of a tool that read a file, with the `error` of that file when it parsed with
+// syntax errors: sema never ran on it, so the names it holds are the ones its statements bind and
+// the types it did not record are `"unknown"`. The summary is the one the caller gave (the type of
+// a name, the counts of a query): the flag is a member of the document, it is not a reason to fail
+ToolResult with_error(json::Value document, FileAnalysis const& analysis, std::string summary) {
+    if (analysis.parsed) {
+        return ToolResult{std::move(document), std::move(summary), false};
+    }
+    return ToolResult{with_flag(std::move(document)), std::move(summary), false};
 }
 
 }  // namespace
@@ -1180,96 +1267,101 @@ json::Array tool_descriptions() {
                                    std::move(properties),
                                    json::Array()));
 
-    // the usage tracing tools: the queries of the code query library over the source index of one
-    // file of the workspace. Every one of them takes the file and answers the document of its query
-    // with the same tail (`truncated`, `total`, `max_results`, `unresolved`)
-    auto file_property = [] {
-        return property("string", "the file to trace, relative to the workspace");
-    };
-    auto bound_property = [] {
-        return property("integer", "the most entries the answer holds (default 50, at most 500)");
-    };
-
+    // the usage tracing tools: every one of them reads one file of the workspace, builds the index
+    // of it (the module and the modules it imports) and answers the document of one query
+    // (src/tooling/query.h). Every answer ends with the same tail: `truncated`, `total`,
+    // `max_results` and `unresolved`
     properties.clear();
-    properties.emplace_back("file", file_property());
+    properties.emplace_back("file", property("string", "the file to read, relative to the workspace"));
     properties.emplace_back("symbol",
                             property("string",
-                                     "the name to look up: a bare name, a method (`C.m`) or the "
-                                     "name of an imported module (`mod.k`)"));
-    properties.emplace_back("line", property("integer", "the 1-based line of a position"));
-    properties.emplace_back("col", property("integer", "the 0-based column of a position"));
-    properties.emplace_back("max_results", bound_property());
+                                     "the name to define (a bare name, `C.m` for a method, the name "
+                                     "of an imported module)"));
+    properties.emplace_back("line", property("integer", "the 1-based line of the position, with col"));
+    properties.emplace_back("col", property("integer", "the 0-based column of the position, with line"));
+    properties.emplace_back("max_results",
+                            property("integer", "the most entries the answer holds (1..500)"));
     out.push_back(tool_description("find_definition",
-                                   "where a name is defined, or the definition of the name at a "
-                                   "position of a file",
+                                   "where a name is defined, or what the node at a position of a "
+                                   "file is",
                                    std::move(properties),
                                    json::Array{"file"}));
 
     properties.clear();
-    properties.emplace_back("file", file_property());
+    properties.emplace_back("file", property("string", "the file to read, relative to the workspace"));
     properties.emplace_back("symbol", property("string", "the name whose uses are asked for"));
     properties.emplace_back("kind",
                             property("string",
-                                     "the kind of the uses: `read`, `write`, `call`, `import` or "
-                                     "`all` (the default)"));
-    properties.emplace_back("max_results", bound_property());
+                                     "the kind of the uses: \"read\", \"write\", \"call\", "
+                                     "\"import\" or \"all\""));
+    properties.emplace_back("max_results",
+                            property("integer", "the most entries the answer holds (1..500)"));
     out.push_back(tool_description("find_references",
-                                   "every use of a name in the file and in the modules it imports, "
-                                   "with the scope each one is in and the line it is on",
+                                   "every use of a name of one file, filtered by kind, each with "
+                                   "the line it is on",
                                    std::move(properties),
                                    json::Array{"file", "symbol"}));
 
-    auto depth_property = [] {
-        return property("integer", "how far the call graph is walked (1 to 5, the default is 1)");
-    };
-
     properties.clear();
-    properties.emplace_back("file", file_property());
-    properties.emplace_back("function", property("string", "the function whose callers are asked for"));
-    properties.emplace_back("depth", depth_property());
-    properties.emplace_back("max_results", bound_property());
+    properties.emplace_back("file", property("string", "the file to read, relative to the workspace"));
+    properties.emplace_back("function", property("string", "the function the callers are asked for"));
+    properties.emplace_back("depth",
+                            property("integer", "how many levels of callers are followed (1..5)"));
+    properties.emplace_back("max_results",
+                            property("integer", "the most entries the answer holds (1..500)"));
     out.push_back(tool_description("callers",
-                                   "the functions that call one function, with the arguments of "
-                                   "each call site as written",
+                                   "the functions that call one function, and the call sites of "
+                                   "each of them",
                                    std::move(properties),
                                    json::Array{"file", "function"}));
 
     properties.clear();
-    properties.emplace_back("file", file_property());
-    properties.emplace_back("function", property("string", "the function whose callees are asked for"));
-    properties.emplace_back("depth", depth_property());
-    properties.emplace_back("max_results", bound_property());
+    properties.emplace_back("file", property("string", "the file to read, relative to the workspace"));
+    properties.emplace_back("function", property("string", "the function the callees are asked for"));
+    properties.emplace_back("depth",
+                            property("integer", "how many levels of callees are followed (1..5)"));
+    properties.emplace_back("max_results",
+                            property("integer", "the most entries the answer holds (1..500)"));
     out.push_back(tool_description("callees",
-                                   "the functions one function calls, each resolved to its "
-                                   "definition when the index knows it",
+                                   "the functions one function calls, and the call sites of each "
+                                   "of them",
                                    std::move(properties),
                                    json::Array{"file", "function"}));
 
     properties.clear();
-    properties.emplace_back("file", file_property());
+    properties.emplace_back("file", property("string", "the file to read, relative to the workspace"));
     properties.emplace_back("from",
                             property("string",
-                                     "the entry point: a function name, or `<module>` for the top "
-                                     "level of the file"));
-    properties.emplace_back("to", property("string", "the function the paths reach"));
-    properties.emplace_back("max_results", bound_property());
+                                     "the function the path starts from (\"<module>\" for the top "
+                                     "level of the module)"));
+    properties.emplace_back("to", property("string", "the function the path reaches"));
+    properties.emplace_back("max_results",
+                            property("integer", "the most paths the answer holds (1..500)"));
     out.push_back(tool_description("call_paths",
-                                   "the call chains that reach one function from another one, or "
-                                   "from the top level of the file",
+                                   "the call chains that reach one function from another one",
                                    std::move(properties),
                                    json::Array{"file", "from", "to"}));
 
     properties.clear();
-    properties.emplace_back("file", file_property());
+    properties.emplace_back("file", property("string", "the file to read, relative to the workspace"));
     properties.emplace_back("scope",
                             property("string",
-                                     "the module whose definitions are checked (an empty `scope`, "
-                                     "the default, is the file itself)"));
-    properties.emplace_back("max_results", bound_property());
+                                     "the module whose unused definitions are asked for (the entry "
+                                     "module when it is absent)"));
+    properties.emplace_back("max_results",
+                            property("integer", "the most entries the answer holds (1..500)"));
     out.push_back(tool_description("unused",
-                                   "the definitions of a module nothing refers to: the names of "
-                                   "`__all__`, the dunder methods and the names a decorator or a "
-                                   "base class refers to are left out",
+                                   "the definitions of one file nothing refers to",
+                                   std::move(properties),
+                                   json::Array{"file"}));
+
+    properties.clear();
+    properties.emplace_back("file",
+                            property("string", "the file whose AST is written, relative to the workspace"));
+    out.push_back(tool_description("ast",
+                                   "the AST of one file of the workspace as a JSON document: every "
+                                   "node with its stable id, its kind, its range, the type sema "
+                                   "gave it and its fields",
                                    std::move(properties),
                                    json::Array{"file"}));
 
@@ -1279,6 +1371,13 @@ json::Array tool_descriptions() {
 json::Value const& tool_params(json::Value const& params) {
     static json::Value const empty(json::Object{});
     return params.is_object() ? params : empty;
+}
+
+QueryCall::QueryCall(json::Value const& arguments, std::unique_ptr<tooling::SourceIndex> built):
+    arguments(arguments), index(std::move(built)) {}
+
+int QueryCall::max_results() const {
+    return get_int(arguments, "max_results", tooling::MAX_RESULTS, 1, tooling::HARD_CAP);
 }
 
 ToolResult tool_diagnostics(Workspace& workspace, json::Value const& params) {
@@ -1317,8 +1416,12 @@ ToolResult tool_diagnostics(Workspace& workspace, json::Value const& params) {
 // `type_of(file, line, col | symbol)`: the type of one name of one file.
 //
 // Given a position, the innermost `Name` whose range holds (line, col) and the type sema recorded
-// on it; given a symbol, the type of its binding. A file that did not parse is an isError result:
-// sema never ran on it, so its names have no type (the workspace does not analyse a broken AST).
+// on it; given a symbol, the type of its binding.
+//
+// A file that parsed with syntax errors is answered too, with `"error": true`: sema never ran on
+// it, so the types it did not record are `"unknown"` and the answer says the file is partial. A
+// file the workspace refuses (a path outside the root, a file it cannot read) and a file whose
+// module the parser could not build at all stay an isError result
 ToolResult tool_type_of(Workspace& workspace, json::Value const& params) {
     try {
         json::Value const& arguments = tool_params(params);
@@ -1383,15 +1486,10 @@ ToolResult tool_type_of(Workspace& workspace, json::Value const& params) {
         if (!analysis.ok()) {
             throw ToolError(analysis.error);
         }
-        if (!analysis.parsed) {
-            // sema assumes a syntactically correct AST: it never ran on this module, so its names
-            // have no type. The first record of the parser says why
-            std::string message = "the file has syntax errors, its names have no type";
-            if (!analysis.diagnostics.empty()) {
-                message += ": " + std::string(analysis.diagnostics[0].message.data(),
-                                              analysis.diagnostics[0].message.size());
-            }
-            throw ToolError(message);
+        if (analysis.mod == nullptr) {
+            // the parser could not build a module at all (a read error, an input nested too
+            // deeply): there is no name to read out of it
+            throw ToolError(analysis.error.empty() ? "cannot read " + analysis.path : analysis.error);
         }
         if (has_position) {
             std::vector<Name*> names;
@@ -1402,10 +1500,10 @@ ToolResult tool_type_of(Workspace& workspace, json::Value const& params) {
                 throw ToolError("no name at that position");
             }
             std::string const text = name_text(name->id);
-            json::Value const document =
+            json::Value document =
                     type_of_name(analysis.path, workspace.symbol_index(file), name, text);
             std::string const type = document.find("type")->as_string();
-            return ToolResult{document, type, false};
+            return with_error(document, analysis, type);
         }
         if (!has_symbol) {
             // a file without a position and without a symbol: there is no name to answer for
@@ -1430,7 +1528,8 @@ ToolResult tool_type_of(Workspace& workspace, json::Value const& params) {
                              entry->col_offset < 0 ? json::Value()
                                                    : json::Value(int64_t(entry->col_offset)));
         members.emplace_back("symbol", json::Value(symbol));
-        return ToolResult{json::Value(std::move(members)), type, false};
+        json::Value document(std::move(members));
+        return with_error(document, analysis, type);
     } catch (ToolError const& error) {
         return error_result(error.what());
     } catch (std::exception const& error) {
@@ -1438,9 +1537,8 @@ ToolResult tool_type_of(Workspace& workspace, json::Value const& params) {
     }
 }
 
-
 // ---------------------------------------------------------------------------------------------
-// The usage tracing tools: the queries of the code query library over the source index of one file
+// The usage tracing tools
 //
 // Every one of them reads the file the call names, builds the index of it (the module and the
 // modules it imports), runs its query and answers the document the query writes. A file the
@@ -1449,34 +1547,16 @@ ToolResult tool_type_of(Workspace& workspace, json::Value const& params) {
 // is indexed too: its answer carries "error": true (sema never ran on it, so its names are the ones
 // its statements bind).
 
-// whether the index of the call was made out of a file that did not parse: the entry module of the
-// index is the one the tool read, and its analysis left a record
-bool partial(tooling::SourceIndex const& index) {
-    tooling::ModuleSource const* entry = index.entry();
-    return entry != nullptr && entry->error;
-}
-
 ToolResult tool_find_definition(Workspace& workspace, json::Value const& params) {
     try {
-        QueryCall call(workspace, params);
+        std::string file = require_string(tool_params(params), "file");
+        QueryCall   call(tool_params(params), workspace.index(file));
 
         std::string symbol;
         get_string(call.arguments, "symbol", symbol);
 
-        int line = get_int(call.arguments, "line", -1, -1, INT_MAX);
-        int col  = get_int(call.arguments, "col", -1, -1, INT_MAX);
-        if (line > 0) {
-            // a position: python's 1-based line and 0-based column, the way `type_of` reads them
-            if (col < 0) {
-                throw ToolError("parameter 'col' must not be negative");
-            }
-        } else {
-            line = -1;
-            col  = -1;
-        }
-        if (symbol.empty() && line < 0) {
-            throw ToolError("give 'symbol' or 'line'/'col'");
-        }
+        int line = get_int(call.arguments, "line", -1, 1, INT_MAX);
+        int col  = get_int(call.arguments, "col", -1, 0, INT_MAX);
 
         return query_result(tooling::find_definition(*call.index, String(symbol.c_str()), line, col,
                                                      call.max_results()),
@@ -1488,16 +1568,15 @@ ToolResult tool_find_definition(Workspace& workspace, json::Value const& params)
 
 ToolResult tool_find_references(Workspace& workspace, json::Value const& params) {
     try {
-        QueryCall call(workspace, params);
+        std::string file = require_string(tool_params(params), "file");
+        QueryCall   call(tool_params(params), workspace.index(file));
 
         std::string symbol = require_string(call.arguments, "symbol");
-
         std::string kind;
         get_string(call.arguments, "kind", kind);
-        if (kind.empty()) {
-            kind = "all";
-        }
 
+        // `partial(...)`: the `error: true` flag of a file that parsed with errors (sema never ran
+        // on it, so the names it answers are the ones its statements bind)
         return query_result(tooling::find_references(*call.index, String(symbol.c_str()),
                                                      String(kind.c_str()), call.max_results()),
                             partial(*call.index));
@@ -1508,7 +1587,8 @@ ToolResult tool_find_references(Workspace& workspace, json::Value const& params)
 
 ToolResult tool_callers(Workspace& workspace, json::Value const& params) {
     try {
-        QueryCall call(workspace, params);
+        std::string file = require_string(tool_params(params), "file");
+        QueryCall   call(tool_params(params), workspace.index(file));
 
         std::string function = require_string(call.arguments, "function");
         int         depth    = get_int(call.arguments, "depth", 1, 1, tooling::MAX_DEPTH);
@@ -1523,7 +1603,8 @@ ToolResult tool_callers(Workspace& workspace, json::Value const& params) {
 
 ToolResult tool_callees(Workspace& workspace, json::Value const& params) {
     try {
-        QueryCall call(workspace, params);
+        std::string file = require_string(tool_params(params), "file");
+        QueryCall   call(tool_params(params), workspace.index(file));
 
         std::string function = require_string(call.arguments, "function");
         int         depth    = get_int(call.arguments, "depth", 1, 1, tooling::MAX_DEPTH);
@@ -1538,7 +1619,8 @@ ToolResult tool_callees(Workspace& workspace, json::Value const& params) {
 
 ToolResult tool_call_paths(Workspace& workspace, json::Value const& params) {
     try {
-        QueryCall call(workspace, params);
+        std::string file = require_string(tool_params(params), "file");
+        QueryCall   call(tool_params(params), workspace.index(file));
 
         std::string from = require_string(call.arguments, "from");
         std::string to   = require_string(call.arguments, "to");
@@ -1553,13 +1635,61 @@ ToolResult tool_call_paths(Workspace& workspace, json::Value const& params) {
 
 ToolResult tool_unused(Workspace& workspace, json::Value const& params) {
     try {
-        QueryCall call(workspace, params);
+        std::string file = require_string(tool_params(params), "file");
+        QueryCall   call(tool_params(params), workspace.index(file));
 
         std::string scope;
         get_string(call.arguments, "scope", scope);
 
         return query_result(tooling::unused(*call.index, String(scope.c_str()), call.max_results()),
                             partial(*call.index));
+    } catch (std::exception const& error) {
+        return error_result(error.what());
+    }
+}
+
+// `ast(file)`: the AST of one file of the workspace as the JSON document of `ast_json`
+// (src/ast_json.h), what the tools of TIDE and the playground read.
+//
+// The document is the one of the module the workspace parsed and analysed: its ids are the ids of
+// that analysis, so the ids the document holds are the ones `type_of` and `outline` name. A file
+// that did not parse is an isError result (sema never ran on it, the document would hold half built
+// nodes); a file it cannot read is the error of the workspace.
+ToolResult tool_ast(Workspace& workspace, json::Value const& params) {
+    try {
+        json::Value const& arguments = tool_params(params);
+
+        std::string file;
+        if (!get_string(arguments, "file", file)) {
+            throw ToolError("parameter 'file' is required");
+        }
+
+        FileAnalysis const& analysis = workspace.file(file);
+        if (!analysis.ok()) {
+            throw ToolError(analysis.error);
+        }
+        if (!analysis.parsed) {
+            // sema assumes a syntactically correct AST: it never ran on this module, so its tree is
+            // the half built one of a parse that failed. The first record of the parser says why
+            std::string message = "the file has syntax errors, its AST is not written";
+            if (!analysis.diagnostics.empty()) {
+                message += ": " + std::string(analysis.diagnostics[0].message.data(),
+                                              analysis.diagnostics[0].message.size());
+            }
+            throw ToolError(message);
+        }
+
+        json::Value const document = ast_json(analysis.mod);
+        json::Object  members;
+        members.emplace_back("file", json::Value(analysis.path));
+        members.emplace_back("parsed", json::Value(true));
+        members.emplace_back("ast", document);
+
+        char text[64];
+        std::snprintf(text, sizeof(text), "%zu node(s)", count_nodes(document));
+        return ToolResult{json::Value(std::move(members)), std::string(text), false};
+    } catch (ToolError const& error) {
+        return error_result(error.what());
     } catch (std::exception const& error) {
         return error_result(error.what());
     }
@@ -1602,6 +1732,8 @@ json::Value tool_call(Workspace& workspace, json::Value const& params) {
         result = tool_call_paths(workspace, given);
     } else if (name == "unused") {
         result = tool_unused(workspace, given);
+    } else if (name == "ast") {
+        result = tool_ast(workspace, given);
     } else {
         result = error_result("unknown tool: " + name);
     }

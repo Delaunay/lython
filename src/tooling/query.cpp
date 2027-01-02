@@ -246,8 +246,19 @@ Array<Definition> definitions_of(SourceIndex const& index, String const& symbol)
 
     Set<Node const*> seen;
     auto add = [&](Definition const& definition) {
-        if (definition.node != nullptr && !seen.insert(definition.node).second) {
-            return;
+        if (definition.node != nullptr) {
+            if (!seen.insert(definition.node).second) {
+                return;
+            }
+        } else {
+            // a definition with no node of its own (an import: the name is bound by the statement,
+            // the definition is the module it names) is the same definition under every key of the
+            // table that holds it: one entry, not one per key
+            for (Definition const& held: found) {
+                if (held.node == nullptr && held.file == definition.file) {
+                    return;
+                }
+            }
         }
         found.push_back(definition);
     };

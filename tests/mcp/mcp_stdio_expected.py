@@ -6,7 +6,7 @@ serverInfo is the revision of the build, so it is written as a placeholder here 
 placeholder in tests/CMakeLists.txt (the `lython_mcp` ctest).
 
 The script of mcp_stdio.sh holds one line of every case: initialize (its protocolVersion echoed),
-a notification (no reply), tools/list, ping, a line that is not JSON (-32700, id null), a line over
+a notification (no reply), tools/list (the table of every tool of the server), ping, a line that is not JSON (-32700, id null), a line over
 the 16 MiB cap (one -32600, id null: the server drops the line and stays up), an unknown method
 (-32601), a request with an id of null (answered with an id of null) and a message whose method is
 not a string (not a message of the protocol: no reply), plus one `outline` and one `show` call over
@@ -16,7 +16,7 @@ the package module of the fixture.
 
 The server runs on the fixture of tests/mcp/proj (tests/CMakeLists.txt passes `--root`), so the
 `tools/list` reply holds the tool table, the `tools/call` replies of `diagnostics` are the records
-of that fixture (five files, two records, sorted by (file, line)) and the ones of `outline` and of
+of that fixture (six files, two records, sorted by (file, line)) and the ones of `outline` and of
 `show` are the API of its package module.
 """
 
@@ -65,87 +65,82 @@ TYPE_OF_TOOL = (',{"name":"type_of",'
                 'whose type is asked for"}},'
                 '"required":[]}}')
 
-# the tool table of `tools/list`: the six usage tracing tools, in the order the server registers
-# them. Every one takes the file to trace and the bound of the answer (`max_results`, 50 by
-# default, at most 500); `callers` and `callees` take the `depth` of the call graph (1 to 5)
-FIND_DEFINITION_TOOL = (',{"name":"find_definition",'
-                        '"description":"where a name is defined, or the definition of the name '
-                        'at a position of a file",'
-                        '"inputSchema":{"type":"object","properties":{'
-                        '"file":{"type":"string","description":"the file to trace, relative '
-                        'to the workspace"},'
-                        '"symbol":{"type":"string","description":"the name to look up: a bare '
-                        'name, a method (`C.m`) or the name of an imported module (`mod.k`)"},'
-                        '"line":{"type":"integer","description":"the 1-based line of a '
-                        'position"},'
-                        '"col":{"type":"integer","description":"the 0-based column of a '
-                        'position"},'
-                        '"max_results":{"type":"integer","description":"the most entries the '
-                        'answer holds (default 50, at most 500)"}},'
-                        '"required":["file"]}}')
-FIND_REFERENCES_TOOL = (',{"name":"find_references",'
-                        '"description":"every use of a name in the file and in the modules it '
-                        'imports, with the scope each one is in and the line it is on",'
-                        '"inputSchema":{"type":"object","properties":{'
-                        '"file":{"type":"string","description":"the file to trace, relative '
-                        'to the workspace"},'
-                        '"symbol":{"type":"string","description":"the name whose uses are '
-                        'asked for"},'
-                        '"kind":{"type":"string","description":"the kind of the uses: `read`, '
-                        '`write`, `call`, `import` or `all` (the default)"},'
-                        '"max_results":{"type":"integer","description":"the most entries the '
-                        'answer holds (default 50, at most 500)"}},'
-                        '"required":["file","symbol"]}}')
-CALLERS_TOOL = (',{"name":"callers",'
-                '"description":"the functions that call one function, with the arguments of each '
-                'call site as written",'
-                '"inputSchema":{"type":"object","properties":{'
-                '"file":{"type":"string","description":"the file to trace, relative to the '
-                'workspace"},'
-                '"function":{"type":"string","description":"the function whose callers are '
-                'asked for"},'
-                '"depth":{"type":"integer","description":"how far the call graph is walked (1 '
-                'to 5, the default is 1)"},'
-                '"max_results":{"type":"integer","description":"the most entries the answer '
-                'holds (default 50, at most 500)"}},'
-                '"required":["file","function"]}}')
-CALLEES_TOOL = (',{"name":"callees",'
-                '"description":"the functions one function calls, each resolved to its definition '
-                'when the index knows it",'
-                '"inputSchema":{"type":"object","properties":{'
-                '"file":{"type":"string","description":"the file to trace, relative to the '
-                'workspace"},'
-                '"function":{"type":"string","description":"the function whose callees are '
-                'asked for"},'
-                '"depth":{"type":"integer","description":"how far the call graph is walked (1 '
-                'to 5, the default is 1)"},'
-                '"max_results":{"type":"integer","description":"the most entries the answer '
-                'holds (default 50, at most 500)"}},'
-                '"required":["file","function"]}}')
-CALL_PATHS_TOOL = (',{"name":"call_paths",'
-                   '"description":"the call chains that reach one function from another one, or '
-                   'from the top level of the file",'
-                   '"inputSchema":{"type":"object","properties":{'
-                   '"file":{"type":"string","description":"the file to trace, relative to the '
-                   'workspace"},'
-                   '"from":{"type":"string","description":"the entry point: a function name, '
-                   'or `<module>` for the top level of the file"},'
-                   '"to":{"type":"string","description":"the function the paths reach"},'
-                   '"max_results":{"type":"integer","description":"the most entries the answer '
-                   'holds (default 50, at most 500)"}},'
-                   '"required":["file","from","to"]}}')
-UNUSED_TOOL = (',{"name":"unused",'
-               '"description":"the definitions of a module nothing refers to: the names of '
-               '`__all__`, the dunder methods and the names a decorator or a base class refers to '
-               'are left out",'
+# the tool table of `tools/list`: the six usage tracing tools. Every one of them reads one file of
+# the workspace and answers the document of one query of src/tooling/query.h, so every one of them
+# takes a `file` and every one of them ends with the same tail (`truncated`, `total`, `max_results`,
+# `unresolved`); the rest of their parameters is the query itself
+USAGE_TOOLS = (',{"name":"find_definition","description":"where a name is defined, or what the '
+               'node at a position of a file is",'
                '"inputSchema":{"type":"object","properties":{'
-               '"file":{"type":"string","description":"the file to trace, relative to the '
+               '"file":{"type":"string","description":"the file to read, relative to the '
                'workspace"},'
-               '"scope":{"type":"string","description":"the module whose definitions are '
-               'checked (an empty `scope`, the default, is the file itself)"},'
-               '"max_results":{"type":"integer","description":"the most entries the answer '
-               'holds (default 50, at most 500)"}},'
-               '"required":["file"]}}]}')
+               '"symbol":{"type":"string","description":"the name to define (a bare name, `C.m` '
+               'for a method, the name of an imported module)"},'
+               '"line":{"type":"integer","description":"the 1-based line of the position, with '
+               'col"},'
+               '"col":{"type":"integer","description":"the 0-based column of the position, with '
+               'line"},'
+               '"max_results":{"type":"integer","description":"the most entries the answer holds '
+               '(1..500)"}},"required":["file"]}}')
+USAGE_TOOLS += (',{"name":"find_references","description":"every use of a name of one file, '
+                'filtered by kind, each with the line it is on",'
+                '"inputSchema":{"type":"object","properties":{'
+                '"file":{"type":"string","description":"the file to read, relative to the '
+                'workspace"},'
+                '"symbol":{"type":"string","description":"the name whose uses are asked for"},'
+                '"kind":{"type":"string","description":"the kind of the uses: \\"read\\", '
+                '\\"write\\", \\"call\\", \\"import\\" or \\"all\\""},'
+                '"max_results":{"type":"integer","description":"the most entries the answer holds '
+                '(1..500)"}},"required":["file","symbol"]}}')
+USAGE_TOOLS += (',{"name":"callers","description":"the functions that call one function, and the '
+                'call sites of each of them",'
+                '"inputSchema":{"type":"object","properties":{'
+                '"file":{"type":"string","description":"the file to read, relative to the '
+                'workspace"},'
+                '"function":{"type":"string","description":"the function the callers are asked '
+                'for"},'
+                '"depth":{"type":"integer","description":"how many levels of callers are followed '
+                '(1..5)"},'
+                '"max_results":{"type":"integer","description":"the most entries the answer holds '
+                '(1..500)"}},"required":["file","function"]}}')
+USAGE_TOOLS += (',{"name":"callees","description":"the functions one function calls, and the call '
+                'sites of each of them",'
+                '"inputSchema":{"type":"object","properties":{'
+                '"file":{"type":"string","description":"the file to read, relative to the '
+                'workspace"},'
+                '"function":{"type":"string","description":"the function the callees are asked '
+                'for"},'
+                '"depth":{"type":"integer","description":"how many levels of callees are followed '
+                '(1..5)"},'
+                '"max_results":{"type":"integer","description":"the most entries the answer holds '
+                '(1..500)"}},"required":["file","function"]}}')
+USAGE_TOOLS += (',{"name":"call_paths","description":"the call chains that reach one function from '
+                'another one",'
+                '"inputSchema":{"type":"object","properties":{'
+                '"file":{"type":"string","description":"the file to read, relative to the '
+                'workspace"},'
+                '"from":{"type":"string","description":"the function the path starts from '
+                '(\\"<module>\\" for the top level of the module)"},'
+                '"to":{"type":"string","description":"the function the path reaches"},'
+                '"max_results":{"type":"integer","description":"the most paths the answer holds '
+                '(1..500)"}},"required":["file","from","to"]}}')
+USAGE_TOOLS += (',{"name":"unused","description":"the definitions of one file nothing refers to",'
+                '"inputSchema":{"type":"object","properties":{'
+                '"file":{"type":"string","description":"the file to read, relative to the '
+                'workspace"},'
+                '"scope":{"type":"string","description":"the module whose unused definitions are '
+                'asked for (the entry module when it is absent)"},'
+                '"max_results":{"type":"integer","description":"the most entries the answer holds '
+                '(1..500)"}},"required":["file"]}}')
+
+# the tool table of `tools/list`: the name and the schema of the `ast` tool
+AST_TOOL = (',{"name":"ast",'
+            '"description":"the AST of one file of the workspace as a JSON document: every node '
+            'with its stable id, its kind, its range, the type sema gave it and its fields",'
+            '"inputSchema":{"type":"object","properties":{'
+            '"file":{"type":"string","description":"the file whose AST is written, relative to '
+            'the workspace"}},'
+            '"required":["file"]}}]')
 
 # the records of the fixture, in the order the tool sorts them (by file, then by line)
 SYNTAX = ('{"code":"E-syntax","severity":"error","message":"SyntaxError: Expected: identifier '
@@ -154,10 +149,8 @@ SYNTAX = ('{"code":"E-syntax","severity":"error","message":"SyntaxError: Expecte
 MISSING = ('{"code":"E-import-module-not-found","severity":"error","message":"ModuleNotFoundError: '
            'No module named \'nope\'","file":"import.py","range":{"lineno":2,"col_offset":0,'
            '"end_lineno":2,"end_col_offset":11},"related":[]}')
-# the files of the fixture: clean.py, import.py, syntax.py, pkg/mod.py and trace.py (the fixture
-# of the usage tracing tools, tests/mcp/proj/trace.py)
 ALL = ('{"diagnostics":[' + MISSING + ',' + SYNTAX + '],'
-       '"files":5,"skipped":[],"summary":"2 error(s), 0 warning(s)"}')
+       '"files":6,"skipped":[],"summary":"2 error(s), 0 warning(s)"}')
 
 # the API of tests/mcp/proj/pkg/mod.py, as `outline` writes it: the classes (the nested one
 # qualified through its own), the functions, the methods (with the signature built out of the
@@ -213,13 +206,38 @@ TYPE_OF_ARGUMENT = ('{"type":"int","qualified_name":"","file":"pkg/mod.py",'
                     '"lineno":26,"col":8,"symbol":"v"}')
 TYPE_OF_NO_NAME = ('{"message":"no name at that position"}')
 
+# the AST of tests/mcp/proj/clean.py, the document of src/ast_json.h: the comment of its first
+# line is a node of the tree (id 3), the assign of id 5 holds the name it binds (id 4, the type sema
+# gave it) and the constant it binds it to (id 6) -- the ids the parser gave, the ones `outline`
+# and `type_of` name. Six nodes in all, the ones the summary counts: the document holds the module,
+# the expression of the comment, the comment, the assign, the name and the constant, and nothing of
+# the nodes the analysis made (the type expressions, the temporaries)
+CLEAN_AST = ('{"file":"clean.py","parsed":true,"ast":'
+             '{"id":1,"kind":"Module","range":{"lineno":null,"col_offset":null,'
+             '"end_lineno":null,"end_col_offset":null},'
+             '"fields":{"body":['
+             '{"id":2,"kind":"Expr","range":{"lineno":1,"col_offset":0,'
+             '"end_lineno":1,"end_col_offset":64},'
+             '"fields":{"value":{"id":3,"kind":"Comment","range":{"lineno":1,'
+             '"col_offset":0,"end_lineno":1,"end_col_offset":64},'
+             '"fields":{"comment":" the fixture of the MCP tools: a file with no diagnostic '
+             'at all","element":-1,"own_line":false}},"comment":null}},'
+             '{"id":5,"kind":"Assign","range":{"lineno":2,"col_offset":0,'
+             '"end_lineno":2,"end_col_offset":9},'
+             '"fields":{"targets":[{"id":4,"kind":"Name","range":{"lineno":2,'
+             '"col_offset":0,"end_lineno":2,"end_col_offset":5},'
+             '"type":"i32","fields":{"id":"VALUE","ctx":"Store"}}],'
+             '"value":{"id":6,"kind":"Constant","range":{"lineno":2,'
+             '"col_offset":8,"end_lineno":2,"end_col_offset":9},'
+             '"fields":{"value":1,"kind":null,"source":"1"}},'
+             '"type_comment":null,"comment":null}}],'
+             '"docstring":null}}}')
+
 EXPECTED = [
     '{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2025-06-18","serverInfo":'
-    '{"name":"lython","version":"<hash>"},'
-    '"capabilities":{"tools":{"listChanged":false}}}}',
+    '{"name":"lython","version":"<hash>"},"capabilities":{"tools":{}}}}',
     '{"jsonrpc":"2.0","id":2,"result":' + OUTLINE_TOOL + SHOW_TOOL + DIAGNOSTICS_TOOL +
-    TYPE_OF_TOOL + FIND_DEFINITION_TOOL + FIND_REFERENCES_TOOL + CALLERS_TOOL + CALLEES_TOOL +
-    CALL_PATHS_TOOL + UNUSED_TOOL + '}',
+    TYPE_OF_TOOL + USAGE_TOOLS + AST_TOOL + '}}',
     '{"jsonrpc":"2.0","id":3,"result":{}}',
     '{"jsonrpc":"2.0","id":6,"result":{"content":[{"type":"text","text":"2 error(s), 0 '
     'warning(s)"}],"isError":false,"structuredContent":' + ALL + '}}',
@@ -239,6 +257,11 @@ EXPECTED = [
     '"isError":false,"structuredContent":' + TYPE_OF_ARGUMENT + '}}',
     '{"jsonrpc":"2.0","id":14,"result":{"content":[{"type":"text","text":"no name at that '
     'position"}],"isError":true}}',
+    '{"jsonrpc":"2.0","id":16,"result":{"content":[{"type":"text","text":"6 node(s)"}],'
+    '"isError":false,"structuredContent":' + CLEAN_AST + '}}',
+    '{"jsonrpc":"2.0","id":17,"result":{"content":[{"type":"text","text":"the file has '
+    'syntax errors, its AST is not written: SyntaxError: Expected: identifier token but got '
+    '\':\'"}],"isError":true}}',
     '{"jsonrpc":"2.0","id":7,"result":{"content":[{"type":"text","text":"path is outside the '
     'workspace: /etc/passwd"}],"isError":true}}',
     '{"jsonrpc":"2.0","id":9,"error":{"code":-32602,"message":"parameter \'name\' must be a '
@@ -257,7 +280,7 @@ VERSION = re.compile(
     + re.escape('{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2025-06-18",'
                 '"serverInfo":{"name":"lython","version":"')
     + '[0-9a-f]{7,40}'
-    + re.escape('"},"capabilities":{"tools":{"listChanged":false}}}}')
+    + re.escape('"},"capabilities":{"tools":{}}}}')
     + '$')
 
 

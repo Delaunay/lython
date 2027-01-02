@@ -27,26 +27,13 @@
 //    name that defines no symbol of the file (a use of a name, a local of a function, a parameter,
 //    a builtin) is answered with an empty `qualified_name`
 //
-// The usage tracing tools read the source index of the code query library (src/tooling) over one
-// file of the root, and they answer the document its queries write, verbatim:
-//
-//  * `find_definition(file, symbol | line, col)`: where a name is defined, or what the node at a
-//    position is -- {"definitions": [...], "truncated", "total", "max_results", "unresolved"}
-//  * `find_references(file, symbol, kind)`: every use of a name -- {..., "uses": [...]}
-//  * `callers(file, function, depth)`: the functions that call one -- {..., "callers": [...],
-//    "edges": [...]}
-//  * `callees(file, function, depth)`: the functions one calls -- {..., "callees": [...],
-//    "edges": [...]}
-//  * `call_paths(file, from, to)`: the call chains that reach `to` from `from` --
-//    {"from", "to", "paths": [[...]], ...}
-//  * `unused(file, scope)`: the definitions of a module nothing refers to --
-//    {"scope", "functions": [...], "classes": [...], "methods": [...], "imports": [...],
-//     "variables": [...]}
-//
-// Every one of them carries the same tail (`truncated`, `total`, `max_results`, `unresolved`):
-// `max_results` defaults to 50 and is capped at 500, `depth` is 1..5. `unresolved` holds the notes
-// of the index (a module that could not be loaded, a call it could not resolve): the answer may be
-// incomplete, and it says so.
+//  * `ast(file)`: the AST of one file as the JSON document of `ast_json` (src/ast_json.h): one
+//    object per node with its stable id, its kind, its range, the type sema gave it and its fields
+//        {"file", "parsed", "ast"}
+//    the document is the one of the module the workspace parsed and analysed, so its ids are the
+//    ids of that analysis and `type_of` names the same nodes; the summary counts the nodes of the
+//    document. A file that did not parse is an `isError` result (sema never ran on it, so its tree
+//    is the half built one of a parse that failed and there is no document to write)
 //
 // The qualified names of `outline` are the ones `show` answers for (`pkg/mod.py` gives `pkg.mod.C`
 // and `pkg.mod.C.m`); a name is also matched on its trailing segments, so `C.m` and `mod.C.m` name
@@ -61,6 +48,7 @@
 
 #include "ast/nodes.h"
 #include "json/json.h"
+#include "tooling/module.h"
 
 namespace lython {
 namespace mcp {
@@ -181,6 +169,21 @@ json::Value const& tool_params(json::Value const& params);
 // the tools of the server: `tools/call` dispatches on the name of `params`
 json::Value tool_call(Workspace& workspace, json::Value const& params);
 
+// the parameters of one usage tracing tool, and the index of the file they read: built once per
+// call (`Workspace::index`, one per request, never cached) and freed with the call. `max_results`
+// is read out of the parameters (1..HARD_CAP, MAX_RESULTS when the call gives none)
+struct QueryCall {
+    json::Value const& arguments;
+    std::unique_ptr<tooling::SourceIndex> index;
+
+    QueryCall(json::Value const& arguments, std::unique_ptr<tooling::SourceIndex> built);
+
+    int max_results() const;
+
+  private:
+    QueryCall(QueryCall const&) = delete;
+};
+
 // `diagnostics`: the records of one file (`file`) or of every file of the root
 ToolResult tool_diagnostics(Workspace& workspace, json::Value const& params);
 
@@ -193,16 +196,30 @@ ToolResult tool_show(Workspace& workspace, json::Value const& params);
 // `type_of`: the type of the name at a position of a file, or of one of its symbols
 ToolResult tool_type_of(Workspace& workspace, json::Value const& params);
 
-// the usage tracing tools (`find_definition`, `find_references`, `callers`, `callees`,
-// `call_paths`, `unused`): the queries of the code query library (src/tooling/query.h) over the
-// source index of one file of the workspace. Every one of them answers the document its query
-// writes, verbatim, tail included (`truncated`, `total`, `max_results`, `unresolved`)
+// the usage tracing tools: every one of them reads one file of the workspace, builds the index of
+// it (`Workspace::index`, one per request) and answers the document of one query of
+// src/tooling/query.h, with its `line` and its `arguments` bounded to 200 characters
+
+// `find_definition`: the definition of a symbol, or the definition of the node at a position
 ToolResult tool_find_definition(Workspace& workspace, json::Value const& params);
+
+// `find_references`: every use of a symbol, filtered by kind
 ToolResult tool_find_references(Workspace& workspace, json::Value const& params);
+
+// `callers`: the functions that call one function, up to a depth
 ToolResult tool_callers(Workspace& workspace, json::Value const& params);
+
+// `callees`: the functions one function calls, up to a depth
 ToolResult tool_callees(Workspace& workspace, json::Value const& params);
+
+// `call_paths`: the call chains that reach one function from another one
 ToolResult tool_call_paths(Workspace& workspace, json::Value const& params);
+
+// `unused`: the definitions of one file nothing refers to
 ToolResult tool_unused(Workspace& workspace, json::Value const& params);
+
+// `ast`: the AST of one file as the JSON document of `ast_json` (src/ast_json.h)
+ToolResult tool_ast(Workspace& workspace, json::Value const& params);
 
 // the innermost name of `names` whose range holds (line, col): python's 1-based line, 0-based
 // column, the end of a range exclusive. A name whose `end_col_offset` is not known holds every

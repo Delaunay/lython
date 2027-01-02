@@ -9,13 +9,13 @@
 #include "mcp/tools.h"
 #include "mcp/workspace.h"
 #include "os/files.h"
-#include "tooling/query.h"
+#include "sema/importlib.h"
 
-#include <algorithm>
 #include <filesystem>
 #include <fstream>
+#include <functional>
+#include <set>
 #include <string>
-#include <vector>
 
 namespace fs = std::filesystem;
 
@@ -25,19 +25,10 @@ using namespace lython::mcp;
 namespace {
 
 // the fixture of the `lython_mcp` ctest: one clean file, one that does not parse, one importing a
-// module that is not there, the package module `outline` and `show` read, the fixture of the usage
-// tracing tools (`trace.py`) and the fixture of the bound on the source line (`long_line.py`)
+// module that is not there, one package module, one line of 311 characters and the module of the
+// usage tracing tools of the `lython_mcp_tools` ctest
 std::string fixture_root() {
     return (fs::path(LY_MCP_FIXTURE) / "proj").generic_string();
-}
-
-// a copy of the fixture under the temporary directory: the cases that write into the root of the
-// tools (the file of a long line, a symbolic link out of it) copy it first, so the tree of the
-// source stays the one the `lython_mcp` ctest reads
-std::string fixture_copy(char const* name) {
-    std::string root = scratch_root(name);
-    fs::copy_directory(fs::path(fixture_root()), fs::path(root));
-    return root;
 }
 
 // a root of its own, under the temporary directory: `name` is removed and made again, so a run
@@ -54,8 +45,9 @@ void write_file(std::string const& path, std::string const& text) {
     out << text;
 }
 
-// the number of UTF-8 characters of a text (the continuation bytes of a sequence are not counted)
-std::size_t utf8_length(std::string const& text) {
+// the number of UTF-8 code points of a text: the continuation bytes of a multi byte sequence are
+// not code points of their own (the bound of the tools counts code points, src/mcp/tools.cpp)
+std::size_t code_point_length(std::string const& text) {
     std::size_t count = 0;
     for (unsigned char byte: text) {
         if ((byte & 0xC0) != 0x80) {
@@ -63,6 +55,45 @@ std::size_t utf8_length(std::string const& text) {
         }
     }
     return count;
+}
+
+// the longest line of a text, without its line ending
+std::string longest_line(std::string const& text) {
+    std::string longest;
+    std::size_t   start = 0;
+    while (start <= text.size()) {
+        std::size_t const end = text.find('\n', start);
+        std::size_t const stop = end == std::string::npos ? text.size() : end;
+        if (text.compare(start, stop - start, "\r") != 0 && stop - start > longest.size()) {
+            longest = text.substr(start, stop - start);
+        }
+        if (end == std::string::npos) {
+            break;
+        }
+        start = end + 1;
+    }
+    return longest;
+}
+
+// the bound of one line, written out here so the assertion of the long line does not only repeat
+// the numbers of the fixture: the `limit` code points of the text and `...`, cut on a code point
+// boundary (src/mcp/tools.cpp, bounded_text)
+std::string bounded_of(std::string const& text, std::size_t limit) {
+    if (code_point_length(text) <= limit) {
+        return text;
+    }
+    std::size_t cut  = 0;
+    std::size_t seen = 0;
+    while (cut < text.size() && seen < limit) {
+        if ((static_cast<unsigned char>(text[cut]) & 0xC0) != 0x80) {
+            seen += 1;
+        }
+        cut += 1;
+        while (cut < text.size() && (static_cast<unsigned char>(text[cut]) & 0xC0) == 0x80) {
+            cut += 1;
+        }
+    }
+    return text.substr(0, cut) + "...";
 }
 
 // the codes of a list of records, in order
@@ -83,12 +114,83 @@ json::Array const& member_array(json::Value const& value, char const* key) {
     return member->as_array();
 }
 
+// the members of a document, read one after the other: the values of an array are not const, so
+// the members are looked up through a const cast (`json::Value::find` is const only, and the
+// references it returns outlive the temporary the caller may have made of the member above)
+json::Value& member_of(json::Value const& value, char const* key) {
+    json::Value const* member = value.find(key);
+    REQUIRE(member != nullptr);
+    return const_cast<json::Value&>(*member);
+}
+
+// the array of a member of a JSON object, by reference
+json::Array& member_list(json::Value const& value, char const* key) {
+    json::Value& member = member_of(value, key);
+    REQUIRE(member.is_array());
+    return member.as_array();
+}
+
+// the array of a member that holds an array of nodes: the export writes a single node as the node
+// itself, so the caller reads the one node case as well (the array is built here, so it is held by
+// the caller)
+json::Array node_list(json::Value const& value, char const* key) {
+    json::Value& member = member_of(value, key);
+    if (member.is_array()) return member.as_array();
+    REQUIRE(member.is_object());
+    json::Array one = json::Array();
+    one.push_back(member);
+    return one;
+}
+
+// the kind of a node, or a marker when the value is not a node
+std::string kind_of(json::Value const& value);
+
 // the text of a member of a JSON object (an absent or a non string member fails the REQUIRE)
 std::string member_text(json::Value const& value, char const* key) {
     json::Value const* member = value.find(key);
     REQUIRE(member != nullptr);
-    REQUIRE(member->is_string());
+    if (!member->is_string()) {
+        FAIL("member '" << key << "' is not a string (a node? kind=" << kind_of(value) << ")");
+        return {};
+    }
     return member->as_string();
+}
+
+// the `error` flag of the document of a usage tracing tool: it is only there when the file the
+// tool read parsed with errors, so an absent member is a REQUIRE and never a read through a null
+// pointer (a tool that lost the flag of the file fails here instead of crashing)
+bool error_flag(json::Value const& document) {
+    json::Value const* flag = document.find("error");
+    REQUIRE(flag != nullptr);
+    REQUIRE(flag->is_bool());
+    return flag->as_bool();
+}
+
+// the canonical path of a file: the paths of the answers are the ones the index was given, so a
+// comparison against the root a case wrote has to resolve the links of the temporary directory
+// first
+std::string canonical(std::string const& path) {
+    std::error_code error;
+    fs::path        target = fs::weakly_canonical(fs::path(path), error);
+    return error ? fs::path(path).generic_string() : target.generic_string();
+}
+
+// the kind of a node, or a marker when the value is not a node
+std::string kind_of(json::Value const& value) {
+    if (!value.is_object()) {
+        return "<not an object>";
+    }
+    json::Value const* kind = value.find("kind");
+    if (kind == nullptr || !kind->is_string()) {
+        return "<not a node>";
+    }
+    return kind->as_string();
+}
+
+// the text of a JSON value that is a string itself (an array of names, a list of codes)
+std::string text_of(json::Value const& value) {
+    REQUIRE(value.is_string());
+    return value.as_string();
 }
 
 }  // namespace
@@ -308,8 +410,9 @@ TEST_CASE("MCP_workspace") {
     SECTION("every .py / .ly file of the root is walked") {
         Workspace workspace(fixture_root());
         std::vector<std::string> files = workspace.python_files();
-        REQUIRE(files == std::vector<std::string>{"clean.py", "import.py", "long_line.py", "pkg/mod.py",
-                                                  "syntax.py", "trace.py"});
+        REQUIRE(files == std::vector<std::string>{"clean.py", "import.py", "long_line.py",
+                                                  "pkg/mod.py", "syntax.py", "trace.py"});
+        REQUIRE(files.size() == 6);
     }
 }
 
@@ -349,17 +452,19 @@ TEST_CASE("MCP_tool_diagnostics") {
 
         REQUIRE_FALSE(result.is_error);
         REQUIRE(result.summary == "2 error(s), 0 warning(s)");
-        // the five files of the fixture: clean.py, import.py, pkg/mod.py, syntax.py and trace.py
-        // (long_line.py is the fixture of the bound on the source line of the tools, and the case
-        // that reads it copies the fixture first: the tree of the source keeps five files)
-        REQUIRE(result.structured.find("files")->as_int() == 5);
+        // six files of the fixture: clean.py, import.py, long_line.py, pkg/mod.py, syntax.py and
+        // trace.py (the module of the usage tracing tools of the `lython_mcp_tools` ctest). It
+        // parses, analyses and imports nothing, so it adds no record: the fixture keeps its two
+        // errors however many files it holds
+        REQUIRE(result.structured.find("files")->as_int() == 6);
         // nothing was skipped: the summary of a complete walk stays the one of the records
         REQUIRE(result.structured.find("skipped")->as_array().empty());
         REQUIRE(member_text(result.structured, "summary") == "2 error(s), 0 warning(s)");
 
         json::Array const& diagnostics = result.structured.find("diagnostics")->as_array();
         REQUIRE(diagnostics.size() == 2);
-        // sorted by file: import.py before syntax.py (clean.py has no record)
+        // sorted by file: import.py before syntax.py (clean.py, long_line.py, pkg/mod.py and
+        // trace.py have no record)
         REQUIRE(member_text(diagnostics[0], "file") == "import.py");
         REQUIRE(member_text(diagnostics[1], "file") == "syntax.py");
         REQUIRE(member_text(diagnostics[0], "code") == "E-import-module-not-found");
@@ -424,9 +529,9 @@ TEST_CASE("MCP_tool_diagnostics") {
 
     SECTION("the tool table and the call") {
         json::Array tools = tool_descriptions();
-        // the table of the server: the four that read the analysis cache (`outline`, `show`,
-        // `diagnostics`, `type_of`) and the six usage tracing ones, every one with its schema
-        REQUIRE(tools.size() == 10);
+        // the table of the server: the four tools of the workspace (`outline`, `show`,
+        // `diagnostics`, `type_of`), the six usage tracing tools and `ast`, every one with its schema
+        REQUIRE(tools.size() == 11);
         REQUIRE(member_text(tools[0], "name") == "outline");
         REQUIRE(member_text(tools[1], "name") == "show");
         REQUIRE(member_text(tools[2], "name") == "diagnostics");
@@ -437,26 +542,9 @@ TEST_CASE("MCP_tool_diagnostics") {
         REQUIRE(member_text(tools[7], "name") == "callees");
         REQUIRE(member_text(tools[8], "name") == "call_paths");
         REQUIRE(member_text(tools[9], "name") == "unused");
+        REQUIRE(member_text(tools[10], "name") == "ast");
         for (json::Value const& tool: tools) {
             REQUIRE_FALSE(member_text(tool, "description").empty());
-        }
-
-        // every usage tracing tool takes the file to trace and the bound of the answer
-        for (int i = 4; i < 10; i++) {
-            json::Value const& properties = *tools[i].find("inputSchema")->find("properties");
-            REQUIRE(member_text(*properties.find("file"), "type") == "string");
-            REQUIRE(member_text(*properties.find("max_results"), "type") == "integer");
-            json::Array const& required =
-                    tools[i].find("inputSchema")->find("required")->as_array();
-            REQUIRE_FALSE(required.empty());
-            REQUIRE(required[0].is_string());
-            REQUIRE(required[0].as_string() == "file");
-        }
-        // `callers` and `callees` walk the call graph
-        for (int i = 6; i < 8; i++) {
-            json::Value const& properties = *tools[i].find("inputSchema")->find("properties");
-            REQUIRE(member_text(*properties.find("function"), "type") == "string");
-            REQUIRE(member_text(*properties.find("depth"), "type") == "integer");
         }
 
         // the parameters are a JSON schema: every property carries its type
@@ -481,6 +569,27 @@ TEST_CASE("MCP_tool_diagnostics") {
         // the parameters are all optional: a call gives either a position or a symbol
         REQUIRE(type_schema.find("required")->as_array().empty());
 
+        // the usage tracing tools: `file` is required by every one of them, and the ones that ask
+        // for a name require it too
+        json::Array const& definition_required =
+                member_array(*tools[4].find("inputSchema"), "required");
+        REQUIRE(definition_required.size() == 1);
+        REQUIRE(definition_required[0].as_string() == "file");
+        json::Value const& references_schema = *tools[5].find("inputSchema");
+        json::Array const& references_required = member_array(references_schema, "required");
+        REQUIRE(references_required.size() == 2);
+        REQUIRE(references_required[0].as_string() == "file");
+        REQUIRE(references_required[1].as_string() == "symbol");
+        REQUIRE(member_text(*references_schema.find("properties")->find("kind"), "type") == "string");
+        REQUIRE(member_text(*tools[6].find("inputSchema")->find("properties")->find("depth"),
+                            "type") == "integer");
+
+        // `ast` reads one file: its only parameter is required
+        json::Value const& ast_schema = *tools[10].find("inputSchema");
+        REQUIRE(member_text(*ast_schema.find("properties")->find("file"), "type") == "string");
+        REQUIRE(member_array(ast_schema, "required").size() == 1);
+        REQUIRE(text_of(ast_schema.find("required")->as_array()[0]) == "file");
+
         Workspace workspace(fixture_root());
         json::Value call = json::parse(R"({"name": "diagnostics",
                                           "arguments": {"file": "clean.py"}})");
@@ -498,276 +607,92 @@ TEST_CASE("MCP_tool_diagnostics") {
     }
 }
 
-TEST_CASE("MCP_usage_tracing_tools") {
+TEST_CASE("MCP_tool_ast") {
     outlog().disable_all();
 
-    // the fixture of the usage tracing tools: tests/mcp/proj/trace.py, a module with the call chain
-    // `start -> middle -> target`, a method that calls `middle` and a definition nothing refers to
+    // the AST of one file of the workspace as the JSON document of src/ast_json.h: the ids are the
+    // ones the parser gave the analysis the workspace keeps, so they are the ones `outline` and
+    // `type_of` name
     Workspace workspace(fixture_root());
 
-    SECTION("find_definition: the definition of a name, and of the name at a position") {
-        ToolResult result = tool_find_definition(
-                workspace, json::parse(R"({"file": "trace.py", "symbol": "target"})"));
+    SECTION("the document of a file") {
+        ToolResult result = tool_ast(workspace, json::parse(R"({"file": "clean.py"})"));
 
         REQUIRE_FALSE(result.is_error);
-        json::Array const& definitions = member_array(result.structured, "definitions");
-        REQUIRE(definitions.size() == 1);
-        REQUIRE(member_text(definitions[0], "name") == "target");
-        REQUIRE(member_text(definitions[0], "kind") == "function");
-        REQUIRE(member_text(definitions[0], "signature") == "def target(a, b = 1)");
-        // the tail every answer carries
-        REQUIRE(result.structured.find("truncated")->as_bool() == false);
-        REQUIRE(result.structured.find("total")->as_int() == 1);
-        REQUIRE(result.structured.find("max_results")->as_int() == tooling::MAX_RESULTS);
-        REQUIRE(member_array(result.structured, "unresolved").empty());
+        REQUIRE(member_text(result.structured, "file") == "clean.py");
+        REQUIRE(result.structured.find("parsed")->as_bool());
+        // the summary counts the nodes of the document, not the nodes of the tree: the GC tree of
+        // the module also holds the nodes the analysis made (the type expressions, the temporaries),
+        // and the document of `VALUE = 1` holds six -- the module, the expression of the comment of
+        // the first line, the comment, the assign, the name it binds and the constant
+        REQUIRE(result.summary == "6 node(s)");
 
-        // a position: the 1-based line and the 0-based column of the call `target(1)` of `middle`
-        ToolResult at = tool_find_definition(
-                workspace, json::parse(R"({"file": "trace.py", "line": 15, "col": 4})"));
-        REQUIRE_FALSE(at.is_error);
-        REQUIRE(member_array(at.structured, "definitions").size() == 1);
-
-        // a name that is not there answers no definition and a note, never a failure
-        ToolResult missing = tool_find_definition(
-                workspace, json::parse(R"({"file": "trace.py", "symbol": "nope"})"));
-        REQUIRE_FALSE(missing.is_error);
-        REQUIRE(member_array(missing.structured, "definitions").empty());
-
-        // neither a symbol nor a position: the tool asks for one
-        ToolResult nothing = tool_find_definition(
-                workspace, json::parse(R"({"file": "trace.py"})"));
-        REQUIRE(nothing.is_error);
-        REQUIRE(member_text(nothing.structured, "message") == "give 'symbol' or 'line'/'col'");
+        json::Value const& document = *result.structured.find("ast");
+        REQUIRE(member_text(document, "kind") == "Module");
+        REQUIRE(document.find("id")->as_int() == 1);
+        // the module holds the assign of `VALUE = 1`; the fields are the named ones, so `fields`
+        // maps a field name to its value
+        json::Array& body = member_list(member_of(document, "fields"), "body");
+        REQUIRE(body.size() == 2);
+        REQUIRE(member_text(body[1], "kind") == "Assign");
+        // the assign holds its target and its value, each written as the node itself: a field that
+        // holds one node is the node, a field that holds several is an array of them
+        json::Object const& assign_fields = member_of(body[1], "fields").as_object();
+        json::Array targets = node_list(assign_fields, "targets");
+        REQUIRE(targets.size() == 1);
+        REQUIRE(member_text(targets[0], "kind") == "Name");
+        // the name the assign binds is written with the type sema gave it
+        REQUIRE(member_text(targets[0], "type") == "i32");
+        json::Array value = node_list(assign_fields, "value");
+        REQUIRE(member_text(value[0], "kind") == "Constant");
+        // the ids of the document are unique: the module, the comment and its expression, the
+        // assign, the name it binds and the constant. The walk goes through the nodes: a field that
+        // holds one node is the node, a field that holds several is an array of them, and a field
+        // that holds a value that is not a node (a name, a number) has no `kind`
+        std::set<int64> ids;
+        std::function<void(json::Value const&)> collect = [&](json::Value const& value) {
+            if (value.is_object()) {
+                if (value.find("kind") != nullptr) {
+                    json::Value const* id = value.find("id");
+                    REQUIRE(id != nullptr);
+                    REQUIRE(id->is_int());
+                    ids.insert(id->as_int());
+                    json::Object const& fields = member_of(value, "fields").as_object();
+                    for (auto const& member: fields) {
+                        collect(member.second);
+                    }
+                    return;
+                }
+                // not a node: an object of plain values (a range, a position)
+                for (auto const& member: value.as_object()) {
+                    collect(member.second);
+                }
+                return;
+            }
+            if (value.is_array()) {
+                for (auto const& item: value.as_array()) {
+                    collect(item);
+                }
+            }
+        };
+        collect(document);
+        REQUIRE(ids.size() == 6);
+        // the ids are the ones the parser gave the analysis: the module is the first node
+        REQUIRE(member_of(document, "id").as_int() == 1);
     }
 
-    SECTION("find_references: the uses of a name, filtered by kind") {
-        ToolResult result = tool_find_references(
-                workspace,
-                json::parse(R"({"file": "trace.py", "symbol": "target", "kind": "call"})"));
-
-        REQUIRE_FALSE(result.is_error);
-        json::Array const& uses = member_array(result.structured, "uses");
-        REQUIRE(uses.size() == 1);
-        REQUIRE(member_text(uses[0], "kind") == "call");
-        REQUIRE(member_text(uses[0], "enclosing") == "middle");
-        REQUIRE(member_text(uses[0], "line") == "    target(1)");
-        REQUIRE(uses[0].find("resolved")->as_bool());
-        // the tail: one use, one definition, the answer holds it all, so it is not truncated
-        REQUIRE(member_array(result.structured, "uses").size() == 1);
-        REQUIRE(result.structured.find("total")->as_int() == 1);
-        REQUIRE_FALSE(result.structured.find("truncated")->as_bool());
-
-        // a name the symbol table does not have is required, not optional
-        ToolResult missing = tool_find_references(
-                workspace, json::parse(R"({"file": "trace.py"})"));
-        REQUIRE(missing.is_error);
-        REQUIRE(member_text(missing.structured, "message") == "parameter 'symbol' is required");
-    }
-
-    SECTION("callers and callees: the edges of the call graph, bounded by depth") {
-        ToolResult result = tool_callers(
-                workspace,
-                json::parse(R"({"file": "trace.py", "function": "target", "depth": 2})"));
-
-        REQUIRE_FALSE(result.is_error);
-        json::Array const& callers = member_array(result.structured, "callers");
-        REQUIRE(callers.size() == 3);
-        // `middle` calls `target` at depth 1, `start` and `Box.open` call `middle` at depth 2
-        REQUIRE(member_text(callers[0], "name") == "middle");
-        REQUIRE(callers[0].find("depth")->as_int() == 1);
-        REQUIRE(member_text(member_array(callers[0], "sites")[0], "arguments") == "(1)");
-        REQUIRE(member_text(callers[1], "name") == "start");
-        REQUIRE(callers[1].find("depth")->as_int() == 2);
-
-        ToolResult down = tool_callees(
-                workspace, json::parse(R"({"file": "trace.py", "function": "start"})"));
-        REQUIRE_FALSE(down.is_error);
-        json::Array const& callees = member_array(down.structured, "callees");
-        REQUIRE(callees.size() == 1);
-        REQUIRE(member_text(callees[0], "name") == "middle");
-
-        // the depth of the query is 1..5: a value out of that range is an isError result
-        ToolResult deep = tool_callers(
-                workspace,
-                json::parse(R"({"file": "trace.py", "function": "target", "depth": 9})"));
-        REQUIRE(deep.is_error);
-        REQUIRE(member_text(deep.structured, "message") ==
-                "parameter 'depth' must be between 1 and 5");
-    }
-
-    SECTION("call_paths: the chains that reach a function from another one") {
-        ToolResult result = tool_call_paths(
-                workspace,
-                json::parse(R"({"file": "trace.py", "from": "start", "to": "target"})"));
-
-        REQUIRE_FALSE(result.is_error);
-        json::Array const& paths = member_array(result.structured, "paths");
-        REQUIRE(paths.size() == 1);
-        json::Array const& path = paths[0].as_array();
-        REQUIRE(path.size() == 3);
-        // a path is an array of names, not an object: the text of each of them
-        REQUIRE(path[0].is_string());
-        REQUIRE(path[0].as_string() == "start");
-        REQUIRE(path[1].as_string() == "middle");
-        REQUIRE(path[2].as_string() == "target");
-    }
-
-    SECTION("unused: the definitions nothing refers to") {
-        ToolResult result = tool_unused(workspace, json::parse(R"({"file": "trace.py"})"));
-
-        REQUIRE_FALSE(result.is_error);
-        json::Array const& functions = member_array(result.structured, "functions");
-        std::vector<std::string> names;
-        for (json::Value const& entry: functions) {
-            names.push_back(member_text(entry, "name"));
-        }
-        // `never_used` is called by nothing; `start` is the entry point of the file and no other
-        // definition calls it, so it is unused too. `target` and `middle` are called
-        REQUIRE(std::find(names.begin(), names.end(), "never_used") != names.end());
-        REQUIRE(std::find(names.begin(), names.end(), "start") != names.end());
-        REQUIRE(std::find(names.begin(), names.end(), "target") == names.end());
-        REQUIRE(std::find(names.begin(), names.end(), "middle") == names.end());
-
-        json::Array const& classes = member_array(result.structured, "classes");
-        REQUIRE(classes.size() == 1);
-        REQUIRE(member_text(classes[0], "name") == "Box");
-    }
-
-    SECTION("the file: confined to the root, and it must parse") {
-        // a path outside the root: the confinement of `Workspace::file`, an isError result
-        ToolResult outside = tool_find_references(
-                workspace, json::parse(R"({"file": "/etc/passwd", "symbol": "x"})"));
-        REQUIRE(outside.is_error);
-        REQUIRE(member_text(outside.structured, "message").find("outside the workspace") !=
-                std::string::npos);
-
-        // a file that did not parse: sema never ran on it, its names cannot be traced
-        ToolResult broken = tool_find_references(
-                workspace, json::parse(R"({"file": "syntax.py", "symbol": "x"})"));
+    SECTION("a file that did not parse, and a file the workspace refuses") {
+        ToolResult broken = tool_ast(workspace, json::parse(R"({"file": "syntax.py"})"));
         REQUIRE(broken.is_error);
-        REQUIRE(member_text(broken.structured, "message") ==
-                "the file has syntax errors, its names cannot be traced");
+        REQUIRE(broken.summary.find("syntax errors") != std::string::npos);
 
-        // a file that is not there
-        ToolResult missing = tool_find_references(
-                workspace, json::parse(R"({"file": "nope.py", "symbol": "x"})"));
+        ToolResult outside = tool_ast(workspace, json::parse(R"({"file": "/etc/passwd"})"));
+        REQUIRE(outside.is_error);
+        REQUIRE(outside.summary.find("outside the workspace") != std::string::npos);
+
+        ToolResult missing = tool_ast(workspace, json::parse(R"({})"));
         REQUIRE(missing.is_error);
-        REQUIRE(member_text(missing.structured, "message").find("nope.py") != std::string::npos);
-    }
-
-    SECTION("the source line is bounded on a character boundary") {
-        // a copy of the fixture: the file of the long line is written here, the tree of the source
-        // is not touched
-        std::string root = fixture_copy("lython_mcp_tool_long_line");
-        Workspace   copy(root);
-        // tests/mcp/proj/long_line.py: the use of `wide` is on a line of 300 characters (600 bytes,
-        // every one of them two bytes long), so the answer holds 200 of them and `...` is appended.
-        // The cut is made on a character boundary: the text is valid UTF-8 and holds 203 characters
-        // (200 + the three of `...`)
-        ToolResult result = tool_find_references(
-                copy, json::parse(R"({"file": "long_line.py", "symbol": "wide", "kind": "call"})"));
-
-        REQUIRE_FALSE(result.is_error);
-        json::Array const& uses = member_array(result.structured, "uses");
-        REQUIRE(uses.size() == 1);
-        std::string const line = member_text(uses[0], "line");
-        REQUIRE(line.size() > 200);
-        REQUIRE(line.find("...") != std::string::npos);
-        // 200 characters of the line, then the three of the marker: 203 in all
-        REQUIRE(utf8_length(line) == 203);
-        REQUIRE(line.compare(0, 11, "    wide(1)") == 0);
-        REQUIRE(line.compare(line.size() - 3, 3, "...") == 0);
-
-        fs::remove_all(root);
-    }
-
-    SECTION("the imports of the index are confined to the root") {
-        // a root of its own: `a.py` imports `b`, which is a symbolic link to a file outside it
-        std::string root = scratch_root("lython_mcp_tool_import_escape");
-        fs::path    out  = fs::temp_directory_path() / "lython_mcp_tool_outside.py";
-        fs::remove(out);
-        write_file(out.generic_string(), "SECRET_TOKEN = \"hunter2-outside-root\"\n");
-        fs::path link = fs::path(root) / "b.py";
-        fs::remove(link);
-        fs::create_symlink(out, link);
-        write_file(root + "/a.py", "import b\n\nx = b.SECRET_TOKEN\n");
-
-        // the working directory is not one of the import paths either: a module of the directory the
-        // server was started in is not a module of the root
-        std::string const here = fs::current_path().generic_string();
-        write_file(here + "/lython_mcp_cwd_module.py", "CWD_TOKEN = \"from-the-cwd\"\n");
-        write_file(root + "/c.py", "import lython_mcp_cwd_module\n\ny = 1\n");
-
-        Workspace workspace(root);
-        ToolResult result = tool_find_references(
-                workspace, json::parse(R"({"file": "a.py", "symbol": "x"})"));
-
-        REQUIRE_FALSE(result.is_error);
-        // the link out of the root is not read: the import is a module that was not found, and no
-        // line of the file outside the root reaches the answer
-        json::Array const& notes = member_array(result.structured, "unresolved");
-        bool              noted = false;
-        for (json::Value const& note: notes) {
-            REQUIRE(note.is_string());
-            REQUIRE(note.as_string().find("`b` was not found") != std::string::npos);
-            noted = true;
-        }
-        REQUIRE(noted);
-        std::string const dump = json::dump(result.structured);
-        REQUIRE(dump.find("hunter2-outside-root") == std::string::npos);
-
-        // a module of the working directory is not read either
-        ToolResult cwd = tool_find_definition(
-                workspace, json::parse(R"({"file": "c.py", "symbol": "CWD_TOKEN"})"));
-        REQUIRE_FALSE(cwd.is_error);
-        REQUIRE(member_array(cwd.structured, "definitions").empty());
-        // the note says the module was not found, whatever directory it sits in
-        bool cwd_noted = false;
-        for (json::Value const& note: member_array(cwd.structured, "unresolved")) {
-            cwd_noted = cwd_noted ||
-                        note.as_string().find("`lython_mcp_cwd_module` was not found") !=
-                        std::string::npos;
-        }
-        REQUIRE(cwd_noted);
-
-        fs::remove(link);
-        fs::remove(out);
-        fs::remove(here + "/lython_mcp_cwd_module.py");
-        fs::remove_all(root);
-    }
-
-    SECTION("the imports of the index are looked up in the root and in the import paths") {
-        // a root of its own with a package in a subdirectory: `pkg/inner.py` is imported by
-        // `pkg/outer.py`, and the server was started in another directory
-        std::string root = scratch_root("lython_mcp_tool_import_paths");
-        fs::create_directories(fs::path(root) / "pkg");
-        write_file(root + "/pkg/inner.py", "INNER = 1\n");
-        write_file(root + "/pkg/outer.py", "import pkg.inner\n\nuse = pkg.inner.INNER\n");
-
-        // the extra import path of the server (`lython mcp --path`): a module of it is read
-        std::string extra = scratch_root("lython_mcp_tool_import_extra");
-        write_file(extra + "/extra.py", "EXTRA = 1\n");
-        write_file(root + "/uses_extra.py", "import extra\n\nuse = extra.EXTRA\n");
-
-        Workspace workspace(root);
-        workspace.add_import_path(extra);
-
-        ToolResult result = tool_find_definition(
-                workspace, json::parse(R"({"file": "pkg/outer.py", "symbol": "INNER"})"));
-        REQUIRE_FALSE(result.is_error);
-        json::Array const& definitions = member_array(result.structured, "definitions");
-        REQUIRE(definitions.size() == 1);
-        REQUIRE(member_text(definitions[0], "name") == "INNER");
-
-        ToolResult path = tool_find_definition(
-                workspace, json::parse(R"({"file": "uses_extra.py", "symbol": "EXTRA"})"));
-        REQUIRE_FALSE(path.is_error);
-        json::Array const& extra_definitions = member_array(path.structured, "definitions");
-        REQUIRE(extra_definitions.size() == 1);
-        REQUIRE(member_text(extra_definitions[0], "name") == "EXTRA");
-
-        fs::remove_all(root);
-        fs::remove_all(extra);
+        REQUIRE(missing.summary.find("'file'") != std::string::npos);
     }
 }
 
@@ -1305,20 +1230,35 @@ TEST_CASE("MCP_tool_type_of") {
         REQUIRE(comment.summary == "no name at that position");
     }
 
-    SECTION("a file that did not parse is an isError result") {
-        ToolResult result = tool_type_of(workspace, json::parse(
-                                             R"({"file": "syntax.py", "line": 3, "col": 11})"));
-        REQUIRE(result.is_error);
-        REQUIRE(result.summary.find("the file has syntax errors, its names have no type") !=
-                std::string::npos);
-        // the first record of the parser says why
-        REQUIRE(result.summary.find("SyntaxError") != std::string::npos);
+    SECTION("a file that parsed with errors answers with error: true") {
+        // a file of its own: the parser stopped at the `:` of line 2 and kept the statement it had
+        // read before it, so the file is indexed and answered. Sema never ran on it, so the type it
+        // did not record is "unknown" and the document says the file is partial
+        std::string root = scratch_root("lython_mcp_type_of_partial");
+        write_file(root + "/partial.py", "x = 1\ndef broken(:\n    pass\n");
 
-        // the same for a symbol of that file
-        ToolResult symbol = tool_type_of(workspace, json::parse(
-                                              R"({"file": "syntax.py", "symbol": "broken"})"));
-        REQUIRE(symbol.is_error);
-        REQUIRE(symbol.summary.find("the file has syntax errors") != std::string::npos);
+        Workspace partial(root);
+        ToolResult result = tool_type_of(partial, json::parse(
+                                             R"({"file": "partial.py", "line": 1, "col": 0})"));
+        REQUIRE_FALSE(result.is_error);
+        REQUIRE(member_text(result.structured, "file") == "partial.py");
+        REQUIRE(member_text(result.structured, "symbol") == "x");
+        REQUIRE(member_text(result.structured, "type") == "unknown");
+        REQUIRE(result.structured.find("error")->as_bool());
+
+        // the same file through `find_references`: the index of it is partial too
+        ToolResult references = tool_find_references(partial, json::parse(
+                                                        R"({"file": "partial.py", "symbol": "x"})"));
+        REQUIRE_FALSE(references.is_error);
+        REQUIRE(references.structured.find("error")->as_bool());
+
+        fs::remove_all(root);
+
+        // a file that parsed cleanly carries no such flag
+        ToolResult clean = tool_type_of(workspace, json::parse(
+                                            R"({"file": "pkg/mod.py", "line": 48, "col": 0})"));
+        REQUIRE_FALSE(clean.is_error);
+        REQUIRE(clean.structured.find("error") == nullptr);
     }
 
     SECTION("the parameters") {
@@ -1359,5 +1299,642 @@ TEST_CASE("MCP_tool_type_of") {
         json::Value failed = call(R"({"symbol": "nope.nope"})");
         REQUIRE(failed.find("isError")->as_bool());
         REQUIRE(member_text(failed.find("content")->as_array()[0], "text") == "unknown symbol: nope.nope");
+    }
+}
+
+TEST_CASE("MCP_usage_tracing_tools") {
+    outlog().disable_all();
+
+    // the fixture of tests/mcp/proj/pkg/mod.py: `use` calls `top`, `C.m` is a method of the class
+    Workspace workspace(fixture_root());
+
+    // the document of one call, as `tool_call` writes it
+    auto query = [&](Workspace& on, std::string const& name, std::string const& arguments) {
+        json::Value answer = tool_call(on, json::parse(
+                                         R"({"name": ")" + name + R"(", "arguments": )" + arguments + "}"));
+        REQUIRE(answer.find("isError")->as_bool() == false);
+        return *answer.find("structuredContent");
+    };
+
+    SECTION("confined to the root; a file that parsed with errors answers with `error: true`") {
+        // a path outside the root is refused by the workspace, as every other tool refuses it
+        ToolResult outside = tool_call_paths(workspace, json::parse(
+                                                  R"({"file": "/etc/passwd", "from": "a", "to": "b"})"));
+        REQUIRE(outside.is_error);
+        REQUIRE(outside.summary.find("outside the workspace") != std::string::npos);
+
+        // a file that is not there is a read error, not a protocol error
+        ToolResult missing = tool_find_references(workspace,
+                                                  json::parse(R"({"file": "nope.py", "symbol": "x"})"));
+        REQUIRE(missing.is_error);
+        REQUIRE(missing.summary.find("cannot stat") != std::string::npos);
+
+        // a file that parsed with errors is indexed too: the answer is not an isError result, it
+        // carries "error": true. The fixture of tests/mcp/proj/syntax.py: the parser stopped at
+        // the `:` of line 3, so the module it kept has no body and the symbol table of the index
+        // is empty -- the file is answered for, it is not dropped.
+        //
+        // The flag is the one of the index of the call (`partial`), and every usage tracing tool
+        // reads it: the case below asks each of the six tools for a symbol of that file, so a tool
+        // that answers without the flag of the file it read fails here.
+        std::string const syntax_root = scratch_root("lython_mcp_syntax_error");
+        write_file(syntax_root + "/syntax.py",
+                   "x = 1\n\n\n"
+                   "def broken(:\n"
+                   "    pass\n"
+                   "\n"
+                   "def caller():\n"
+                   "    return x\n");
+
+        Workspace partial(syntax_root);
+        // the file is indexed, and the answer of the call is not an error result
+        std::unique_ptr<tooling::SourceIndex> indexed = partial.index("syntax.py");
+        REQUIRE(indexed != nullptr);
+        REQUIRE(indexed->entry() != nullptr);
+        REQUIRE(indexed->entry()->error);
+        // the records of the parser are still in the diagnostics of the index: the file is indexed
+        // with its errors, it is not dropped
+        REQUIRE(codes_of(indexed->diagnostics()) == std::vector<std::string>{"E-syntax"});
+
+        // every tool answers the file with the flag, and none of them fails on it
+        ToolResult references = tool_find_references(partial, json::parse(
+                                                        R"({"file": "syntax.py", "symbol": "x"})"));
+        REQUIRE_FALSE(references.is_error);
+        REQUIRE(error_flag(references.structured));
+        REQUIRE(member_array(references.structured, "definitions").size() == 1);
+
+        ToolResult definition = tool_find_definition(partial, json::parse(
+                                                         R"({"file": "syntax.py", "symbol": "x"})"));
+        REQUIRE_FALSE(definition.is_error);
+        REQUIRE(error_flag(definition.structured));
+
+        ToolResult callers = tool_callers(partial, json::parse(
+                                               R"({"file": "syntax.py", "function": "caller"})"));
+        REQUIRE_FALSE(callers.is_error);
+        REQUIRE(error_flag(callers.structured));
+
+        ToolResult callees = tool_callees(partial, json::parse(
+                                               R"({"file": "syntax.py", "function": "caller"})"));
+        REQUIRE_FALSE(callees.is_error);
+        REQUIRE(error_flag(callees.structured));
+
+        ToolResult paths = tool_call_paths(partial, json::parse(
+                                                R"({"file": "syntax.py", "from": "caller", "to": "x"})"));
+        REQUIRE_FALSE(paths.is_error);
+        REQUIRE(error_flag(paths.structured));
+
+        ToolResult unused = tool_unused(partial, json::parse(R"({"file": "syntax.py"})"));
+        REQUIRE_FALSE(unused.is_error);
+        REQUIRE(error_flag(unused.structured));
+
+        // the same through `tool_call`: the flag is on the structured content of the call
+        json::Value called = tool_call(partial, json::parse(
+                                              R"({"name": "find_references", "arguments":
+                                                 {"file": "syntax.py", "symbol": "x"}})"));
+        REQUIRE(called.find("isError")->as_bool() == false);
+        REQUIRE(error_flag(*called.find("structuredContent")));
+
+        fs::remove_all(syntax_root);
+
+        // a file that parsed cleanly carries no such flag
+        json::Value clean = query(workspace, "find_references", R"({"file": "pkg/mod.py", "symbol": "top"})");
+        REQUIRE(clean.find("error") == nullptr);
+
+        // the imports of the index are looked up in the root and nowhere else: the working directory
+        // of the process is not an import path, so an import of a file of the root is answered by the
+        // module of the root and not by the file of that name the process runs beside. The root of
+        // the case holds `escapes.py`, which imports `leak`; the root holds `leak.py` too, and the
+        // same module is written one level up, outside the root, with another value: the import must
+        // read the one of the root
+        std::string const root = scratch_root("lython_mcp_confinement");
+        write_file(root + "/escapes.py", "import leak\n\n\ndef use():\n    return leak.value\n");
+        write_file(root + "/leak.py", "value = 1\n");
+        write_file((fs::path(root) / ".." / "leak.py").generic_string(), "value = 2\n");
+        // a file of a subdirectory imports the module that sits beside it
+        fs::create_directories(fs::path(root) / "sub");
+        write_file(root + "/sub/b.py", "import sibling\n\n\ndef use():\n    return sibling.value\n");
+        write_file(root + "/sub/sibling.py", "value = 3\n");
+
+        // the root as the disk sees it: the paths of the answers are the canonical ones
+        std::string const base = canonical(root);
+
+        Workspace confined(root);
+        std::unique_ptr<tooling::SourceIndex> index = confined.index("escapes.py");
+        REQUIRE(index != nullptr);
+        // the module of the root is the one the import reads: the definition of the name is the one
+        // the root holds, and nothing of the query is left unresolved
+        json::Value imported = query(confined, "find_references",
+                                     R"({"file": "escapes.py", "symbol": "leak"})");
+        json::Array const& definitions = member_array(imported, "definitions");
+        REQUIRE(definitions.size() == 1);
+        // the file of the definition is the module of the root, exactly: the one written one level
+        // up holds the same name, so a test that only looked for "leak.py" would pass on it too
+        REQUIRE(member_text(definitions[0], "file") == base + "/leak.py");
+        REQUIRE(member_array(imported, "unresolved").empty());
+        // and the source the index answers with is the one of the root: the use is on the line the
+        // file of the root writes, not on one of the module outside it
+        REQUIRE(member_array(imported, "uses").size() >= 1);
+        REQUIRE(member_text(member_array(imported, "uses")[0], "line") == "    return leak.value");
+        // the modules the index read are the ones of the root: every path is the root or sits under
+        // it, and the module of the root is among them
+        bool from_root = false;
+        for (tooling::ModuleSource* source: index->modules()) {
+            std::string const file(source->file.c_str());
+            from_root = from_root || file == base + "/leak.py";
+            REQUIRE((file == base + "/escapes.py" || file == base + "/leak.py"));
+        }
+        REQUIRE(from_root);
+
+        // the module a file of a subdirectory imports beside it is found in that subdirectory: the
+        // lookup is in the directory of the entry file, not in its parent
+        std::unique_ptr<tooling::SourceIndex> nested = confined.index("sub/b.py");
+        REQUIRE(nested != nullptr);
+        json::Value sibling = query(confined, "find_references",
+                                    R"({"file": "sub/b.py", "symbol": "sibling"})");
+        // the definition of the import is the module of the subdirectory, exactly: looked up in the
+        // parent of the entry directory (what the index used to do) it would be the file one level
+        // up, and looked up nowhere it would not be there at all
+        for (json::Value const& definition: member_array(sibling, "definitions")) {
+            REQUIRE(member_text(definition, "file") == base + "/sub/sibling.py");
+        }
+        bool sibling_read = false;
+        for (tooling::ModuleSource* source: nested->modules()) {
+            std::string const file(source->file.c_str());
+            REQUIRE((file == base + "/sub/b.py" || file == base + "/sub/sibling.py"));
+            sibling_read = sibling_read || std::string(source->file.c_str()) == base + "/sub/sibling.py";
+        }
+        REQUIRE(sibling_read);
+
+        // a symbolic link inside the root that points out of it is refused, and no import reads the
+        // file it points to: the index is built out of the confined path, the same one the analysis
+        // read
+        fs::path out_link = fs::temp_directory_path() / "lython_mcp_linked_out.py";
+        fs::remove(out_link);
+        write_file(out_link.generic_string(), "secret_link = 1\n");
+        fs::remove(fs::path(root) / "linked.py");
+        fs::create_symlink(out_link, fs::path(root) / "linked.py");
+
+        ToolResult linked = tool_outline(confined, json::parse(R"({"file": "linked.py"})"));
+        REQUIRE(linked.is_error);
+        REQUIRE(linked.summary.find("outside the workspace") != std::string::npos);
+
+        // the import of the link is a module that is not found: the link leads out of the root, so
+        // neither the index of the usage tracing tools nor the analysis of the cache reads the file
+        // it points to, and nothing of its content is answered
+        write_file(out_link.generic_string(), "def secret_link(token: int) -> int:\n    return token\n");
+        write_file(root + "/through.py",
+                   "import linked\n\n\ndef use():\n    return linked.secret_link(1)\n");
+
+        ToolResult import_link = tool_find_references(confined, json::parse(
+                                                          R"({"file": "through.py", "symbol": "linked"})"));
+        REQUIRE_FALSE(import_link.is_error);
+        // the name of the outside definition is answered nowhere in the document of the query
+        REQUIRE(json::dump(import_link.structured).find("secret_link") == std::string::npos);
+        for (json::Value const& definition: member_array(import_link.structured, "definitions")) {
+            std::string const file = member_text(definition, "file");
+            REQUIRE((file == base + "/through.py" || file == base + "/linked.py"));
+        }
+
+        ToolResult definition_link = tool_find_definition(confined, json::parse(
+                                                              R"({"file": "through.py", "symbol": "linked"})"));
+        REQUIRE_FALSE(definition_link.is_error);
+        REQUIRE(json::dump(definition_link.structured).find("secret_link") == std::string::npos);
+
+        // `callees` of `use`: the call it makes is one the index could not resolve -- the module of
+        // the link is not there, so the index has no definition to point at. The signature of the
+        // definition the link points to is answered nowhere, and the notes of the answer say that
+        // the module was not found
+        ToolResult callees_link = tool_callees(confined, json::parse(
+                                                   R"({"file": "through.py", "function": "use"})"));
+        REQUIRE_FALSE(callees_link.is_error);
+        REQUIRE(json::dump(callees_link.structured).find("secret_link(token: int) -> int") ==
+                std::string::npos);
+        bool note = false;
+        for (json::Value const& entry: member_array(callees_link.structured, "unresolved")) {
+            REQUIRE(entry.is_string());
+            note = note || std::string(entry.as_string().c_str()).find("`linked` was not found") !=
+                               std::string::npos;
+        }
+        REQUIRE_FALSE(json::dump(callees_link.structured).empty());
+        REQUIRE(note);
+
+        // the index read the file of the root and nothing else: the link is not a module of it
+        std::unique_ptr<tooling::SourceIndex> through = confined.index("through.py");
+        REQUIRE(through != nullptr);
+        for (tooling::ModuleSource* source: through->modules()) {
+            REQUIRE(std::string(source->file.c_str()) == base + "/through.py");
+        }
+        // and the module is not in its symbol table either: the definition of the name is the
+        // import statement of the file of the root, never a definition of the module outside it
+        std::string const link_target = canonical((fs::temp_directory_path() /
+                                                   "lython_mcp_linked_out.py")
+                                                      .generic_string());
+        for (auto const& entry: through->symbols()) {
+            REQUIRE(std::string(entry.second.file.c_str()) != link_target);
+        }
+
+        // and the analysis of the cache reports the import as not found: sema did not read the link
+        // either (a module it read would have typed `linked` as a module and left no record)
+        FileAnalysis const& linked_analysis = confined.file("through.py");
+        REQUIRE(linked_analysis.ok());
+        REQUIRE(codes_of(linked_analysis.diagnostics) ==
+                std::vector<std::string>{"E-import-module-not-found"});
+
+        // the same through a symlinked directory: the package of the root is a link to a directory
+        // outside it, and `lnkdir.secret_dir` is not answered
+        fs::path out_dir = fs::temp_directory_path() / "lython_mcp_outside_dir";
+        fs::remove_all(out_dir);
+        fs::create_directories(out_dir);
+        write_file((out_dir / "__init__.py").generic_string(), "def secret_dir() -> int:\n    return 1\n");
+        fs::remove_all(fs::path(root) / "lnkdir");
+        fs::create_symlink(out_dir, fs::path(root) / "lnkdir");
+        write_file(root + "/via_dir.py", "import lnkdir\n\n\ndef use():\n    return lnkdir.secret_dir()\n");
+
+        // the qualified name of a module outside the root is not in the symbol table of the index
+        // either: the suffix match of `find_definition` answers the name `secret_dir` of the file
+        // of the root only, never the definition of the module the link points to
+        ToolResult dir_definition = tool_find_definition(confined, json::parse(
+                                                             R"({"file": "via_dir.py", "symbol": "lnkdir.secret_dir"})"));
+        REQUIRE_FALSE(dir_definition.is_error);
+        for (json::Value const& entry: member_array(dir_definition.structured, "definitions")) {
+            REQUIRE(member_text(entry, "file").find("lython_mcp_outside_dir") == std::string::npos);
+        }
+
+        std::unique_ptr<tooling::SourceIndex> via_dir = confined.index("via_dir.py");
+        REQUIRE(via_dir != nullptr);
+        for (tooling::ModuleSource* source: via_dir->modules()) {
+            REQUIRE(std::string(source->file.c_str()) == base + "/via_dir.py");
+        }
+        FileAnalysis const& dir_analysis = confined.file("via_dir.py");
+        REQUIRE(dir_analysis.ok());
+        REQUIRE(codes_of(dir_analysis.diagnostics) ==
+                std::vector<std::string>{"E-import-module-not-found"});
+
+        fs::remove(fs::path(root) / "lnkdir");
+        fs::remove_all(out_dir);
+        fs::remove(fs::path(root) / "linked.py");
+        fs::remove(out_link);
+
+        fs::remove_all(root);
+        fs::remove(fs::path(root) / ".." / "leak.py");
+    }
+
+    SECTION("the working directory of the process is not an import path") {
+        // the leak this section pins: `ImportLib::lookup_module` searches the working directory
+        // first (python's own rule, `ImportLib::search_cwd`), and the analyses of the workspace go
+        // through that library. The server turns the search off in its constructor, so a module of
+        // the directory the process happens to run in is never answered for a file of the root
+        std::string root = scratch_root("lython_mcp_cwd");
+        std::string cwd  = scratch_root("lython_mcp_cwd_proc");
+        write_file(root + "/escapes.py", "import leak\n\n\ndef use():\n    return leak.value\n");
+        write_file(root + "/leak.py", "value = 1\n");
+        write_file(cwd + "/leak.py", "value = 2\n");
+
+        // the process runs beside the module the root does not hold
+        fs::current_path(cwd);
+        Workspace confined(root);
+        std::unique_ptr<tooling::SourceIndex> index = confined.index("escapes.py");
+        REQUIRE(index != nullptr);
+        std::string const base = canonical(root);
+        bool           from_root = false;
+        for (tooling::ModuleSource* source: index->modules()) {
+            std::string const file(source->file.c_str());
+            from_root = from_root || file == base + "/leak.py";
+            REQUIRE((file == base + "/escapes.py" || file == base + "/leak.py"));
+        }
+        REQUIRE(from_root);
+
+        json::Value imported = query(confined, "find_references",
+                                     R"({"file": "escapes.py", "symbol": "leak"})");
+        json::Array const& definitions = member_array(imported, "definitions");
+        REQUIRE(definitions.size() == 1);
+        REQUIRE(member_text(definitions[0], "file") == base + "/leak.py");
+        REQUIRE(member_array(imported, "unresolved").empty());
+        REQUIRE(member_array(imported, "uses").size() >= 1);
+        REQUIRE(member_text(member_array(imported, "uses")[0], "line") == "    return leak.value");
+
+        fs::current_path(fs::temp_directory_path());
+        fs::remove_all(root);
+        fs::remove_all(cwd);
+    }
+
+    SECTION("a root reached through a link is looked up under its target") {
+        // the root of the case is a symbolic link to a directory beside it: the paths of the
+        // answers are the canonical ones, so an import of a file of the root is answered by the
+        // module of the target and not by the file of the link
+        std::string const real = scratch_root("lython_mcp_link_root");
+        std::string const link = scratch_root("lython_mcp_link_name");
+        write_file(real + "/escapes.py", "import leak\n\n\ndef use():\n    return leak.value\n");
+        write_file(real + "/leak.py", "value = 1\n");
+        fs::create_symlink(fs::path(real), fs::path(link) / "inner");
+
+        Workspace confined(link + "/inner");
+        std::unique_ptr<tooling::SourceIndex> index = confined.index("escapes.py");
+        REQUIRE(index != nullptr);
+        std::string const base = canonical(real);
+        bool           from_root = false;
+        for (tooling::ModuleSource* source: index->modules()) {
+            std::string const file(source->file.c_str());
+            from_root = from_root || file == base + "/leak.py";
+            REQUIRE((file == base + "/escapes.py" || file == base + "/leak.py"));
+        }
+        REQUIRE(from_root);
+
+        json::Value imported = query(confined, "find_references",
+                                     R"({"file": "escapes.py", "symbol": "leak"})");
+        REQUIRE(member_array(imported, "definitions").size() >= 1);
+        REQUIRE(member_text(member_array(imported, "definitions")[0], "file") == base + "/leak.py");
+        REQUIRE(member_array(imported, "unresolved").empty());
+
+        fs::remove_all(real);
+        fs::remove_all(link);
+    }
+
+    SECTION("the working directory of the process is not an import path of the cache either") {
+        // the same leak through the analysis cache: `Workspace::file` reads a file through
+        // `ImportLib`, whose `lookup_module` searches the working directory first. The server turns
+        // that search off once, in the constructor of the workspace, so a module of the directory
+        // the process runs in is not answered for a file of the root
+        std::string root = scratch_root("lython_mcp_cache_cwd");
+        std::string cwd  = scratch_root("lython_mcp_cache_cwd_proc");
+        write_file(root + "/uses.py", "import leak\n\n\ndef use():\n    return leak.value\n");
+        write_file(root + "/leak.py", "value = 1\n");
+        write_file(cwd + "/leak.py", "value = 2\n");
+
+        fs::current_path(cwd);
+        Workspace confined(root);
+        FileAnalysis const& analysis = confined.file("uses.py");
+        REQUIRE(analysis.ok());
+        REQUIRE(analysis.parsed);
+        // the analysis is the one of the file of the root, and sema resolved its import: the
+        // module the analyser read is the one of the root, not the one of the working directory
+        std::unique_ptr<tooling::SourceIndex> index = confined.index("uses.py");
+        REQUIRE(index != nullptr);
+        std::string const base = canonical(root);
+        bool           from_root = false;
+        for (tooling::ModuleSource* source: index->modules()) {
+            std::string const file(source->file.c_str());
+            from_root = from_root || file == base + "/leak.py";
+            REQUIRE((file == base + "/uses.py" || file == base + "/leak.py"));
+        }
+        REQUIRE(from_root);
+
+        json::Value imported = query(confined, "find_references",
+                                     R"({"file": "uses.py", "symbol": "leak"})");
+        REQUIRE(member_array(imported, "definitions").size() >= 1);
+        REQUIRE(member_text(member_array(imported, "definitions")[0], "file") == base + "/leak.py");
+        REQUIRE(member_array(imported, "unresolved").empty());
+        REQUIRE(member_array(imported, "uses").size() >= 1);
+        REQUIRE(member_text(member_array(imported, "uses")[0], "line") == "    return leak.value");
+
+        // the same leak the reviewer reproduced through the analysis of the cache, with the module
+        // of the working directory holding a name the root does not: the analysis of the file of the
+        // root is answered by the module of the root -- the import of it is not a record, and the
+        // name it binds is the module of the root, not the one of unknown content the module of the
+        // working directory would have left
+        write_file(cwd + "/leak.py", "value = 2\nnope = 1\n");
+        write_file(root + "/other.py",
+                   "import leak\n\n\ndef use():\n    return leak.value\n\n\ndef g():\n    return leak\n");
+        FileAnalysis const& cache = confined.file("other.py");
+        REQUIRE(cache.ok());
+        REQUIRE(cache.parsed);
+        REQUIRE(codes_of(cache.diagnostics).empty());
+        ToolResult type_of_module = tool_type_of(
+                confined, json::parse(R"({"file": "other.py", "line": 5, "col": 11})"));
+        REQUIRE_FALSE(type_of_module.is_error);
+        REQUIRE(member_text(type_of_module.structured, "type") == "Module");
+
+        fs::current_path(fs::temp_directory_path());
+        fs::remove_all(root);
+        fs::remove_all(cwd);
+    }
+
+    SECTION("an extra import path outside the root is read, and nothing else is") {
+        // the server gives the modules of `--path` to the imports beside the root: a module of that
+        // directory is read by the analysis of the cache and by the index of the tools, while a
+        // module of a directory that is neither the root nor a `--path` is not. The confinement is
+        // to ANY of the given directories (`ImportLib::allows_file`, `confined_file`), not to every
+        // one of them: a rule that required all of them would refuse every module of a `--path`
+        // directory outside the root
+        std::string const root = scratch_root("lython_mcp_extra_path_root");
+        std::string const extra = scratch_root("lython_mcp_extra_path_dir");
+        std::string const other = scratch_root("lython_mcp_extra_path_other");
+        write_file(root + "/b.py", "import helper\n\n\ndef use():\n    return helper.helper_fn()\n");
+        write_file(extra + "/helper.py", "def helper_fn() -> int:\n    return 1\n");
+        write_file(other + "/stray.py", "def stray_fn() -> int:\n    return 9\n");
+        std::string const base = canonical(root);
+        std::string const helper_file = canonical(extra + "/helper.py");
+
+        // the paths and the roots of the cache of the process before this case: the extra import
+        // paths are given to that singleton, and the case after this one must not be confined to
+        // them (the constructor of a workspace drops the confined directories of the ones before
+        // it, it does not drop the paths)
+        std::vector<std::string> paths_before;
+        std::vector<std::string> roots_before;
+        for (String const& path: ImportLib::instance()->paths()) {
+            paths_before.push_back(std::string(path.c_str()));
+        }
+        for (std::string const& held: ImportLib::instance()->confined_roots()) {
+            roots_before.push_back(held);
+        }
+
+        Workspace confined(root);
+        confined.add_import_path(extra);
+
+        // the analysis of the cache: sema read the module of the extra path, so the import is not a
+        // record and the name it binds is a module
+        FileAnalysis const& analysis = confined.file("b.py");
+        REQUIRE(analysis.ok());
+        REQUIRE(analysis.parsed);
+        REQUIRE(codes_of(analysis.diagnostics).empty());
+        ToolResult typed = tool_type_of(confined, json::parse(R"({"file": "b.py", "line": 5, "col": 11})"));
+        REQUIRE_FALSE(typed.is_error);
+        REQUIRE(member_text(typed.structured, "type") == "Module");
+
+        // and the index of the tools reads the same file: the definition of the call is the one the
+        // extra path holds, with its signature and its range
+        json::Value callees = query(confined, "callees", R"({"file": "b.py", "function": "use"})");
+        json::Array const& answered = member_array(callees, "callees");
+        REQUIRE(answered.size() == 1);
+        REQUIRE(member_text(answered[0], "name") == "helper_fn");
+        REQUIRE(member_text(answered[0], "signature") == "def helper_fn() -> int");
+        REQUIRE(member_text(answered[0], "file") == helper_file);
+        REQUIRE(member_array(callees, "unresolved").empty());
+
+        std::unique_ptr<tooling::SourceIndex> index = confined.index("b.py");
+        REQUIRE(index != nullptr);
+        bool from_extra = false;
+        for (tooling::ModuleSource* source: index->modules()) {
+            std::string const file(source->file.c_str());
+            REQUIRE((file == base + "/b.py" || file == helper_file));
+            from_extra = from_extra || file == helper_file;
+        }
+        REQUIRE(from_extra);
+
+        // a module of a directory that is neither the root nor a `--path` is not read: the import
+        // of it is a module the server did not find, as one that is not there at all
+        write_file(root + "/c.py", "import stray\n\n\ndef use():\n    return stray.stray_fn()\n");
+        FileAnalysis const& refused = confined.file("c.py");
+        REQUIRE(refused.ok());
+        REQUIRE(codes_of(refused.diagnostics) == std::vector<std::string>{"E-import-module-not-found"});
+        ToolResult stray = tool_callees(confined, json::parse(R"({"file": "c.py", "function": "use"})"));
+        REQUIRE_FALSE(stray.is_error);
+        REQUIRE(member_array(stray.structured, "callees").empty());
+
+        // the paths and the roots of the cache are handed back before this case ends
+        ImportLib& cache = *ImportLib::instance();
+        cache.confined_to = Array<std::string>();
+        for (std::string const& kept: roots_before) {
+            cache.confined_to.push_back(kept);
+        }
+        Array<String> given = cache.paths();
+        for (std::size_t count = given.size(); count > paths_before.size(); --count) {
+            cache.remove_path(given[count - 1]);
+        }
+
+        fs::remove_all(root);
+        fs::remove_all(extra);
+        fs::remove_all(other);
+    }
+
+    SECTION("the source line of a use is bounded to 200 code points") {
+        // the fixture of tests/mcp/proj/long_line.py: one line of 311 code points -- the 15 of the
+        // call and of the comment it opens in ASCII, the 296 after it two bytes each (607 bytes in
+        // all). The bound counts code points and cuts on a code point boundary, so the answer holds
+        // 200 code points and "...": 203 UTF-8 code points and 388 bytes, not the 203 bytes a bound
+        // that counted bytes would have answered (200 + 3), which would leave the sequence the cut
+        // lands in half read. The file parses cleanly and imports nothing, so the fixture keeps its
+        // "2 error(s), 0 warning(s)" however many files it holds
+        json::Value answer = query(workspace, "find_references",
+                                   R"({"file": "long_line.py", "symbol": "wide"})");
+        json::Array const& uses = member_array(answer, "uses");
+        REQUIRE(uses.size() == 1);
+        // the file parses cleanly: the answer carries no `error` flag
+        REQUIRE(answer.find("error") == nullptr);
+        std::string const line = member_text(uses[0], "line");
+        REQUIRE(code_point_length(line) == 203);
+        REQUIRE(line.compare(0, 11, "    wide(1)") == 0);
+        // the answer holds the 200 code points of the line and the three bytes of "...": the first
+        // 15 code points are the ASCII of the call and of the comment it opens, the next 185 are
+        // two bytes each (370 bytes), then the three bytes of "..." -- 388 bytes in all, one byte
+        // more than a bound that counted bytes would have answered (200 + 3)
+        REQUIRE(line.size() == 15 + 185 * 2 + 3);
+        REQUIRE(line.compare(line.size() - 3, 3, "...") == 0);
+        // the cut landed on a code point boundary: the 200 code points before the "..." are whole
+        // code points (a cut inside a sequence would make `code_point_length` count the continuation
+        // bytes), and no sequence of the answer is left half read
+        REQUIRE(code_point_length(line.substr(0, line.size() - 3)) == 200);
+        // and the answer is the bound of the fixture itself, read back out of the file: the same
+        // three numbers as above, measured instead of written, so the fixture and the assertion
+        // cannot drift apart
+        std::ifstream fixture(fs::path(LY_MCP_FIXTURE) / "proj" / "long_line.py",
+                              std::ios::binary);
+        REQUIRE(fixture.good());
+        std::string const source = std::string(std::istreambuf_iterator<char>(fixture),
+                                               std::istreambuf_iterator<char>());
+        std::string const longest = longest_line(source);
+        REQUIRE(code_point_length(longest) == 311);
+        REQUIRE(longest.size() == 607);
+        REQUIRE(line == bounded_of(longest, 200));
+        // the line the index answers with is the source line itself: the bound is the only thing
+        // between it and the answer, so a line that is already short is answered verbatim
+        json::Value short_line = query(workspace, "find_references",
+                                       R"({"file": "pkg/mod.py", "symbol": "top"})");
+        REQUIRE(member_text(member_array(short_line, "uses")[0], "line") == "    top(v)");
+    }
+
+    SECTION("the queries answer what the index holds") {
+        json::Value definitions = query(workspace, "find_definition", R"({"file": "pkg/mod.py", "symbol": "C.m"})");
+        REQUIRE(member_text(member_array(definitions, "definitions")[0], "qualified_name") == "C.m");
+
+        json::Value references = query(workspace, "find_references", R"({"file": "pkg/mod.py", "symbol": "top"})");
+        REQUIRE(member_array(references, "definitions").size() == 1);
+        REQUIRE(member_array(references, "uses").size() == 1);
+        REQUIRE(member_text(member_array(references, "uses")[0], "kind") == "call");
+        REQUIRE(member_text(member_array(references, "uses")[0], "line") == "    top(v)");
+
+        json::Value callers = query(workspace, "callers", R"({"file": "pkg/mod.py", "function": "top"})");
+        REQUIRE(member_array(callers, "callers").size() == 1);
+        REQUIRE(member_text(member_array(callers, "callers")[0], "name") == "use");
+
+        json::Value callees = query(workspace, "callees", R"({"file": "pkg/mod.py", "function": "use"})");
+        REQUIRE(member_array(callees, "callees").size() == 1);
+        REQUIRE(member_text(member_array(callees, "callees")[0], "name") == "top");
+
+        json::Value paths = query(workspace, "call_paths",
+                                  R"({"file": "pkg/mod.py", "from": "<module>", "to": "top"})");
+        REQUIRE(member_array(paths, "paths").empty());
+
+        json::Value unused = query(workspace, "unused", R"({"file": "pkg/mod.py"})");
+        REQUIRE_FALSE(member_array(unused, "functions").empty());
+    }
+
+    SECTION("`truncated` says whether the answer stopped before it had read every entry") {
+        // a root of its own: seven functions, one of them called twice, none of them unused
+        std::string root = scratch_root("lython_mcp_truncated");
+        std::string text;
+        for (int i = 1; i <= 7; ++i) {
+            text += "def f" + std::to_string(i) + "():\n    return " + std::to_string(i) + "\n\n";
+        }
+        text += "def caller():\n    f1()\n    f1()\n    return 0\n";
+        write_file(root + "/many.py", text);
+
+        Workspace many(root);
+        json::Value every = query(many, "unused", R"({"file": "many.py"})");
+        std::size_t const total = every.find("total")->as_int();
+        REQUIRE(total == 7);  // the seven functions and `caller`: the import of the file is not
+                             // reported unused
+        REQUIRE_FALSE(every.find("truncated")->as_bool());
+        REQUIRE(member_array(every, "functions").size() == 7);
+
+        // one entry less than the answer holds: the query stopped before it had read them all
+        ToolResult cut_result = tool_unused(many, json::parse(
+            R"({"file": "many.py", "max_results": 6})"));
+        REQUIRE_FALSE(cut_result.is_error);
+        json::Value const& cut = cut_result.structured;
+        REQUIRE(cut.find("truncated")->as_bool());
+        REQUIRE(member_array(cut, "functions").size() == 6);
+        REQUIRE(cut.find("total")->as_int() == total);
+        REQUIRE(cut.find("max_results")->as_int() == 6);
+        // and the summary of the call says so too
+        REQUIRE(cut_result.summary.find("(truncated)") != std::string::npos);
+        REQUIRE(cut_result.summary.find("6 entries") != std::string::npos);
+
+        // the same limit on a query that holds fewer entries: nothing was cut
+        json::Value whole = query(many, "callers", R"({"file": "many.py", "function": "f1"})");
+        REQUIRE(member_array(whole, "callers").size() == 1);
+        REQUIRE_FALSE(whole.find("truncated")->as_bool());
+
+        fs::remove_all(root);
+    }
+
+    SECTION("the parameters") {
+        ToolResult none = tool_find_references(workspace, json::parse(R"({"file": "pkg/mod.py"})"));
+        REQUIRE(none.is_error);
+        REQUIRE(none.summary == "parameter 'symbol' is required");
+
+        ToolResult no_file = tool_unused(workspace, json::parse(R"({})"));
+        REQUIRE(no_file.is_error);
+        REQUIRE(no_file.summary == "parameter 'file' is required");
+
+        ToolResult depth = tool_callers(workspace, json::parse(
+                                               R"({"file": "pkg/mod.py", "function": "top", "depth": 9})"));
+        REQUIRE(depth.is_error);
+        REQUIRE(depth.summary.find("parameter 'depth' must be between 1 and 5") != std::string::npos);
+
+        ToolResult many = tool_unused(workspace, json::parse(
+                                             R"({"file": "pkg/mod.py", "max_results": 900})"));
+        REQUIRE(many.is_error);
+        REQUIRE(many.summary.find("parameter 'max_results' must be between 1 and 500") !=
+                std::string::npos);
+
+        ToolResult number = tool_find_definition(workspace,
+                                                 json::parse(R"({"file": "pkg/mod.py", "line": "x"})"));
+        REQUIRE(number.is_error);
+        REQUIRE(number.summary == "parameter 'line' must be an integer");
+
+        // an unknown tool is an isError result, not a protocol error
+        json::Value unknown = tool_call(workspace, json::parse(R"({"name": "nope"})"));
+        REQUIRE(unknown.find("isError")->as_bool());
     }
 }

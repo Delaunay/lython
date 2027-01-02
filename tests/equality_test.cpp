@@ -116,6 +116,7 @@ TEST_CASE("Equal_type_variable") {
     REQUIRE(def->type_params.size() == 1);
 
     SemanticAnalyser sema;
+    sema.options.mode = Mode::Lython;  // the `.ly` cases
     sema.exec(mod, 0);
     REQUIRE(sema.errors.empty());
 

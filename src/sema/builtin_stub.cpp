@@ -97,6 +97,15 @@ TypeExpr* make_object_type(const char* name, TypeExpr* param, Node* parent) {
     return sub;
 }
 
+// the `Any` marker: a new `Name` node (the marker of builtins.pyi itself is not shared: it is
+// the node of the stub's own AST)
+TypeExpr* make_any(Node* parent) {
+    Name* any = parent->new_object<Name>();
+    any->id   = StringRef("Any");
+    any->ctx  = ExprContext::Load;
+    return any;
+}
+
 TypeExpr* protocol_param(TypeExpr* type) {
     Subscript* sub = cast<Subscript>(type);
     if (sub == nullptr || protocol_name(type).empty()) {

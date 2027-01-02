@@ -26,6 +26,7 @@
 //
 
 #include <cstdint>
+#include <memory>
 #include <string>
 #include <unordered_map>
 
@@ -99,22 +100,25 @@ class Workspace
     // the root the paths are confined to and looked up in
     std::string const& root() const { return root_dir; }
 
+    // the root as the disk sees it: `weakly_canonical(root_dir)`, so a root reached through a link
+    // is confined and looked up under its target
+    std::string canonical_root() const;
+
     // the extra import path the server was given (`lython mcp --path`)
     void add_import_path(std::string const& path);
 
+    // the dial of the analyses of the workspace (docs/mode.rst): the mode, the features and the
+    // code overrides `lython mcp --mode`, `--feature`, `--enable-code`, `--disable-code` and the
+    // pyproject.toml of the root resolved. Set before the first analysis: an entry already cached
+    // keeps the options it was analysed with
+    AnalysisOptions options;
+
+    // the import paths the modules of the index are looked up in: the canonical root and every
+    // `--path` the server was given, in that order
+    std::vector<std::string> import_search() const;
+
     // the paths of every `.py` / `.ly` file of the root, sorted, as `diagnostics` walks them
     std::vector<std::string> python_files() const;
-
-    // the source index of the code query library over `path` and the modules it imports
-    // (src/tooling/module.h): the entry module is `path` of the root, the imports are looked up in
-    // the root and in the extra import paths of the server, and a module whose file is not under
-    // the root is not read (it is recorded as not found). The index owns its modules, so it is
-    // returned by pointer: one per request, never cached, freed by its caller
-    //
-    // Throws when `path` is outside the root or when the file cannot be read: the usage tracing
-    // tools answer an isError result out of it. A file that parsed with syntax errors is indexed
-    // too (sema never ran on it, so its symbol table holds the names its statements bind)
-    std::unique_ptr<tooling::SourceIndex> index(std::string const& path);
 
   private:
     struct Entry {
@@ -134,6 +138,19 @@ class Workspace
   public:
     SymbolIndex const& symbol_index(std::string const& path);
 
+    // the index of the usage tracing tools (src/tooling): one per request, never cached.
+    //
+    // The file the call names is parsed and analysed by the index itself (its own `ImportLib`, so
+    // the modules it reads are the modules of the index and the cache never frees them), its
+    // imports are loaded and its symbol table and call graph are built. The imports are looked up
+    // in the canonical root and in the extra import paths of the server (`--path`), never in the
+    // working directory of the process: an import of a file of the root cannot reach out of it.
+    //
+    // Throws when the workspace refuses the path (the message of the analysis) and when the module
+    // of the file could not be parsed at all. A file that parsed with syntax errors is indexed too
+    // (`ModuleSource::error` says the index is partial, the tools answer it with `"error": true`)
+    std::unique_ptr<tooling::SourceIndex> index(std::string const& path);
+
     // the symbol of `name` over the files of the workspace, matched on its trailing segments
     // (`C.m`, `mod.C.m` and `pkg.mod.C.m` find the same symbol). A name two files hold resolves
     // to the first one the workspace walked
@@ -145,18 +162,18 @@ class Workspace
     SymbolEntry const* resolve_symbol(std::string const& name, FileAnalysis const*& analysis);
 
   private:
-    // the directories the source indexes look their imports up in: the extra import paths of the
-    // server (`lython mcp --path`) and the root, canonically
-    std::vector<std::string> import_search() const;
 
     std::string root_dir;
-    // the extra import paths of the server, in the order they were added
-    std::vector<std::string> import_paths;
     std::unordered_map<std::string, Entry> entries;
+    // the extra import paths the server was given (`lython mcp --path`), the ones the index looks
+    // its imports up in beside the root
+    std::vector<std::string> import_dirs;
     // the index of every analysis that was indexed, keyed by the analysis it was built from
     // (a file analysed again gets a new analysis and a new index; the one of the analysis that
     // was freed is dropped here)
     std::unordered_map<FileAnalysis const*, std::unique_ptr<SymbolIndex>> indexes;
+    // the extra import paths of the workspace (`--path`, the `python-path` of pyproject.toml)
+    std::vector<std::string> import_paths;
 };
 
 }  // namespace mcp

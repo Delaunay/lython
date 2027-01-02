@@ -31,6 +31,30 @@ struct Pnt {
     Pnt add(Pnt* a) { return Pnt(x + a->x, y + a->y); }
 };
 
+// a member of a native class whose C++ type sema does not know: not a scalar of the metadata
+// (the switch of SemanticAnalyser::native_attribute maps i8..i64, u8..u64, f32, f64, bool), so
+// the attribute is of unknown type
+struct Tint {
+    int r;
+    int g;
+    int b;
+    // a member of a type sema does not know (not a builtin scalar type)
+    Pnt c;
+
+    Tint(int r = 0, int g = 0, int b = 0, Pnt c = Pnt(0, 0)): r(r), g(g), b(b), c(c) {}
+};
+
+template <>
+struct lython::meta::ReflectionTrait<Tint> {
+    static int register_members() {
+        lython::meta::register_member<&Tint::r>("r");
+        lython::meta::register_member<&Tint::g>("g");
+        lython::meta::register_member<&Tint::b>("b");
+        lython::meta::register_member<&Tint::c>("c");
+        return 1;
+    }
+};
+
 template <>
 struct lython::meta::ReflectionTrait<Pnt> {
     static int register_members() {
@@ -81,8 +105,9 @@ void make_native_module() {
 
         .klass<Pnt>("Point")
             .constructor<int, int>({"x", "y"})
+            // the fields are `int x; int y;`: the declared type is the one of the member
             .attribute<int>("x")
-            .attribute<float>("y")
+            .attribute<int>("y")
             .def<&Pnt::add>("add", "self", "b")
 
             // .method<decltype(&Pnt::add)>("add")
@@ -250,6 +275,8 @@ TEST_CASE("NativeModule_Ownership") {
         .def<&native_add>("add", "a", "b")
         .klass<Pnt>("Point")
             .constructor<int, int>({"x", "y"})
+            .attribute<int>("x")
+            .attribute<int>("y")
             .def<&Pnt::add>("add", "self", "b")
         .end();
 
@@ -271,6 +298,7 @@ TEST_CASE("NativeModule_Ownership") {
                                                       "from ownership_native_module import add\n"
                                                       "p = m.Point(1, 2)\n"
                                                       "v = p.add(1)\n"
+                                                      "n: i32 = p.x\n"
                                                       "s = add(1.0, 2.0)\n"
                                                       "xs: list[int] = [1, 2]\n"),
                                                sema,
@@ -281,9 +309,13 @@ TEST_CASE("NativeModule_Ownership") {
     report_foreign(reader_foreign);
     CHECK(reader_foreign.empty());
 
-    // the module is dropped from the cache and freed with the ImportLib that made it: the types of
-    // the program are read afterwards, while the program and its analysis are still there (a type
-    // that points into the AST of the native module is a heap-use-after-free under ASan here)
+    // `n: i32 = p.x`: the attribute of a native class is the member of its metadata, typed with
+    // the sema name of the C++ type of the member (the annotation of the program is checked)
+    BindingEntry const* n = sema->bindings.find(StringRef("n"));
+    REQUIRE(n != nullptr);
+    REQUIRE(n->type != nullptr);
+    CHECK(str(n->type) == String("i32"));
+
     for (StringRef bound: {StringRef("add"), StringRef("s")}) {
         BindingEntry const* entry = sema->bindings.find(bound);
         REQUIRE(entry != nullptr);
@@ -292,13 +324,16 @@ TEST_CASE("NativeModule_Ownership") {
         CHECK(!GCObject::owned_by(entry->type, mod));
     }
 
+    // the module is dropped from the cache and freed with the ImportLib that made it: the types of
+    // the program are read afterwards, while the program and its analysis are still there (a type
+    // that points into the AST of the native module is a heap-use-after-free under ASan here)
     REQUIRE(imported->remove_module(StringRef("ownership_native_module")));
     delete imported;
     imported = nullptr;
     mod      = nullptr;
     sema->importsys = nullptr;
 
-    for (StringRef bound: {StringRef("add"), StringRef("s"), StringRef("xs")}) {
+    for (StringRef bound: {StringRef("add"), StringRef("s"), StringRef("xs"), StringRef("n")}) {
         BindingEntry const* entry = sema->bindings.find(bound);
         REQUIRE(entry != nullptr);
         REQUIRE(entry->type != nullptr);
@@ -310,6 +345,187 @@ TEST_CASE("NativeModule_Ownership") {
 
     delete reader;
     delete sema;
+}
+
+// The methods a native class binds with `.def<&T::m>` are members of the class metadata too
+// (meta::register_member), so `getattr` finds them like the data members of the ReflectionTrait.
+// Building the same class twice does not register a method twice. The method is called through the
+// member the metadata registered (the tree evaluator does the same, TreeEvaluator::call_native).
+template <auto method>
+struct NativeMethodCall {
+    static Value call(void* obj, Array<Value>& args) {
+        Value bound = meta::ForwardAsValue<method>::fetch(obj);
+        if (!bound.is_valid<Function>()) {
+            return Value();
+        }
+        return bound.as<Function>()(nullptr, args);
+    }
+};
+
+TEST_CASE("NativeModule_Methods") {
+    ImportLib* imported = new ImportLib();
+    imported->add_to_path(test_modules_path());
+
+    NativeModuleBuilder nativemodule("method_native_module", *imported);
+    nativemodule.klass<Pnt>("Point").constructor<int, int>({"x", "y"}).def<&Pnt::add>("add", "self", "b").end();
+
+    meta::Property add = meta::member<Pnt>("add");
+    CHECK(add.name == "add");
+    CHECK(add.callable);
+
+    Pnt p(1, 2);
+    Value bound = add.getattr((void*)&p);
+    REQUIRE(bound.is_valid<Function>());
+
+    // the arguments of a method are the object first, then the arguments of the call
+    // (TreeEvaluator::call_native builds them the same way)
+    Pnt other(1, 2);
+    Array<Value> args{make_value<Pnt*>(&p), make_value<Pnt*>(&other)};
+    CHECK(bound.as<Function>()(&p, args).as<Pnt>().y == 4);
+
+    // the tree evaluator calls a native method through the member it registered
+    CHECK(NativeMethodCall<&Pnt::add>::call(&p, args).as<Pnt>().y == 4);
+
+    // the data members of the ReflectionTrait are still there, and `add` was not registered twice
+    CHECK(meta::member<Pnt>("x").name == "x");
+    int members = int(meta::classmeta<Pnt>().members.size());
+    NativeModuleBuilder again("method_native_module_again", *imported);
+    again.klass<Pnt>("Point").constructor<int, int>({"x", "y"}).def<&Pnt::add>("add", "self", "b").end();
+    CHECK(int(meta::classmeta<Pnt>().members.size()) == members);
+
+    delete imported;
+}
+
+// The attributes of a native class are the members of its metadata: the ones it does not have are
+// an AttributeError and the ones it has are typed with the sema name of the C++ type of the member
+TEST_CASE("NativeModule_Attributes") {
+    ImportLib* imported = new ImportLib();
+    imported->add_to_path(test_modules_path());
+
+    NativeModuleBuilder nativemodule("attribute_native_module", *imported);
+    nativemodule
+        .klass<Pnt>("Point")
+            .constructor<int, int>({"x", "y"})
+            .def<&Pnt::add>("add", "self", "b")
+        .end();
+    REQUIRE(imported->add_module("attribute_native_module", nativemodule.get_module()));
+
+    auto analyse = [&](String const& code, Array<String> const& expected) {
+        SECTION(code.c_str()) {
+            StringBuffer reader_buffer(code);
+            Lexer        lex(reader_buffer);
+            Parser       parser(lex);
+            Module*      reader = parser.parse_module();
+            REQUIRE(!parser.has_errors());
+
+            SemanticAnalyser* sema = new SemanticAnalyser(imported);
+            // the cases are the cases of a `.ly` file: lython mode, the one that reports every
+            // diagnostic (docs/mode.rst)
+            sema->options.mode = Mode::Lython;
+            sema->exec(reader, 0);
+
+            Array<String> reported;
+            for (auto& err: sema->errors) {
+                reported.push_back(err->what());
+            }
+            CHECK(reported.size() == expected.size());
+            for (std::size_t i = 0; i < reported.size() && i < expected.size(); i++) {
+                UNSCOPED_INFO(reported[i]);
+                CHECK(reported[i] == expected[i]);
+            }
+            delete reader;
+            delete sema;
+        }
+    };
+
+    // the name the native module binds is a class sema reads (a module imported with `as` binds
+    // the module itself, its attributes are not checked)
+    String const program("from attribute_native_module import Point\n"
+                         "p = Point(1, 2)\n");
+
+    // the members of the ReflectionTrait: `x` is an i32, `add` is a method of the class
+    analyse(program + "n: i32 = p.x\nn: i32 = p.y\nv = p.add(p)\n", {});
+    analyse(program + "z: str = p.x\n",
+            {"TypeError: expression `z` of type `str` is not compatible with expression `p.x` "
+             "of type `i32`"});
+    // the class does not declare it: an AttributeError, like any other class sema knows
+    analyse(program + "w = p.nope\n", {"AttributeError: 'Point' has no attribute 'nope'"});
+
+    delete imported;
+}
+
+// The number of nodes of an AST: sema must not add a node to a class of a module it does not own
+static int ast_node_count(GCObject const* node) {
+    int count = 1;
+    for (GCObject const* child: node->get_children()) {
+        count += ast_node_count(child);
+    }
+    return count;
+}
+
+// A native class of a member whose C++ type sema does not know: the attribute is of unknown type,
+// it is not an AttributeError. The analyses read the class of the module the builder owns and do
+// not write into it: its attribute table and its nodes are the ones the builder made.
+TEST_CASE("NativeModule_UnknownType") {
+    ImportLib* imported = new ImportLib();
+    imported->add_to_path(test_modules_path());
+
+    NativeModuleBuilder nativemodule("unknown_native_module", *imported);
+    nativemodule
+        .klass<Tint>("Tint")
+            .constructor<int, int, int, Pnt>({"r", "g", "b", "c"})
+        .end();
+    REQUIRE(imported->add_module("unknown_native_module", nativemodule.get_module()));
+
+    Module* mod = nativemodule.get_module();
+    ClassDef* tint = cast<ClassDef>(find(mod->body, StringRef("Tint")));
+    REQUIRE(tint != nullptr);
+    int const attributes = int(tint->attributes.size());
+    int const nodes      = ast_node_count(mod);
+
+    auto analyse = [&](String const& code, Array<String> const& expected) {
+        SECTION(code.c_str()) {
+            StringBuffer reader_buffer(code);
+            Lexer        lex(reader_buffer);
+            Parser       parser(lex);
+            Module*      reader = parser.parse_module();
+            REQUIRE(!parser.has_errors());
+
+            SemanticAnalyser* sema = new SemanticAnalyser(imported);
+            sema->exec(reader, 0);
+
+            Array<String> reported;
+            for (auto& err: sema->errors) {
+                reported.push_back(err->what());
+            }
+            CHECK(reported.size() == expected.size());
+            for (std::size_t i = 0; i < reported.size() && i < expected.size(); i++) {
+                UNSCOPED_INFO(reported[i]);
+                CHECK(reported[i] == expected[i]);
+            }
+            delete reader;
+            delete sema;
+        }
+    };
+
+    String const program("from unknown_native_module import Tint\n"
+                         "t = Tint(1, 2, 3, None)\n");
+
+    // the class has the member `r`, sema does not know the type of it: no error, and no type
+    analyse(program + "v = t.r\n", {});
+    analyse(program + "v: i32 = t.r\n", {});
+    // `c` is a member of a type sema does not know (a Pnt): the attribute is of unknown type, it
+    // is not an AttributeError and its type is not the one of the annotation
+    analyse(program + "v = t.c\n", {});
+    analyse(program + "v: i32 = t.c\n", {});
+    // the attribute the class does not have is still an AttributeError
+    analyse(program + "v = t.nope\n", {"AttributeError: 'Tint' has no attribute 'nope'"});
+
+    // sema read the class of the module it does not own: it did not write into it
+    CHECK(int(tint->attributes.size()) == attributes);
+    CHECK(ast_node_count(mod) == nodes);
+
+    delete imported;
 }
 
 TEST_CASE("VM_BinOp") { run_vm_testcases("VM_BinOp", get_test_cases("vm", "VM_BinOp")); }

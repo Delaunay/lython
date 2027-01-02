@@ -5,6 +5,23 @@ The AST as JSON
 JSON document, for the tools that refer to nodes across calls (TIDE, the MCP server, the wasm
 bundle). The text is the one of python's ``json.dumps`` (``src/json``).
 
+Three consumers ship it over the AST of a file:
+
+* ``lython lint --ast-json <file>`` writes the document of the module (``--ast-json-pretty`` the
+  same indented) and nothing else on stdout, so ``lython lint --ast-json a.py > a.json`` is the
+  whole output. A file that does not parse has no document: the error of the parser goes to stderr
+  and the run fails with 1. ``--ast-json`` and ``--json`` together are refused (the document is the
+  whole output, the diagnostics have nowhere to go): the run fails with 2;
+* ``ly.ast(code)`` in the wasm bundle (``{ok, output, error}``: ``output`` the text of the document,
+  empty and ``error`` the error of the parser when the code does not parse) and ``ly.ast_json(code)``,
+  the text of the same document and nothing else -- a string, or ``false`` when the code does not
+  parse. The playground shows ``ly.ast`` under the *AST JSON* button;
+* the ``ast`` tool of ``lython mcp`` (``{"file": ...}``, see :doc:`mcp`).
+
+The code of ``ly.ast`` and of the ``ast`` tool is parsed *and* analysed: sema writes the types onto
+the nodes the document reads, so a ``Name`` of the document holds its type. ``lython lint`` runs
+sema too; with ``--ast-json`` its diagnostics are only left out of the output.
+
 A node
 ------
 
@@ -34,7 +51,9 @@ member     what it is
 ========== ==================================================================================
 
 Every node of a kind has the same fields. A statement also has a ``comment`` field (the comment
-at the end of its line). The members only the passes use (sema's resolved operators, the lowering's
+at the end of its line); the export writes it for every statement, so a ``Comment`` holds it too
+(a ``Comment`` is an expression and holds the text of the comment in its own ``comment`` member,
+not a node there). The members only the passes use (sema's resolved operators, the lowering's
 names) are not written.
 
 The members that are not nodes (``Arg``, ``Arguments``, ``Keyword``, ``Alias``,
@@ -55,7 +74,11 @@ module) up (``NodeIds``, ``src/utilities/object.h``). What "stable" means:
 
 - an id is unique among the nodes of its module and the node keeps it for as long as it lives:
   moving it, copying its location or merging a display into another one does not change it;
-- the same source parsed again gives the same ids;
+- the same source parsed again gives the same ids. The sequence is per thread (one counter per
+  thread, no lock and no atomic in the allocation path), so the ids of one source never depend on
+  what another thread of the process parses at the same time;
+- an id is module-local: it is not a position, it is not unique across modules and it says nothing
+  about the code. Two modules parsed one after the other hold the same ids;
 - an edit of the source parsed again renumbers the nodes made after the edit (the ids are not
   positions, and not a hash of the code): a tool keeps the module to keep its ids;
 - id 0 is a node that does not come from the source: one made after the parse (sema, the
@@ -68,10 +91,11 @@ the block) took an id that is not in it.
 The import
 ----------
 
-``import_node`` / ``import_module`` / ``import_json`` / ``import_module_json`` (``src/ast_json.h``)
-read a document back into a tree. Every node of the document is made under the root it was given
-(``Node::new_object``): the nodes live as long as the tree of that root. ``import_module`` makes
-the module with ``new``, like ``Parser::parse_module``, and the caller owns it.
+``import_node`` / ``import_module`` / ``import_json`` / ``import_module_json`` /
+``import_module_into`` / ``import_module_into_json`` (``src/ast_json.h``) read a document back into
+a tree. Every node of the document is made under the root it was given (``Node::new_object``): the
+nodes live as long as the tree of that root. ``import_module`` makes the module with ``new``, like
+``Parser::parse_module``, and the caller owns it.
 
 The module of the document is the module ``import_module`` returns, and it is read into: no second
 ``Module`` is made under it. A module made under the module would hold the ``body`` of the document
@@ -101,18 +125,97 @@ member              what it is
                     ``false``: the member is ignored.
 =================== ========================================================================
 
-The kinds the import reads are the ones a program of one module holds: the expressions, the
-simple statements, the names, the literals and the helpers (an ``Arg``, a ``Keyword``, a
-``WithItem``, ...). Every other kind of ``KW_FOREACH_AST`` — the statements with a body (a def,
-a class, a loop, a ``with``, a ``try``, an ``import``), the patterns of a ``match`` and the type
-expressions sema makes — raises an ``AstJsonError`` naming the kind (they are part 2 of the
-ticket).
+The round-trip of every program of ``tests/rvm`` (``AstJson_Programs_RoundTrip`` in
+``tests/ast_json_test.cpp``) is the coverage that catches a ``read`` that forgot a field: the
+export writes a member back from the tree it was read into, so a member the import drops differs
+in the document of the imported tree. A program that nests deeper than the recursion limit is
+skipped (the import stops there, and the decoder of the document may stop first).
+
+The kinds the import reads are the kinds a program of one module holds: the expressions, every
+statement the parser makes (a def, a class, a loop, a ``with``, a ``try``, an ``import``, a
+``match``, an ``inline`` ``a; b``, a ``type X[T] = ...``), the patterns of a ``match``, the helpers
+(an ``Arg``, a ``Keyword``, an ``Alias``, a ``WithItem``, an ``ExceptHandler``, a ``MatchCase``, a
+``Decorator``, a ``Docstring``, a ``TypeParam``, a ``JoinedStr::Part``), the type expressions sema
+makes (``DictType``, ``ArrayType``, ``SetType``, ``TupleType``, ``Arrow``, ``ClassType``,
+``BuiltinType``, ``TypeVarType``) and the modules of an interactive session (``Interactive``,
+``Expression``, ``FunctionType``). What is left raises an ``AstJsonError`` naming the kind: the
+kinds the VM makes (``CondJump``, ``Jump``, ``VMStmt``, ``VMNativeFunction``).
+
+The ownership: the caller owns the tree. ``import_node`` makes every node of the document under the
+root it was given (``Node::new_object``), so the nodes live as long as that tree does and the caller
+owns it. ``import_module`` makes the module with ``new``, like ``Parser::parse_module``: the caller
+owns that module and deletes it, and its children go with it. A document the import does not read
+throws and the module it made is freed with the partial tree under it: nothing leaks.
+
+``import_module_into`` reads the document into a module of the tree the caller already owns: the
+import takes no ownership of it and returns that same pointer, so the caller keeps owning it and
+deletes it. There is no unique_ptr on that path, so there is nothing to release and nothing to free
+twice. The nodes the document makes are read into that module (its ``body`` is the body of the
+document), so the old body of ``into`` goes with the tree when the caller deletes it.
+
+The members the import does not read back
+-----------------------------------------
+
+The export writes the members the parser fills. The members only the passes use are not written and
+so are not read back: the sema types of the nodes (the ``Arrow`` of a ``FunctionDef``, the
+``ctor_t`` of a ``ClassDef``, the ``type`` of a ``Name`` and of a ``TupleExpr``, the
+``param_types`` of a def and of a class, the resolved operators of a ``BinOp``), the lowering
+members (the ``display_name`` and the ``store_as`` of a function, the ``annotation_scope`` flags),
+the ``native`` of a ``FunctionDef`` and the ``native_macro`` of a ``BuiltinType``, and the
+arguments an ``Arrow`` sema built (``names``, ``defaults``, ``kwonly``: the document holds the
+``args`` of the type, the types of its arguments, and ``variadic``).
+
+The lossy members
+-----------------
+
+=================== ========================================================================
+member              what the import reads back
+=================== ========================================================================
+``type``            a ``Name`` holding the printed type (``ImportOptions::import_types``). A
+                    printed type is not a type expression: the sema types of the imported tree are
+                    not filled in, and only the type of a ``Name`` can hold one
+``BuiltinType``     the name of the type; its ``native_macro`` is the lookup of that name and not
+                    the one sema built
+``ClassType``       the class the type belongs to, by the reference the export writes for it (the
+                    ``name`` and the ``id`` of the definition: the document holds the definition
+                    itself nowhere, a self referential class would otherwise repeat it in every
+                    type that names it). The import looks it up in the tree it is making
+                    (``import_node``/``import_module_into`` with ``into``), so the type holds
+                    the class of that tree and not a copy of it; a reference the tree holds no
+                    node of is an ``AstJsonError``
+``TypeVarType``     the name of the parameter and the definition it belongs to (``def``), read the
+                    same way: two type variables of the same name of the same ``def f[T]`` are the
+                    same pointer in the imported tree, as they are in the parsed one. A type
+                    variable of a definition of another module holds no ``def`` (sema copies a type
+                    across modules without it, ``LY_COPY_TYPE``), the export writes no ``def`` for
+                    it and the import reads it as null. The ``name`` of the reference is checked
+                    against the name of the node its ``id`` resolved to: an id that is not the one
+                    of the definition the document names is an ``AstJsonError``
+``Arrow``           the types of its arguments and ``variadic``; the arguments sema built are not
+                    in the document
+=================== ========================================================================
+
+The members a type holds that may be null are read as null, as the tree sema made them: the type of
+an element of a container (``x = []`` is an ``ArrayType`` with no ``value``, ``{}`` a ``DictType``
+with no ``key`` and no ``value``), the elements of a ``TupleType`` (the type of an empty tuple is a
+tuple type of no element), an argument of an ``Arrow`` and the ``argtypes`` of a ``FunctionType``
+(the argument of a parameter sema has no type of) and the ``slice`` of a ``Subscript``. The
+``def`` of a ``TypeVarType`` and the class of a ``ClassType`` name a definition of the tree the
+document is read into: a reference to a definition that tree holds no node of (a builtin, a stub,
+a definition of another module) is an ``AstJsonError`` naming it.
+
+The patterns are read by the member that holds one (``read_pattern``): a document that holds a
+pattern where no pattern is read is an ``AstJsonError`` naming the kind. ``import_node<T>`` makes
+the node of the document of a kind the caller names (``import_node<MatchSequence>``), which is how
+a tool reads a fragment of a document.
 
 A document the import does not read is an ``AstJsonError``: a document that is not an object, a
 node without a ``kind``, a node whose ``kind`` is not the one the reader reads, a member of the
 wrong type, a member the reader does not know (``Reader::finish``: the export writes a member the
-import drops and that must not go unnoticed) and a document that nests deeper than the recursion
-limit (``check_recursion`` at every entry).
+import drops and that must not go unnoticed), a member whose length is the one of another member
+(the ``tests`` and the ``bodies`` of an ``if``, the ``keys`` and the ``patterns`` of a
+``MatchMapping``) and a document that nests deeper than the recursion limit
+(``check_recursion`` at every entry).
 
 The values
 ----------
