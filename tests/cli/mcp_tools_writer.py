@@ -24,8 +24,9 @@ The server runs on `tests/mcp/proj` (`--root`), so the fixture of the usage trac
         points and cut on a code point boundary. The reply is an array of uses, so this is the only
         case that walks the arrays `bounded_document` (src/mcp/tools.cpp) recurses into
   id 13 tools/call find_definition over `syntax.py`, the file of the fixture that does not parse:
-        the answer is NOT an isError result, it carries `"error": true` and it answers the
-        definitions the statements of the file bind
+        the answer is NOT an isError result and it carries `"error": true`. The definitions of the
+        file are empty: the parser stopped at the `:` of line 3, so the module it kept has no body
+        and the statements of the file bind nothing (the fixture is fixed by the ctest `lython_mcp`)
 
 The paths outside the workspace are not asked for here: `diagnostics` already answers them (the
 ctest `lython_mcp`), and the confinement of a path is the one of `Workspace::file`, which the
@@ -33,9 +34,9 @@ usage tracing tools go through before they read anything.
 
 The replies are checked by the checker of tests/mcp/mcp_tools_expected.py, which reads the whole
 stream on stdin: every reply is parsed, its id and its `isError` are checked and the document of
-each call is checked for the part that says the query ran. The ctest itself only fails on an
-`[E]`, a `Traceback` or a crash of the server (the convention of the CLI tests, which have no
-python checker of their own).
+each call is checked for the part that says the query ran. The checker is the last command of the
+pipe, so its exit status is the one of the ctest: a failing check fails `lython_mcp_tools` as much
+as an `[E]`, a `Traceback` or a crash of the server would.
 
 The script ends with a request, so the server only ends (status 0) when its side of the pipe is
 closed.
