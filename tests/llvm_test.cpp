@@ -48,6 +48,7 @@ llvm_codegen_it(llvm::raw_fd_ostream& out, String const& code, String const& exp
     kwinfo(outlog(), "{}", "Sema");
     ImportLib::instance()->add_to_path(test_modules_path());
     SemanticAnalyser sema;
+    sema.options.mode = Mode::Lython;  // the `.ly` cases
     // sema.paths.push_back(test_modules_path());
     sema.exec(mod, 0);
     sema.show_diagnostic(std::cout);

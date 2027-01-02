@@ -576,24 +576,35 @@ fails on the warnings too, nothing emits one yet).
 The codes of the errors of sema are the ones of their class (the ones of a ``TypeError`` are the
 ones of what it reports):
 
-=========================================== ===============================
-error                                       code
-=========================================== ===============================
-``NameError``                               ``E-name-undefined``
-``AttributeError``                          ``E-attr-undefined``
-``TypeError``                               ``E-type-incompatible``
-``TypeError`` (name redeclared)              ``E-type-redeclared``
-``TypeError`` (not callable)                ``E-type-not-callable``
-``TypeError`` (wrong number of arguments)   ``E-type-arity``
-``UnsupportedOperand``                      ``E-type-unsupported-operand``
-``ModuleNotFoundError``                     ``E-import-module-not-found``
-``ImportError``                             ``E-import-name-not-found``
-``ValueError``                              ``E-value-unpack``
-``IndexError``                              ``E-index-out-of-range``
-``SemaSyntaxError``                         ``E-syntax``
-``RecursionError``                          ``E-recursion``
-``RecursiveDefinition``                     ``E-definition-recursive``
-=========================================== ===============================
+Every code has a **level** (``src/diagnostic_codes.h``, `mode <mode.html>`_): ``core`` is what
+python also reports, ``type`` the type diagnostics python's type checker also has, ``lython-only``
+the rules that are lython's own. The level is what the dial filters on.
+
+=========================================== =============================== =================
+error                                       code                              level
+=========================================== =============================== =================
+``NameError``                               ``E-name-undefined``              core
+``AttributeError``                          ``E-attr-undefined``              core
+``TypeError``                               ``E-type-incompatible``           type
+``TypeError`` (name redeclared by an
+annotation)                                 ``E-lython-redeclared``           lython-only
+``TypeError`` (a name of another type is
+assigned to it)                             ``E-type-redeclared``             type
+``TypeError`` (not callable)                ``E-type-not-callable``           type
+``TypeError`` (wrong number of arguments)   ``E-type-arity``                  type
+``UnsupportedOperand``                      ``E-type-unsupported-operand``    type
+``ModuleNotFoundError``                     ``E-import-module-not-found``     core
+``ImportError``                             ``E-import-name-not-found``       core
+``ValueError``                              ``E-value-unpack``                type
+``IndexError``                              ``E-index-out-of-range``          type
+``SemaSyntaxError``                         ``E-syntax``                      core
+``RecursionError``                          ``E-recursion``                   core
+``RecursiveDefinition``                     ``E-definition-recursive``        type
+=========================================== =============================== =================
+
+The codes of the rules that are lython's own are the ``E-lython-*`` ones: ``E-lython-redeclared``
+(the "one name, one type" rule), ``E-lython-generator-arrow`` (``-> T`` meaning "yields T"),
+``E-lython-fixed-width`` (the fixed width literal types).
 
 The codes of the parser are the ones of its error kinds: ``E-syntax`` (``SyntaxError``),
 ``E-indentation`` (``IndentationError``), ``E-tab`` (``TabError``), ``E-recursion``.

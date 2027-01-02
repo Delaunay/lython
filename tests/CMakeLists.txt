@@ -165,12 +165,14 @@ ENDMACRO(TEST_PARTS)
 # file_name_test.cpp ==> CBTEST_MACRO(file_name)
 TEST_MACRO(logging .)
 TEST_MACRO(trie .)
+TEST_MACRO(mode .)
 # sema over every tests/rvm program is a ctest of its own: sema.<name> (SEMA_rvm_programs)
 # `lython lint` (src/cli/commands/linter.cpp) is a command of the CLI, not of liblython: the test
 # that runs it (SEMA_Lint_Logs) compiles its source and links argparse (the `lython` executable
 # does the same, src/CMakeLists.txt)
 FIND_PACKAGE(argparse REQUIRED)
-SET(EXTRA "${CMAKE_SOURCE_DIR}/src/cli/commands/linter.cpp")
+SET(EXTRA "${CMAKE_SOURCE_DIR}/src/cli/commands/linter.cpp"
+          "${CMAKE_SOURCE_DIR}/src/cli/mode_options.cpp")
 TEST_MACRO(sema . "~SEMA_rvm_programs")
 SET(EXTRA "")
 TARGET_LINK_LIBRARIES(sema_test argparse::argparse)
@@ -439,6 +441,76 @@ ADD_TEST(
 )
 SET_TESTS_PROPERTIES(lython_lint_text PROPERTIES
   PASS_REGULAR_EXPRESSION "Parsing error messages \\(1\\)\n[^\n]*File \"[^\"]*tests/cli/lint_text.ly\", line 2[^\n]*\n[^\n]*    \|x = = 2\n[^\n]*    \|    \^\n[^\n]*SyntaxError: Expected an expression\n[^\n]*\n[^\n]*File \"[^\"]*tests/cli/lint_text.ly\", line 3, in <module>\n    \|import nope\nModuleNotFoundError: No module named 'nope'\n\nstatus=1")
+
+# the dial of the analysis (docs/mode.rst): the same file fails in lython mode and passes in
+# python mode, where the lython rules are not reported
+ADD_TEST(
+  NAME lython_lint_mode_python
+  WORKING_DIRECTORY .
+  COMMAND sh -c "\"$0\" lint --mode lython \"$1\" >/dev/null 2>&1; echo lython=$?; \"$0\" lint --mode python \"$1\"; echo python=$?"
+    ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/lython ${CMAKE_SOURCE_DIR}/tests/cli/mode_lython_only.py
+)
+SET_TESTS_PROPERTIES(lython_lint_mode_python PROPERTIES
+  PASS_REGULAR_EXPRESSION "lython=1\npython=0")
+
+# the pyproject.toml of the project (tests/cli/mode_pyproject.toml, [tool.lython] mode = "python")
+# is read by `lython lint`: the file of the project passes without any option on the command line,
+# and --no-pyproject makes it fail again. The project is a copy of the two files in a directory of
+# the build tree: the repository itself has a pyproject.toml of its own, and the nearest one wins
+ADD_TEST(
+  NAME lython_lint_mode_pyproject
+  WORKING_DIRECTORY .
+  COMMAND sh -c "mkdir -p proj; cp \"$1\" proj/pyproject.toml; cp \"$2\" proj/a.py; \"$0\" lint proj/a.py; echo pyproject=$?; \"$0\" lint --no-pyproject proj/a.py >/dev/null 2>&1; echo no_pyproject=$?"
+    ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/lython
+    ${CMAKE_SOURCE_DIR}/tests/cli/mode_pyproject.toml
+    ${CMAKE_SOURCE_DIR}/tests/cli/mode_pyproject.py
+)
+SET_TESTS_PROPERTIES(lython_lint_mode_pyproject PROPERTIES
+  PASS_REGULAR_EXPRESSION "pyproject=0\nno_pyproject=1")
+
+# the `# lython:` pragma of the file names the mode of the analysis, but the command line is the
+# last rung of the dial: `--mode lython` beats the pragma of the file
+ADD_TEST(
+  NAME lython_lint_mode_pragma
+  WORKING_DIRECTORY .
+  COMMAND sh -c "\"$0\" lint \"$1\"; echo pragma=$?; \"$0\" lint --mode lython \"$1\" >/dev/null 2>&1; echo command_line=$?"
+    ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/lython ${CMAKE_SOURCE_DIR}/tests/cli/mode_pragma.py
+)
+SET_TESTS_PROPERTIES(lython_lint_mode_pragma PROPERTIES
+  PASS_REGULAR_EXPRESSION "pragma=0\ncommand_line=1")
+
+# --disable-code is a display choice, applied at the consumer boundary (docs/mode.rst): the record
+# of a dropped code is not shown, and a file whose only diagnostic is dropped passes
+ADD_TEST(
+  NAME lython_lint_disable_code
+  WORKING_DIRECTORY .
+  COMMAND sh -c "\"$0\" lint --quiet --disable-code E-lython-redeclared \"$1\"; echo disabled=$?"
+    ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/lython ${CMAKE_SOURCE_DIR}/tests/cli/mode_lython_only.py
+)
+SET_TESTS_PROPERTIES(lython_lint_disable_code PROPERTIES
+  PASS_REGULAR_EXPRESSION "disabled=0")
+
+# two dial options in a row: the tokens of `--mode` are taken out of the command line before the
+# parser sees them, and the option that follows must not be read as their value
+ADD_TEST(
+  NAME lython_lint_mode_then_code
+  WORKING_DIRECTORY .
+  COMMAND sh -c "\"$0\" lint --mode python --enable-code E-nothing \"$1\"; echo pair=$?; \"$0\" lint --mode python --feature xml \"$1\"; echo feature=$?"
+    ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/lython ${CMAKE_SOURCE_DIR}/tests/cli/mode_lython_only.py
+)
+SET_TESTS_PROPERTIES(lython_lint_mode_then_code PROPERTIES
+  PASS_REGULAR_EXPRESSION "pair=0\nfeature=0")
+
+# a bad --mode is a usage error: every command that carries the dial reports it the way cli.cpp
+# reports an option it cannot parse -- on stderr, exit status 2
+ADD_TEST(
+  NAME lython_lint_bad_mode
+  WORKING_DIRECTORY .
+  COMMAND sh -c "\"$0\" lint --mode bogus \"$1\" 2>/dev/null; echo lint=$?; \"$0\" fmt --mode bogus \"$1\" >/dev/null 2>&1; echo fmt=$?; \"$0\" complexity --mode bogus \"$1\" >/dev/null 2>&1; echo complexity=$?"
+    ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/lython ${CMAKE_SOURCE_DIR}/tests/cli/mode_lython_only.py
+)
+SET_TESTS_PROPERTIES(lython_lint_bad_mode PROPERTIES
+  PASS_REGULAR_EXPRESSION "lint=2\nfmt=2\ncomplexity=2")
 
 # repl with its input from a pipe: the statements are executed until the end of the input,
 # backslashes, open brackets and blocks continue on the next lines

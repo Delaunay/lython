@@ -2,6 +2,7 @@
 
 #include "ast/complexity.h"
 #include "ast/nodes.h"
+#include "cli/mode_options.h"
 #include "json/json.h"
 #include "lexer/lexer.h"
 #include "parser/parser.h"
@@ -36,6 +37,9 @@ argparse::ArgumentParser* ComplexityCmd::parser() {
         .help("one JSON array of objects, one per function, instead of the table")
         .default_value(false)
         .implicit_value(true);
+
+    // the dial (docs/mode.rst): the mode, the features and the code overrides of the files
+    add_mode_arguments(p);
 
     return p;
 }
@@ -95,12 +99,16 @@ Array<fs::path> collect(std::vector<std::string> const& paths) {
 // the records of one file, in source order. A file with a syntax error is reported and skipped
 // (its AST is half built): `analysed` says whether the file could be read at all, so that the
 // caller can fail the run instead of reporting the complexity of nothing
-Array<FunctionComplexity> file_complexity(fs::path const& path, bool& analysed) {
+Array<FunctionComplexity> file_complexity(fs::path const& path, bool& analysed,
+                                          AnalysisOptions const& options = AnalysisOptions()) {
     String name = path.generic_string().c_str();
 
     StringBuffer reader(read_file(path));
     Lexer        lex(reader);
     Parser       parser(lex);
+    // the dial of the file (docs/mode.rst): the parser carries it and reads the `# lython:`
+    // pragma of the file into it
+    parser.options = options;
     std::unique_ptr<Module> mod(parser.parse_module());
 
     if (parser.has_errors()) {
@@ -139,6 +147,17 @@ int ComplexityCmd::main(argparse::ArgumentParser const& args) {
     int  max  = args.get<int>("--max");
     bool json = args.get<bool>("--json");
 
+    // the dial of the command line (cli/mode_options.h): the `=` spellings are read off the
+    // command line of the process (Command::argv, cli.cpp), the options argparse parsed are
+    // merged into them
+    ModeOptions command_line;
+    try {
+        command_line = read_command_mode(argv, args);
+    } catch (std::invalid_argument const& error) {
+        std::cerr << error.what() << std::endl;
+        return 2;
+    }
+
     Array<fs::path> files = collect(paths);
     if (files.empty()) {
         std::cerr << "complexity: no file to analyse\n";
@@ -151,7 +170,10 @@ int ComplexityCmd::main(argparse::ArgumentParser const& args) {
     bool analysed = true;
     for (fs::path const& file: files) {
         bool one_ok = true;
-        Array<FunctionComplexity> one = file_complexity(file, one_ok);
+        // the options of the file: its extension, the pyproject.toml of its project and the
+        // command line on top
+        AnalysisOptions options = resolve_options(String(file.generic_string().c_str()), command_line);
+        Array<FunctionComplexity> one = file_complexity(file, one_ok, options);
         analysed                      = analysed && one_ok;
         records.insert(records.end(), one.begin(), one.end());
     }
