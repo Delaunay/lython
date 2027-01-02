@@ -15,6 +15,7 @@ Contents:
    mode
    comptime
    stdlib
+   sandbox
    testing
    mcp
    coverage

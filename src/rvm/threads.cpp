@@ -674,6 +674,9 @@ struct ThreadJob {
     // the configuration of the parent
     Capabilities                         caps;
     std::vector<std::shared_ptr<Loader>> loaders;
+    // the directory the disk is scoped to (VM::scope, PathScope in loader.h): the VM of the thread
+    // gets it back, so a thread of a sandboxed program reads the root only like the program itself
+    std::shared_ptr<PathScope>           scope;
     std::vector<std::string>             path;
     std::vector<std::string>             argv;
     std::string                          loop_backend;
@@ -876,6 +879,9 @@ void thread_main(std::shared_ptr<ThreadState> state) {
     {
         VM vm(job.caps);
         vm.loaders = job.loaders;
+        // the root the program is scoped to (PathScope): the thread reads the same directory and
+        // no other, like the VM that started it
+        vm.scope = job.scope;
         if (!job.main_source.empty()) {
             vm.loaders.insert(vm.loaders.begin(), std::make_shared<MainLoader>(job.main_source, job.main_file));
         }
@@ -1086,6 +1092,8 @@ TValue thread_ctor(VM& vm, TValue, CallArgs const& args) {
 
     job.caps         = vm.capabilities;
     job.loaders      = vm.loaders;
+    // the root of the disk of the parent: a thread of a scoped program is scoped the same way
+    job.scope = vm.scope;
     job.path         = vm.sys_ready ? string_list(vm, vm.sys_attr("path")) : vm.path;
     job.argv         = vm.sys_ready ? string_list(vm, vm.sys_attr("argv")) : vm.argv;
     job.loop_backend = vm.loop_backend;
