@@ -417,12 +417,6 @@ Register VM (src/rvm)
       are kept in its attribute dict (keyed by the member descriptor: a subclass with a
       __dict__ shows them in vars()); `__weakref__` / `__dict__` slots add no descriptor to the
       class namespace (`C.__weakref__` is an AttributeError)
-* [ ] Native keywords (Native::keywords declares python's parameter names, VM::check_keywords):
-      the exceptions take no keyword but their own (`NameError(name=)`, `AttributeError(name=,
-      obj=)` are rejected, NameError / AttributeError have no `name` / `obj` attributes);
-      exec / eval accept `globals=` / `locals=` (python 3.13, 3.12 rejects them); `open()` is
-      python code (its keyword error is `got an unexpected keyword argument`); the
-      'namereplace' encode handler is a NotImplementedError (no unicode names)
 * [ ] Imports: the native modules are `sys`, `builtins`, `math`, a minimal `types` (the types of
       the builtin objects, GenericAlias, UnionType, SimpleNamespace; no new_class, coroutine,
       DynamicClassAttribute), a minimal `importlib` (import_module, reload, invalidate_caches),

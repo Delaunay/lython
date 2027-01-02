@@ -83,7 +83,9 @@ Modules
         classes (CodecInfo, incremental encoders / decoders, StreamReader / Writer), not
         CPython's codecs.py on _codecs: no other codec (utf-16, utf-32, cp1252, ...), the error
         handlers of str.encode / bytes.decode only (ascii / latin-1 encoding knows strict
-        only; namereplace, surrogateescape and surrogatepass are not supported), no
+        only; namereplace is encode-only, surrogateescape and surrogatepass are not supported:
+        the decode side of all three raises NotImplementedError, the encode side of namereplace
+        raises it too and the surrogate handlers raise the UnicodeEncodeError of strict), no
         codecs.open on a StreamReaderWriter (it returns io objects), no EncodedFile
       - `contextlib`, `fnmatch`, `textwrap`, `pprint`: CPython's modules (pprint's dataclass
         support relies on the `__create_fn__` qualname of the generated __repr__, set by
