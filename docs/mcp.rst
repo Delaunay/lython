@@ -214,7 +214,9 @@ The usage tracing tools (``find_definition``, ``find_references``, ``callers``, 
 with the call, never cached and never a static -- with its **own** ``ImportLib`` (the process wide
 cache is never touched, so a module the index loads is never parsed twice and never freed by it).
 A file that parsed with syntax errors is indexed too: the answer carries ``"error": true`` and the
-records of the parser are still in the diagnostics of the index.
+records of the parser are still in the diagnostics of the index. The flag is the one of the index of
+the call, so it is on every answer of the six tools for that file (``partial``,
+``src/mcp/tools.cpp``).
 
 The source lines those tools answer with (the ``line`` of a use, the ``arguments`` of a call site)
 are the source of the file, bounded to 200 **code points** and cut on a code point boundary, so a

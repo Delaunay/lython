@@ -19,7 +19,9 @@ namespace lython {
 // framing, the MCP ones for the newline delimited one)
 //
 // The MCP methods answer `tools/list` and `tools/call` with the tools of `src/mcp/tools.cpp` over
-// `workspace` (the analysis cache of `--root`); the line framing needs one.
+// `workspace` (the analysis cache of `--root`): the four that read the cache and the six usage
+// tracing ones, which build a source index of one file of it (src/tooling) per call. The line
+// framing needs one.
 void register_transport_methods(jsonrpc::Dispatcher& dispatcher,
                                 jsonrpc::Framing     framing,
                                 mcp::Workspace*      workspace = nullptr);

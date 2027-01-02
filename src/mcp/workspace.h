@@ -9,12 +9,18 @@
 //  * the cache key is the (mtime, size) pair of `files::stat`: a file edited between two calls is
 //    parsed and analysed again, an untouched one is not read a second time;
 //  * a path is confined to the root: an absolute path and any `..` escaping it are refused (an
-//    analysis with `error` set, never a read outside the root).
+//    analysis with `error` set, never a read outside the root);
+//  * `Workspace::index(path)` is the source index of the code query library (src/tooling) over one
+//    file of the root: the entry module plus the modules it imports, its symbol table, its uses and
+//    its call graph. It is the substrate of the usage tracing tools (`find_definition`,
+//    `find_references`, `callers`, `callees`, `call_paths`, `unused`), one per request: it is not
+//    cached, it owns its modules and frees them when it goes out of scope.
 //
 // The modules of the root are analysed here, never through `ImportLib` (its `importfile` keeps one
 // `SemanticAnalyser` per imported module for the life of the process: a server would leak one
-// analyser per import per file). The modules the root's files *import* do go through `ImportLib`,
-// which parses and analyses them once and keeps them: a known, bounded cost.
+// analyser per import per file). The modules the root's files *import* are read by the source index
+// itself, which has its own `ImportLib` and owns the modules it parses: they are freed with the
+// index, and the process wide `ImportLib::instance()` is never touched.
 //
 // The server is single threaded: the cache has no lock.
 //
