@@ -418,11 +418,17 @@ Register VM (src/rvm)
       __dict__ shows them in vars()); `__weakref__` / `__dict__` slots add no descriptor to the
       class namespace (`C.__weakref__` is an AttributeError)
 * [ ] Native keywords (Native::keywords declares python's parameter names, VM::check_keywords):
-      the exceptions take no keyword but their own (`NameError(name=)`, `AttributeError(name=,
-      obj=)` are rejected, NameError / AttributeError have no `name` / `obj` attributes);
-      exec / eval accept `globals=` / `locals=` (python 3.13, 3.12 rejects them); `open()` is
-      python code (its keyword error is `got an unexpected keyword argument`); the
-      'namereplace' encode handler is a NotImplementedError (no unicode names)
+      the exceptions take no keyword but their own, and the ones python gives keywords are not
+      lython's: `NameError(name=)` / `AttributeError(name=, obj=)` are rejected and NameError /
+      AttributeError have no `name` / `obj` attributes (f8c48af04a52); exec / eval accept
+      `globals=` / `locals=` (python 3.13, 3.12 rejects them) and `exec("1", {}, globals={})` is
+      silently accepted (23da3d9e57e4); `eval(foo=1)` and the keyword error messages of `open()`
+      are lython's own (`'foo' is an invalid keyword argument for eval()`, python: `eval() takes
+      no keyword arguments`; `open() got an unexpected keyword argument`, python: `'foo' is an
+      invalid keyword argument for open()`), an unbound `BaseException.__init__(e, msg=)` names
+      the function instead of the class of `e`, and `open.__module__` is `io` (python: `_io`)
+      (8dae7ac8ad83, ed8bc61364a3); the 'namereplace' handler raises a NotImplementedError when
+      encoding and a LookupError when decoding, where python raises TypeError (27e29c8b1d69)
 * [ ] Imports: the native modules are `sys`, `builtins`, `math`, a minimal `types` (the types of
       the builtin objects, GenericAlias, UnionType, SimpleNamespace; no new_class, coroutine,
       DynamicClassAttribute), a minimal `importlib` (import_module, reload, invalidate_caches),

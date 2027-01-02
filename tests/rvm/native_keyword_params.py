@@ -100,6 +100,7 @@ check("bytes errors kw", lambda: bytes("é", encoding="ascii", errors="xmlcharre
 check("bytes errors only", lambda: bytes("é", errors="ignore"))
 check("bytes no source", lambda: bytes(errors="ignore"))
 check("bytearray errors", lambda: bytearray("é", "ascii", errors="ignore"))
+check("decode foo", lambda: b"\xff".decode(errors="replace", foo=1))
 check("property doc", lambda: property(doc="x").__doc__)
 
 # frozenset methods are frozenset's

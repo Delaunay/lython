@@ -88,6 +88,7 @@ bytes errors kw -> b'&#233;'
 bytes errors only TypeError: string argument without an encoding
 bytes no source TypeError: errors without a string argument
 bytearray errors -> bytearray(b'')
+decode foo TypeError: 'foo' is an invalid keyword argument for decode()
 property doc -> 'x'
 frozenset.copy -> <method 'copy' of 'frozenset' objects>
 frozenset.union -> <method 'union' of 'frozenset' objects>

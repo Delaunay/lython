@@ -1,0 +1,18 @@
+TypeError TypeError: TypeError() takes no keyword arguments
+ValueError TypeError: ValueError() takes no keyword arguments
+OSError TypeError: OSError() takes no keyword arguments
+SyntaxError TypeError: SyntaxError() takes no keyword arguments
+IndexError TypeError: IndexError() takes no keyword arguments
+ZeroDivisionError TypeError: ZeroDivisionError() takes no keyword arguments
+SystemExit TypeError: SystemExit() takes no keyword arguments
+StopIteration TypeError: StopIteration() takes no keyword arguments
+Exception TypeError: Exception() takes no keyword arguments
+E TypeError: E() takes no keyword arguments
+args ('x',) ('a',) x
+set n ('x',)
+ImportError -> ImportError('m')
+ModuleNotFoundError -> ModuleNotFoundError()
+ImportError attrs n p m ('m',) 'm'
+ImportError foo TypeError: 'foo' is an invalid keyword argument for ImportError()
+exec foo TypeError: 'foo' is an invalid keyword argument for exec()
+io.open True
