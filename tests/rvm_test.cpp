@@ -1229,6 +1229,46 @@ TEST_CASE("RVM_weak_references_and_finalizers") {
     vm.pins.clear();
 }
 
+// A coroutine that is never awaited is finalized with a RuntimeWarning (written to sys.stderr,
+// so a host that keeps it in a buffer sees it); a generator that started and is left suspended
+// is closed by its finalizer without a warning
+TEST_CASE("RVM_coroutine_never_awaited") {
+    outlog().disable_all();
+    rvm::VM           vm;
+    std::stringstream out;
+    std::stringstream err;
+    vm.out           = &out;
+    vm.err           = &err;
+    rvm::RunResult r = vm.run_source("import gc\n"
+                                     "async def never_used():\n"
+                                     "    return 1\n"
+                                     "def counting():\n"
+                                     "    try:\n"
+                                     "        yield 1\n"
+                                     "    finally:\n"
+                                     "        print('closed')\n"
+                                     "c = never_used()\n"
+                                     "del c\n"
+                                     "gc.collect()\n"
+                                     "g = counting()\n"
+                                     "next(g)\n"
+                                     "del g\n"
+                                     "gc.collect()\n");
+    INFO(r.error);
+    REQUIRE(r.ok);
+    // the warning of the coroutine, at the collection that finalized it (the safe point of the
+    // next call); the generator that started is closed by its finalizer, without a warning
+    std::string const warnings = err.str();
+    INFO(warnings);
+    REQUIRE(out.str() == "closed\n");
+    REQUIRE(warnings.find("RuntimeWarning: coroutine 'never_used' was never awaited") != std::string::npos);
+    REQUIRE(warnings.find("counting") == std::string::npos);
+    vm.shutdown();
+    // the finalizers ran once: nothing more is printed or warned at the end of the program
+    REQUIRE(out.str() == "closed\n");
+    REQUIRE(err.str() == warnings);
+}
+
 // The registers of the temporaries and scratch registers are only live where the code still
 // uses them: an object passed to a call is not kept alive by its argument register
 TEST_CASE("RVM_register_liveness") {

@@ -1,0 +1,4 @@
+coroutine_warning.py coroutine 'never_used' was never awaited
+closed
+''
+1
