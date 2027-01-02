@@ -148,7 +148,7 @@ argparse::ArgumentParser* RegisterVMCmd::parser() {
     // std::bad_any_cast, so the numbers are parsed here and 0 means "no limit"
     p->add_argument("--sandbox")
         .help("run the program in a sandbox: no capability, the modules that touch the OS refused "
-              "(_os, threads)")
+              "(_os, threads; _os is kept when --root scopes the disk)")
         .default_value(false)
         .implicit_value(true);
     p->add_argument("--allow")
@@ -161,7 +161,9 @@ argparse::ArgumentParser* RegisterVMCmd::parser() {
               "--sandbox")
         .default_value(std::string(""));
     p->add_argument("--root")
-        .help("the directory FileRead / FileWrite are scoped to")
+        .help("the directory FileRead / FileWrite are scoped to: every path of the program is "
+              "resolved against it and a path that leaves it is a PermissionError (implies "
+              "--sandbox)")
         .default_value(std::string(""));
     p->add_argument("--steps")
         .help("the safe points (calls, backward jumps) the program may take (0: no limit)")
@@ -250,7 +252,7 @@ int RegisterVMCmd::main(argparse::ArgumentParser const& args) {
     // the program may do. Without any of them the VM keeps every capability, like before the
     // sandbox flags existed (every existing ctest stays byte identical)
     bool sandbox = args.get<bool>("--sandbox") || !args.get<std::string>("--allow").empty() ||
-                   !args.get<std::string>("--deny").empty();
+                   !args.get<std::string>("--deny").empty() || !args.get<std::string>("--root").empty();
     rvm::SandboxOptions options;
     try {
         if (sandbox) {

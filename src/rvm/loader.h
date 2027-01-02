@@ -21,9 +21,15 @@
 //
 // A loader names the capability it needs (Loader::required): the VM skips the loaders whose
 // capability it was not granted, a VM made without FileRead never touches the disk.
+//
+// A sandbox scopes the disk with a PathScope (below): the paths of the file system are resolved
+// against its root, a path that leaves it is refused. The library directory (LibraryLoader) is
+// part of the installation, like the frozen modules: it stays readable whatever the root is.
 
 #include "rvm/capabilities.h"
+#include "rvm/value.h"
 
+#include <cerrno>
 #include <map>
 #include <memory>
 #include <string>
@@ -69,7 +75,40 @@ struct FileSystem {
     virtual bool     is_directory(std::string const& path) = 0;
 };
 
+// The directory a sandboxed VM may read (rvm/os.cpp, VM::sandbox: `--root=<dir>`).
+//
+// An empty root is no check at all: the paths reach the host as they are (the behaviour of a VM
+// the host did not scope, `lython rvm` without --sandbox). With a root, every path is resolved
+// against it (a relative path is relative to the root, an absolute one is taken as is), the
+// `..` of the result must not leave it, and a symbolic link that leaves it is refused too: the
+// link is walked component by component (files::readlink), so a link inside the root to a file
+// outside it is caught even when the file it names does not exist yet.
+//
+// The refusal is python's: PermissionError, the OSError(EACCES) of VM::raise_os_error.
+struct PathScope {
+    std::string root;
+
+    // empty root: no check
+    PathScope() = default;
+    explicit PathScope(std::string directory): root(std::move(directory)) {}
+    // the root is set: every path is checked
+    bool enabled() const { return !root.empty(); }
+
+    // the path resolved against the root, written to `resolved` (the path as given when there is
+    // no root). False when it leaves the root: the caller raises the PermissionError. `outside`
+    // receives the path the symbolic links of `path` lead to when one of them is not below the
+    // root (the filename of the PermissionError: the path a program cannot read), null to ignore it
+    bool check(std::string const& path, std::string& resolved, std::string* outside = nullptr) const;
+
+    // check and raise: PermissionError(EACCES) through VM::raise_os_error when the path leaves
+    // the root, `filename` names it in the message
+    void require(VM& vm, std::string const& path, std::string& resolved, TValue filename) const;
+};
+
 struct DiskFileSystem: FileSystem {
+    // the directory the paths are resolved against (empty: the real disk as it is)
+    std::shared_ptr<PathScope> scope;
+
     uint32_t required() const override { return uint32_t(Capability::FileRead); }
     bool     read(std::string const& path, std::string& out) override;
     bool     is_directory(std::string const& path) override;

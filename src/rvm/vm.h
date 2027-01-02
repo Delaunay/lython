@@ -328,8 +328,9 @@ struct VM {
     // A VM made for a program the host does not trust (limits.h): the capabilities of
     // `options.caps`, the limits of `options.limits`, the native modules of `options.deny_modules`
     // refused (`import <name>`: a ModuleNotFoundError) and, when `options.root` is not empty,
-    // FileRead / FileWrite scoped to that directory. A sandbox denies `_os` and `threads` by
-    // default: they are the only natives that touch the OS besides the capability gated ones.
+    // FileRead / FileWrite scoped to that directory (PathScope, loader.h). A sandbox denies `_os`
+    // and `threads` by default: they are the only natives that touch the OS besides the capability
+    // gated ones. A sandbox with a root keeps `_os`: its paths are the ones of the root.
     // The VM is made here and moved into the caller (a VM is not copyable)
     static std::unique_ptr<VM> sandbox(SandboxOptions const& options);
 
@@ -417,6 +418,11 @@ struct VM {
     // binary, then its directory on the disk: library.h; no capability needed), then the
     // directories after it (the library directory is in sys.path: prepare_sys)
     std::vector<std::shared_ptr<Loader>> loaders;
+    // the directory the disk is scoped to (PathScope, loader.h): empty when the host did not
+    // scope it (`--root=<dir>`), every path then reaches the disk as it is. The sandbox scopes
+    // its DiskFileSystem (the imports of sys.path) and its os natives (rvm/os.cpp) with it; the
+    // library directory is outside the root by design and stays readable
+    std::shared_ptr<PathScope> scope;
     // the standard library of the VM is the directory `dir` (instead of the frozen modules and
     // the default directory); empty: no library, the VM core only (`lython rvm --no-stdlib`)
     void set_library(std::string const& dir);

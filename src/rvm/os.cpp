@@ -15,6 +15,11 @@
 //               program may fill: os.environ then changes in the VM only), putenv / unsetenv,
 //               getpid, cpu_count (None without it)
 //
+// A sandbox that scoped the disk (SandboxOptions::root, `lython rvm --root=<dir>`) scopes every
+// path of these natives with it: VM::check_path resolves the path against the root of the VM and
+// a path that leaves it is a PermissionError before the system call is made. Without a root the
+// paths reach the host as they are.
+//
 // A missing capability is a PermissionError; the errors of the system are the OSError subclass
 // of their errno (VM::raise_os_error) with python's messages.
 //
@@ -23,6 +28,7 @@
 #include "os/files.h"
 #include "os/process.h"
 #include "os/terminal.h"
+#include "rvm/loader.h"
 #include "rvm/object.h"
 #include "rvm/vm.h"
 
@@ -106,6 +112,27 @@ std::string path_arg(VM& vm, TValue value, const char* fn, const char* arg = "pa
     return path_arg(vm, value, fn, arg, is_bytes);
 }
 
+// the path of a native, resolved against the root of the VM when the host scoped the disk
+// (SandboxOptions::root, PathScope in loader.h): a path that leaves the root is a PermissionError
+// (OSError(EACCES)) and the system call is not made. `filename` is the argument as the program
+// gave it (the filename of the OSError). Without a root the path is returned as it is: the
+// behaviour of a VM the host did not scope.
+std::string check_path(VM& vm, std::string const& path, TValue filename = TValue::undef(),
+                       TValue filename2 = TValue::undef()) {
+    std::shared_ptr<PathScope> const& scope = vm.scope;
+    if (scope == nullptr || !scope->enabled()) {
+        return path;
+    }
+    std::string resolved;
+    std::string outside;
+    if (!scope->check(path, resolved, &outside)) {
+        vm.raise_os_error(EACCES, filename.is_undef() ? vm.str(path) : filename,
+                          outside.empty() ? TValue::undef()
+                                          : (filename2.is_undef() ? vm.str(outside) : filename2));
+    }
+    return resolved;
+}
+
 int64_t int_arg(VM& vm, TValue value, const char* what) {
     TValue v = vm.plain(value);
     if (!v.is_integral()) {
@@ -155,6 +182,11 @@ TValue stat_tuple(VM& vm, files::Stat const& st) {
 TValue os_getcwd(VM& vm, TValue, CallArgs const& args) {
     count(vm, args, "getcwd", 0, 0);
     vm.require(Capability::FileRead, "os.getcwd()");
+    // the root of the sandbox is the directory the program works in: the cwd of the process is
+    // not part of what a sandbox may see
+    if (vm.scope != nullptr && vm.scope->enabled()) {
+        return vm.str(vm.scope->root);
+    }
     std::string cwd;
     if (int err = files::getcwd(cwd)) {
         fail(vm, err);
@@ -169,6 +201,7 @@ TValue os_listdir(VM& vm, TValue, CallArgs const& args) {
     bool        is_bytes = false;
     std::string path     = path_arg(vm, given, "listdir", "path", is_bytes);
     vm.require(Capability::FileRead, "os.listdir()");
+    path = check_path(vm, path, given);
     std::vector<std::string> names;
     if (int err = files::listdir(path, names)) {
         fail(vm, err, given);
@@ -185,6 +218,7 @@ TValue os_stat(VM& vm, TValue, CallArgs const& args) {
     count(vm, args, "stat", 1, 1);
     std::string path = path_arg(vm, args[0], "stat");
     vm.require(Capability::FileRead, "os.stat()");
+    path = check_path(vm, path, args[0]);
     files::Stat st;
     if (int err = files::stat(path, st, follow_symlinks(vm, args))) {
         fail(vm, err, args[0]);
@@ -196,6 +230,7 @@ TValue os_lstat(VM& vm, TValue, CallArgs const& args) {
     count(vm, args, "lstat", 1, 1);
     std::string path = path_arg(vm, args[0], "lstat");
     vm.require(Capability::FileRead, "os.lstat()");
+    path = check_path(vm, path, args[0]);
     files::Stat st;
     if (int err = files::stat(path, st, false)) {
         fail(vm, err, args[0]);
@@ -219,6 +254,7 @@ TValue os_readlink(VM& vm, TValue, CallArgs const& args) {
     bool        is_bytes = false;
     std::string path     = path_arg(vm, args[0], "readlink", "path", is_bytes);
     vm.require(Capability::FileRead, "os.readlink()");
+    path = check_path(vm, path, args[0]);
     std::string target;
     if (int err = files::readlink(path, target)) {
         fail(vm, err, args[0]);
@@ -236,6 +272,7 @@ TValue os_chmod(VM& vm, TValue, CallArgs const& args) {
     }
     int mode = int(int_arg(vm, args.npos > 1 ? args[1] : *kw, "mode"));
     vm.require(Capability::FileWrite, "os.chmod()");
+    path = check_path(vm, path, args[0]);
     if (int err = files::chmod(path, mode, follow_symlinks(vm, args))) {
         fail(vm, err, args[0]);
     }
@@ -285,6 +322,7 @@ TValue os_utime(VM& vm, TValue, CallArgs const& args) {
         now   = false;
     }
     vm.require(Capability::FileWrite, "os.utime()");
+    path = check_path(vm, path, args[0]);
     if (int err = files::utime(path, atime, mtime, now, follow_symlinks(vm, args))) {
         fail(vm, err, args[0]);
     }
@@ -297,6 +335,7 @@ TValue os_access(VM& vm, TValue, CallArgs const& args) {
     std::string path = path_arg(vm, args[0], "access");
     int         mode = int(int_arg(vm, args[1], "mode"));
     vm.require(Capability::FileRead, "os.access()");
+    path = check_path(vm, path, args[0]);
     bool ok = false;
     files::access(path, mode, ok);
     return TValue::boolean(ok);
@@ -308,6 +347,8 @@ TValue os_symlink(VM& vm, TValue, CallArgs const& args) {
     std::string src = path_arg(vm, args[0], "symlink", "src");
     std::string dst = path_arg(vm, args[1], "symlink", "dst");
     vm.require(Capability::FileWrite, "os.symlink()");
+    src = check_path(vm, src, args[0], args[1]);
+    dst = check_path(vm, dst, args[1], args[0]);
     if (int err = files::symlink(src, dst)) {
         fail(vm, err, args[0], args[1]);
     }
@@ -319,6 +360,8 @@ TValue os_link(VM& vm, TValue, CallArgs const& args) {
     std::string src = path_arg(vm, args[0], "link", "src");
     std::string dst = path_arg(vm, args[1], "link", "dst");
     vm.require(Capability::FileWrite, "os.link()");
+    src = check_path(vm, src, args[0], args[1]);
+    dst = check_path(vm, dst, args[1], args[0]);
     if (int err = files::link(src, dst)) {
         fail(vm, err, args[0], args[1]);
     }
@@ -331,6 +374,7 @@ TValue os_mkdir(VM& vm, TValue, CallArgs const& args) {
     TValue const* kw   = args.keyword("mode");
     int mode = args.npos > 1 ? int(int_arg(vm, args[1], "mode")) : kw != nullptr ? int(int_arg(vm, *kw, "mode")) : 0777;
     vm.require(Capability::FileWrite, "os.mkdir()");
+    path = check_path(vm, path, args[0]);
     if (int err = files::mkdir(path, mode)) {
         fail(vm, err, args[0]);
     }
@@ -341,6 +385,7 @@ TValue os_rmdir(VM& vm, TValue, CallArgs const& args) {
     count(vm, args, "rmdir", 1, 1);
     std::string path = path_arg(vm, args[0], "rmdir");
     vm.require(Capability::FileWrite, "os.rmdir()");
+    path = check_path(vm, path, args[0]);
     if (int err = files::rmdir(path)) {
         fail(vm, err, args[0]);
     }
@@ -351,6 +396,7 @@ TValue os_unlink(VM& vm, TValue, CallArgs const& args) {
     count(vm, args, "remove", 1, 1);
     std::string path = path_arg(vm, args[0], "remove");
     vm.require(Capability::FileWrite, "os.remove()");
+    path = check_path(vm, path, args[0]);
     if (int err = files::unlink(path)) {
         fail(vm, err, args[0]);
     }
@@ -362,6 +408,8 @@ TValue os_rename(VM& vm, TValue, CallArgs const& args) {
     std::string src = path_arg(vm, args[0], "rename", "src");
     std::string dst = path_arg(vm, args[1], "rename", "dst");
     vm.require(Capability::FileWrite, "os.rename()");
+    src = check_path(vm, src, args[0], args[1]);
+    dst = check_path(vm, dst, args[1], args[0]);
     if (int err = files::rename(src, dst)) {
         fail(vm, err, args[0], args[1]);
     }
@@ -381,6 +429,7 @@ TValue os_open(VM& vm, TValue, CallArgs const& args) {
     if (access != O_RDONLY || (flags & (O_CREAT | O_TRUNC | O_APPEND)) != 0) {
         vm.require(Capability::FileWrite, "opening a file for writing");
     }
+    path = check_path(vm, path, args[0]);
     int fd = -1;
     if (int err = files::open(path, flags, mode, fd)) {
         fail(vm, err, args[0]);
@@ -478,11 +527,14 @@ TValue os_strerror(VM& vm, TValue, CallArgs const& args) {
     return vm.str(files::strerror(int(int_arg(vm, args[0], "code"))));
 }
 
-// os.fspath(path): str and bytes as is, the __fspath__ of the rest
+// os.fspath(path): str and bytes as is, the __fspath__ of the rest. The path is checked against
+// the root of a scoped VM (check_path) and returned as the program gave it: os.fspath does not
+// rewrite it, io.open() checks the path it gets again when it opens the file
 TValue os_fspath(VM& vm, TValue, CallArgs const& args) {
     count(vm, args, "fspath", 1, 1);
     TValue v = args[0];
     if (v.is<String>() || v.is<Bytes>() || vm.isinstance(v, vm.b.str) || vm.isinstance(v, vm.b.bytes)) {
+        check_path(vm, v.is<String>() ? v.as<String>()->data : v.as<Bytes>()->data, v);
         return v;
     }
     TValue fspath;
@@ -495,6 +547,7 @@ TValue os_fspath(VM& vm, TValue, CallArgs const& args) {
         vm.raise(vm.b.TypeError, "expected " + vm.type_name(v) + ".__fspath__() to return str or bytes, not " +
                                      vm.type_name(path));
     }
+    check_path(vm, path.is<String>() ? path.as<String>()->data : path.as<Bytes>()->data, path);
     return path;
 }
 

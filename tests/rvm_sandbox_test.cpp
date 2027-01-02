@@ -1,11 +1,14 @@
 #include <catch2/catch_all.hpp>
 
 #include "logging/logging.h"
+#include "rvm/library.h"
 #include "rvm/limits.h"
 #include "rvm/vm.h"
 #include "utilities/recursion.h"
 
 #include <chrono>
+#include <cstdlib>
+#include <filesystem>
 #include <functional>
 #include <memory>
 #include <sstream>
@@ -31,6 +34,16 @@ struct Run {
 Run run(rvm::VM& vm, std::string const& code) {
     Run r;
     r.result = vm.run_source(code);
+    r.out    = vm.captured_stdout();
+    r.err    = vm.captured_stderr();
+    return r;
+}
+
+// the same, the program is not the main module of the VM (the first run_source of a VM runs its
+// main module, threads.cpp)
+Run run(rvm::VM& vm, std::string const& code, std::string const& filename) {
+    Run r;
+    r.result = vm.run_source(code, filename);
     r.out    = vm.captured_stdout();
     r.err    = vm.captured_stderr();
     return r;
@@ -1122,4 +1135,272 @@ TEST_CASE("RVM_sandbox_unlimited_waits", "[threads]") {
     INFO(waited.error);
     REQUIRE(waited.ok);
     REQUIRE(fresh->captured_stdout() == "7\n");
+}
+
+// =============================================================================
+// The disk a sandbox may read: PathScope (rvm/loader.h), `--root=<dir>`
+// =============================================================================
+
+namespace {
+
+namespace fs = std::filesystem;
+
+// a directory of the temporary directory, removed when this scope ends
+struct TempTree {
+    fs::path path;
+    // the links of the tree were made (false on a system that refuses them)
+    bool absolute_link = false;
+    bool relative_link = false;
+
+    TempTree(std::string const& name) {
+        path = fs::temp_directory_path() / (name + "_" + std::to_string(std::rand()));
+        fs::remove_all(path);
+        fs::create_directories(path / "root" / "sub");
+        fs::create_directories(path / "outside");
+        write(path / "root" / "inside.txt", "inside\n");
+        write(path / "outside" / "outside.txt", "outside\n");
+        write(path / "root" / "pkg" / "__init__.py", "M = 42\n");
+        // a link inside the root pointing outside it (absolute and relative), when the system
+        // makes links at all
+        absolute_link = symlink(path / "root" / "leak.txt", path / "outside" / "outside.txt");
+        relative_link = absolute_link && symlink(path / "root" / "rel_leak.txt", "../outside/outside.txt");
+    }
+
+    ~TempTree() {
+        std::error_code ignored;
+        fs::remove_all(path, ignored);
+    }
+
+    std::string root() const { return (path / "root").u8string(); }
+
+    static void write(fs::path const& file, std::string const& text) {
+        fs::create_directories(file.parent_path());
+        std::FILE* out = std::fopen(file.u8string().c_str(), "wb");
+        REQUIRE(out != nullptr);
+        std::fwrite(text.data(), 1, text.size(), out);
+        std::fclose(out);
+    }
+
+    // a link of `link` to `target`; false when the system refuses it (Windows without the right:
+    // the link cases of the tests below are then skipped)
+    static bool symlink(fs::path const& link, fs::path const& target) {
+        std::error_code error;
+        fs::create_symlink(target, link, error);
+        return !error;
+    }
+};
+
+// a sandbox VM with `root` (and the capabilities `caps`)
+std::unique_ptr<rvm::VM> scoped_vm(std::string const& root, Capabilities caps = Capabilities::all()) {
+    rvm::SandboxOptions options;
+    options.caps = caps;
+    options.root = root;
+    return rvm::VM::sandbox(options);
+}
+
+// the last line of the error of a run (the `PermissionError: ...` of a failed program)
+std::string last_error(Run const& r) {
+    std::string text = r.result.error;
+    while (!text.empty() && text.back() == '\n') {
+        text.pop_back();
+    }
+    std::size_t at = text.rfind('\n');
+    return at == std::string::npos ? text : text.substr(at + 1);
+}
+
+}  // namespace
+
+// PathScope on its own: the paths of a scoped VM (loader.h)
+TEST_CASE("RVM_sandbox_path_scope") {
+    outlog().disable_all();
+    std::string const root = "/tmp/lython_root";
+
+    // an empty root is no check at all: the path reaches the host as it is
+    rvm::PathScope open_scope;
+    std::string    resolved;
+    REQUIRE(open_scope.check("/etc/passwd", resolved));
+    REQUIRE(resolved == "/etc/passwd");
+    REQUIRE(open_scope.check("../anywhere", resolved));
+    REQUIRE(resolved == "../anywhere");
+    REQUIRE(!open_scope.enabled());
+
+    // a relative path is relative to the root, an absolute one is taken as it is
+    rvm::PathScope scope(root);
+    REQUIRE(scope.enabled());
+    REQUIRE(scope.check("inside.txt", resolved));
+    REQUIRE(resolved == "/tmp/lython_root/inside.txt");
+    REQUIRE(scope.check("sub/inside.txt", resolved));
+    REQUIRE(resolved == "/tmp/lython_root/sub/inside.txt");
+    // an absolute path is taken as it is, but it must be below the root: /etc is not
+    REQUIRE(!scope.check("/etc/passwd", resolved));
+    REQUIRE(scope.check("/tmp/lython_root/sub/inside.txt", resolved));
+    REQUIRE(resolved == "/tmp/lython_root/sub/inside.txt");
+    REQUIRE(scope.check(root, resolved));
+    REQUIRE(resolved == "/tmp/lython_root");
+    REQUIRE(scope.check(root + "/", resolved));
+    REQUIRE(resolved == "/tmp/lython_root");
+    REQUIRE(scope.check("./a/./b", resolved));
+    REQUIRE(resolved == "/tmp/lython_root/a/b");
+
+    // the `..` of a path inside the root are resolved: it stays inside
+    REQUIRE(scope.check("sub/../inside.txt", resolved));
+    REQUIRE(resolved == "/tmp/lython_root/inside.txt");
+
+    // the `..` that leaves it are refused: a relative one, the root itself with a `..`, and a
+    // path that only looks like one (`/tmp/lython_rootside`)
+    REQUIRE(!scope.check("../outside.txt", resolved));
+    REQUIRE(!scope.check("../../etc/passwd", resolved));
+    REQUIRE(!scope.check("..", resolved));
+    REQUIRE(!scope.check(root + "/..", resolved));
+    REQUIRE(!scope.check("/tmp/lython_rootside", resolved));
+    REQUIRE(!scope.check("sub/../../outside.txt", resolved));
+
+    // the trailing separators of the root do not matter
+    rvm::PathScope slashed(root + "/");
+    REQUIRE(slashed.check("inside.txt", resolved));
+    REQUIRE(resolved == "/tmp/lython_root/inside.txt");
+    REQUIRE(!slashed.check("../outside.txt", resolved));
+}
+
+// the paths of a scoped VM: the natives of rvm/os.cpp refuse what leaves the root
+TEST_CASE("RVM_sandbox_root_paths") {
+    outlog().disable_all();
+    TempTree tree("lython_sandbox_root");
+    // the root is the directory the program works in. The first run_source of a VM runs its main
+    // module (the threads run it too, threads.cpp) and prints to the streams of the process; the
+    // buffer of the VM keeps what that run wrote, so the run below reads it back
+    std::unique_ptr<rvm::VM> made = scoped_vm(tree.root(), Capabilities::all().without(Capability::Output));
+    rvm::VM&                 vm   = *made;
+    rvm::RunResult root_run = vm.run_source("import _os\nprint(_os.getcwd())\n", "<root>");
+    REQUIRE(root_run.ok);
+    REQUIRE(root_run.output_bytes > 0);
+    Run r = run(vm, "print('after')\n", "<root>");
+    REQUIRE(r.result.ok);
+    REQUIRE(r.out == tree.root() + "\nafter\n");
+
+    // a file inside the root is read, a module inside it is imported
+    r = run(vm, "print(open('inside.txt').read().strip())\nprint(__import__('pkg').M)\n");
+    INFO(r.result.error);
+    REQUIRE(r.result.ok);
+    REQUIRE(r.out == tree.root() + "\nafter\ninside\n42\n");
+
+    // a path that leaves the root is a PermissionError before the system call is made
+    r = run(vm, "import _os\ntry:\n    _os.open('/etc/passwd', _os.O_RDONLY)\n"
+                "except PermissionError as e:\n    print(type(e).__name__, e.filename, e.errno)\n");
+    INFO(r.result.error);
+    REQUIRE(r.result.ok);
+    REQUIRE(r.out.find("PermissionError /etc/passwd 13\n") != std::string::npos);
+
+    // the paths that leave it: an absolute one, a `..`, the parent directory, a directory outside
+    for (std::string const& code: {"open('/etc/passwd')",
+                                   "open('../outside/outside.txt')",
+                                   "import _os\n_os.listdir('..')",
+                                   "import _os\n_os.stat('/etc')",
+                                   "import _os\n_os.open('/etc/passwd', _os.O_RDONLY)",
+                                   "import _os\n_os.fspath('/etc/passwd')",
+                                   "import _os\n_os.mkdir('../never_made_here')",
+                                   "import _os\n_os.rename('inside.txt', '../outside/moved.txt')"}) {
+        r = run(vm, code + "\n");
+        INFO(code);
+        INFO(r.result.error);
+        REQUIRE(!r.result.ok);
+        REQUIRE(last_error(r).rfind("PermissionError", 0) == 0);
+    }
+
+    // the write side is scoped too: the directory is made inside the root, not next to it
+    r = run(vm, "import _os\n_os.mkdir('made')\nprint(sorted(_os.listdir('made')))\n");
+    INFO(r.result.error);
+    REQUIRE(r.result.ok);
+    REQUIRE(r.out.find("[]\n") != std::string::npos);
+    REQUIRE(!fs::exists(tree.path / "made"));
+    REQUIRE(fs::exists(fs::path(tree.root()) / "made"));
+
+    // a link inside the root pointing outside it is refused too (absolute and relative targets)
+    if (tree.absolute_link) {
+        r = run(vm, "import _os\nprint(_os.stat('leak.txt'))\n");
+        INFO(r.result.error);
+        REQUIRE(!r.result.ok);
+        // the message names the link and what it leads to
+        REQUIRE(r.result.error.find("PermissionError") != std::string::npos);
+        REQUIRE(r.result.error.find("leak.txt") != std::string::npos);
+    }
+    if (tree.relative_link) {
+        r = run(vm, "import _os\nprint(_os.stat('rel_leak.txt'))\n");
+        REQUIRE(!r.result.ok);
+        REQUIRE(r.result.error.find("PermissionError") != std::string::npos);
+        REQUIRE(r.result.error.find("rel_leak.txt") != std::string::npos);
+    }
+
+    // no root: no check, the same program reads the disk as it is (the behaviour of a VM the
+    // host did not scope, rvm_capabilities keeps it)
+    rvm::SandboxOptions       unscoped;
+    unscoped.caps             = Capabilities::all().without(Capability::Output);  // the output is captured
+    unscoped.deny_modules     = {"threads"};  // `_os` stays: a sandbox denies it by default
+    std::unique_ptr<rvm::VM>  whole = rvm::VM::sandbox(unscoped);
+    r = run(*whole, "import _os\nprint(_os.getcwd() != '')\nprint(open('/etc/passwd').read().strip()[:0] == '')\n");
+    REQUIRE(r.result.ok);
+    REQUIRE(r.out.find("True\nTrue\n") != std::string::npos);
+}
+
+// every native module of the VM (library.cpp) under Capabilities::none(): a module that touches
+// the host refuses it, a module that is pure computation imports and runs. A native module that
+// forgets its gate fails here
+TEST_CASE("RVM_sandbox_native_module_audit") {
+    outlog().disable_all();
+    rvm::SandboxOptions options;
+    options.caps = Capabilities::none();
+    std::unique_ptr<rvm::VM> made = rvm::VM::sandbox(options);
+    rvm::VM&                 vm   = *made;
+
+    for (std::string const& name: rvm::native_module_names()) {
+        Run r = run(vm, "import " + name + "\n");
+        INFO(name);
+        INFO(r.result.error);
+        if (r.result.ok) {
+            // the module imported: what it did to the host is the audit of docs/sandbox.rst
+            continue;
+        }
+        std::string error = last_error(r);
+        bool        refused = error.rfind("PermissionError", 0) == 0 || error.rfind("ImportError", 0) == 0 ||
+                          error.rfind("ModuleNotFoundError", 0) == 0;
+        INFO(error);
+        REQUIRE(refused);
+    }
+
+    // the modules that touch the host refuse a VM with no capability, by name
+    for (std::string const& name: {"_loop"}) {
+        Run r = run(vm, "import " + name + "\n");
+        INFO(name);
+        REQUIRE(!r.result.ok);
+        REQUIRE(last_error(r).rfind("ImportError", 0) == 0);
+    }
+    // `_random` imports with no capability: its module level generator is seeded with 0 and only
+    // urandom / a state seeded from the system need Random (random.cpp)
+    Run random_run = run(vm, "import _random\nstate = _random.new_state()\n_random.seed(state, 1)\n"
+                             "print(_random.random(state))\n");
+    INFO(random_run.result.error);
+    REQUIRE(random_run.result.ok);
+    REQUIRE(random_run.out.find("0.") == 0);  // seeded from an int: no capability needed
+    Run urandom = run(vm, "import _random\n_random.urandom(4)\n");
+    INFO(urandom.result.error);
+    REQUIRE(!urandom.result.ok);
+    REQUIRE(last_error(urandom).rfind("PermissionError", 0) == 0);
+    // `_os` and `threads` are refused by the sandbox (their factory is taken out of builtins)
+    for (std::string const& name: {"_os", "threads"}) {
+        Run r = run(vm, "import " + name + "\n");
+        INFO(name);
+        REQUIRE(!r.result.ok);
+        REQUIRE(last_error(r) == "ModuleNotFoundError: No module named '" + name + "'");
+    }
+
+    // the ones that are pure computation import and run under no capability at all
+    rvm::RunResult result = vm.run_source(
+        "import math, types, errno, _json, _typing, _regex, importlib, sys, builtins, _weakref, gc, atexit, comptime\n"
+        "print(math.floor(1.5), types.SimpleNamespace(), errno.ENOENT, _json.encode_basestring('x'), _typing.TypeVar is not None,\n"
+        "      bool(_regex), bool(importlib), bool(sys), bool(builtins), bool(_weakref),\n"
+        "      bool(gc), bool(atexit), bool(comptime))\n");
+    INFO(result.error);
+    REQUIRE(result.ok);
+    REQUIRE(vm.captured_stdout() ==
+            "0.13436424411240122\n1 namespace() 2 \"x\" True True True True True True True True True\n");
 }

@@ -627,6 +627,21 @@ void VM::deny_module(std::string const& name) {
     builtins->table.erase(str("__native_module_" + name));
 }
 
+// the natives a sandbox refuses when the host denied no module: `_os` and `threads`, the only
+// ones that touch the OS besides the capability gated ones (_time, _loop, _random). A sandbox
+// that scoped the disk keeps `_os`: its paths go through the root (PathScope), and without it
+// the program could not read the directory it was scoped to
+std::vector<std::string> default_denied_modules(Capabilities const& caps, bool scoped) {
+    std::vector<std::string> denied;
+    if (!scoped) {
+        denied.push_back("_os");
+    }
+    if (!caps.has(Capability::Threads)) {
+        denied.push_back("threads");
+    }
+    return denied;
+}
+
 std::unique_ptr<VM> VM::sandbox(SandboxOptions const& options) {
     std::unique_ptr<VM> vm = std::make_unique<VM>(options.caps);
 
@@ -671,13 +686,11 @@ std::unique_ptr<VM> VM::sandbox(SandboxOptions const& options) {
 
     // the modules refused: `_os` and `threads` by default, the only natives that touch the OS
     // besides the capability gated ones (_time, _loop, _random). A host that grants the Threads
-    // capability wants that module: it is refused only when it did not grant it
+    // capability wants that module: it is refused only when it did not grant it. A sandbox that
+    // scoped the disk keeps `_os`: its paths are the ones of the root (see the scope below)
     std::vector<std::string> denied = options.deny_modules;
     if (denied.empty()) {
-        denied = {"_os"};
-        if (!options.caps.has(Capability::Threads)) {
-            denied.push_back("threads");
-        }
+        denied = default_denied_modules(options.caps, !options.root.empty());
     }
     for (std::string const& name: denied) {
         vm->deny_module(name);
@@ -685,6 +698,21 @@ std::unique_ptr<VM> VM::sandbox(SandboxOptions const& options) {
     // the wall time of the run starts here: a run of this VM measures its deadline from its own
     // start, never from the start of an earlier run of the same VM
     vm->run_deadline = {};
+
+    // the disk the program may read (SandboxOptions::root, `lython rvm --root=<dir>`): every
+    // path of the os natives is resolved against it and a path that leaves it is a PermissionError
+    // (rvm/os.cpp). The imports of sys.path go through the same scope; the library directory is
+    // outside the root by design and stays readable (loader.h)
+    if (!options.root.empty()) {
+        vm->scope = std::make_shared<PathScope>(options.root);
+        for (auto const& loader: vm->loaders) {
+            if (auto const* path = dynamic_cast<PathLoader const*>(loader.get())) {
+                if (auto disk = std::dynamic_pointer_cast<DiskFileSystem>(path->fs)) {
+                    disk->scope = vm->scope;
+                }
+            }
+        }
+    }
     return vm;
 }
 

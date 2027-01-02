@@ -14,6 +14,7 @@ Contents:
    sema
    comptime
    stdlib
+   sandbox
    testing
    mcp
    coverage

@@ -109,10 +109,15 @@ The sandbox of a run
 ``VM::sandbox(SandboxOptions const&)`` (``src/rvm/limits.h``) makes a VM for a program the host
 does not trust: the capabilities it grants (``SandboxOptions::caps``, none by default), the hard
 limits of its run (``ResourceLimits``: steps, memory, wall time, output, recursion depth, the size
-of the objects the natives build) and the native modules it refuses. A sandbox refuses ``_os`` and
+of the objects the natives build), the directory its file system is scoped to
+(``SandboxOptions::root``) and the native modules it refuses. A sandbox refuses ``_os`` and
 ``threads`` by default (they are the only natives that touch the OS besides the capability gated
 ones): their factory is taken out of ``builtins``, so ``import <name>`` raises a
-``ModuleNotFoundError`` like a module that is not there.
+``ModuleNotFoundError`` like a module that is not there. A sandbox with a root keeps ``_os``: its
+paths are the ones of that root.
+
+The scope of the disk (``--root=<dir>``) and the table of every native that touches the host and
+its gate are in :doc:`sandbox`.
 
 The command line reaches it with ``lython rvm``:
 
@@ -121,7 +126,9 @@ The command line reaches it with ``lython rvm``:
   ``Clock``, ...; ``file_read`` and ``File-Read`` name the same one), or ``all``. An unknown name
   is an error. ``--allow`` and ``--deny`` both imply ``--sandbox``: the names are granted to (or
   taken out of) the whole set, and the default denied modules apply
-* ``--root=<dir>``: the directory ``FileRead`` / ``FileWrite`` are scoped to
+* ``--root=<dir>``: the directory ``FileRead`` / ``FileWrite`` are scoped to: every path of the
+  program is resolved against it and a path that leaves it is a ``PermissionError``. Implies
+  ``--sandbox``, and keeps ``_os`` (its paths are the ones of the root)
 * ``--steps``, ``--memory``, ``--time``, ``--max-output``, ``--max-depth``: the limits, ``0`` for
   "no limit"
 * ``--stop-reason``: ``stopped: <reason>`` on stderr when the run did not finish
