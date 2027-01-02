@@ -363,13 +363,11 @@ jobs:
         with:
           node-version: "20"
 
-      # `npm ci` needs a package-lock.json that matches package.json. editors/vscode ships a
-      # hand-written one (there is no node in the development sandbox), so the lock is installed
-      # with `npm install --no-audit --no-fund` instead: it resolves the ranges of package.json and
-      # writes the lock back, which is what `npm ci` would have installed
+      # `npm ci` installs exactly what editors/vscode/package-lock.json pins (generated with
+      # npm 10.8.2 / node 20.18.1, the version of the job below)
       - name: Install
         working-directory: editors/vscode
-        run: npm install --no-audit --no-fund
+        run: npm ci --no-audit --no-fund
 
       - name: Compile
         working-directory: editors/vscode

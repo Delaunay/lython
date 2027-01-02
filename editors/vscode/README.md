@@ -28,12 +28,14 @@ not found. The limits are the ones of `docs/lsp.rst`.
 | setting | default | what it does |
 |---|---|---|
 | `lython.path` | `lython` | the executable the server is started from. A bare name is looked up in the `PATH` of VS Code; a path is used as it is |
-| `lython.importPaths` | `[]` | the extra import paths, passed as `lython lsp --path` (repeatable). Relative paths resolve against the workspace folder |
+| `lython.importPaths` | `[]` | the extra import paths, passed as `lython lsp --path` (repeatable). Relative paths resolve against the workspace folder, which is the working directory the client starts the server in |
 | `lython.traceServer` | `false` | the protocol messages in the Output panel ("Lython Language Server") |
 | `lython.enablePyFiles` | `false` | also run the server on `.py` files. Off by default: the `.py` files of a workspace usually belong to CPython |
 
 The server reads its import paths once, when it starts, so a change of `lython.path` or
-`lython.importPaths` restarts it; `Lython: Restart the language server` does it by hand.
+`lython.importPaths` restarts it; `Lython: Restart the language server` does it by hand. The
+extension also activates on the first `.py` file when `lython.enablePyFiles` is on: the document
+selector of the client is then `lython` and `python`.
 
 ## Build and run
 
@@ -41,7 +43,7 @@ Node 20 or newer, and npm:
 
 ```bash
 cd editors/vscode
-npm ci
+npm ci                     # the committed package-lock.json pins the dependencies
 npm run compile        # tsc -p . -> out/extension.js
 npx --yes @vscode/vsce package --allow-missing-repository -o lython-lsp.vsix
 ```
@@ -55,7 +57,8 @@ code --install-extension lython-lsp.vsix
 
 or from the editor: *Extensions* → the `...` menu → *Install from VSIX…*.
 
-The extension activates on the first `.ly` file. Point `lython.path` at the binary you built
+The extension activates on the first `.ly` file (and on the first `.py` file when
+`lython.enablePyFiles` is on). Point `lython.path` at the binary you built
 (`<tree>/build/build/Debug/bin/lython`), then open a `.ly` file.
 
 ## Manual check

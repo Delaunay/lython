@@ -24,7 +24,8 @@
   ],
   "main": "./out/extension.js",
   "activationEvents": [
-    "onLanguage:lython"
+    "onLanguage:lython",
+    "onLanguage:python"
   ],
   "contributes": {
     "languages": [
@@ -78,7 +79,7 @@
         "lython.enablePyFiles": {
           "type": "boolean",
           "default": false,
-          "description": "Also run the server on .py files. Off by default: the .py files of a workspace belong to CPython, and the client would then send every python file of the workspace to `lython lsp`."
+          "description": "Also run the server on .py files. Off by default: the .py files of a workspace belong to CPython, and the client would then send every python file of the workspace to `lython lsp`. The extension activates on a python file only when this is on."
         }
       }
     }
@@ -94,7 +95,7 @@
   },
   "devDependencies": {
     "@types/node": "^20.11.0",
-    "@types/vscode": "^1.85.0",
+    "@types/vscode": "~1.85.0",
     "@vscode/vsce": "^2.24.0",
     "typescript": "^5.3.3"
   }

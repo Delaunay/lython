@@ -20,8 +20,8 @@ no completion, no formatting, no semantic tokens.
 Build and package it (Node 20 or newer, and npm)::
 
     cd editors/vscode
-    npm ci
-    npm run compile        # tsc -p . -> out/extension.js
+    npm ci                       # the committed package-lock.json pins the dependencies
+    npm run compile              # tsc -p . -> out/extension.js
     npx --yes @vscode/vsce package --allow-missing-repository -o lython-lsp.vsix
 
 Install the package:
@@ -32,25 +32,32 @@ Install the package:
   (the "Run the extension" launch configuration of ``editors/vscode/.vscode/launch.json``, which
   runs ``npm run compile`` first), which runs the extension in a second instance of the editor.
 
-The extension activates on the first ``.ly`` file. The settings are the ones of
-``editors/vscode/package.json``:
+The extension activates on the first ``.ly`` file, and on the first ``.py`` file when
+``lython.enablePyFiles`` is on. The settings are the ones of ``editors/vscode/package.json``:
 
-=================================== ========= ==============================================
-setting                             default   what it does
-=================================== ========= ==============================================
-``lython.path``                     ``lython`` the executable the server is started from: a
-                                        bare name is looked up in the ``PATH`` of VS Code, a
-                                        path is used as it is
-``lython.importPaths``              ``[]``    the extra import paths, passed as ``lython lsp
-                                        --path`` (repeatable). A relative path resolves against
-                                        the workspace folder, which is the working directory the
-                                        client starts the server in
-``lython.traceServer``              ``false`` the protocol messages in the Output panel
-                                        ("Lython Language Server")
-``lython.enablePyFiles``            ``false`` run the server on the ``.py`` files of the
-                                        workspace too. Off by default: the ``.py`` files of a
-                                        workspace usually belong to CPython
-=================================== ========= ==============================================
+.. list-table::
+   :header-rows: 1
+   :widths: 30 12 58
+
+   * - setting
+     - default
+     - what it does
+   * - ``lython.path``
+     - ``lython``
+     - the executable the server is started from: a bare name is looked up in the ``PATH`` of VS
+       Code, a path is used as it is
+   * - ``lython.importPaths``
+     - ``[]``
+     - the extra import paths, passed as ``lython lsp --path`` (repeatable). A relative path
+       resolves against the workspace folder, which is the working directory the client starts the
+       server in
+   * - ``lython.traceServer``
+     - ``false``
+     - the protocol messages in the Output panel ("Lython Language Server")
+   * - ``lython.enablePyFiles``
+     - ``false``
+     - run the server on the ``.py`` files of the workspace too. Off by default: the ``.py`` files
+       of a workspace usually belong to CPython
 
 The server reads its import paths at startup only, so a change of ``lython.path`` or
 ``lython.importPaths`` restarts the client; the command ``Lython: Restart the language server``
@@ -69,85 +76,52 @@ The manual check of an install, the one the extension's README repeats:
 When nothing happens, *Output* → *Lython Language Server* says why the client could not start the
 server; ``lython.path`` is the first thing to check.
 
-.. _lsp_import_paths:
-
 The import paths
 ----------------
 
-``lython lsp --path`` is repeatable and adds a directory to the ones the modules of a document are
-looked in (:ref:`The documents <lsp_documents>`). Without it a document is analysed with the
-``PYTHONPATH`` of the server, the working directory of the process and the directory of the
-document itself, so ``import mymod`` of a project whose root is none of those is a
-``ModuleNotFoundError``::
+:ref:`The import paths <lsp_import_paths>` of the server are its ``--path`` option, repeatable and
+read once at startup; the ``lython.importPaths`` setting above is passed to it as it is. The usage
+of the option, from the binary itself::
 
-    $ lython lsp --path /tmp/demo/src
-
-    Usage: lsp [--help] [--path VAR]
-
-    Optional arguments:
-      -h, --help  shows help message and exits
+    $ lython lsp --help
+    ...
       --path      an additional import path (repeatable) [nargs=0..1] [default: {}]
-
-The option is read once, before the protocol starts, and every analysis of every document is done
-with it. Measured over the wire, on a two line ``main.ly`` that reads ``from lib import greet`` of
-a ``lib.py`` of ``/tmp/lspdemo/src``, with the server started in ``/tmp`` (so the module is in none
-of the directories the server looks in by default)::
-
-    $ lython lsp < messages          # no --path
-    {"jsonrpc":"2.0","method":"textDocument/publishDiagnostics","params":{"uri":
-     "file:///tmp/lspdemo/main.ly","diagnostics":[{"range":{"start":{"line":0,"character":0},
-     "end":{"line":0,"character":21}},"severity":1,"code":"E-import-module-not-found",
-     "source":"lython","message":"ModuleNotFoundError: No module named 'lib'"}]}}
-
-    $ lython lsp --path /tmp/lspdemo/src < messages
-    {"jsonrpc":"2.0","method":"textDocument/publishDiagnostics","params":{"uri":
-     "file:///tmp/lspdemo/main.ly","diagnostics":[]}}
-    {"jsonrpc":"2.0","id":2,"result":{"contents":{"kind":"markdown","value":"…"},
-     "range":{"start":{"line":3,"character":11},"end":{"line":3,"character":16}}}}
-
-The ``value`` of that hover is the markdown fenced block ``python``, ``Callable[[str], str]``,
-followed by the docstring ``Say hello.`` of the ``def`` of ``lib.py``.
-
-``tests/cli/lsp_import_path.py`` (the ctest ``lython_lsp_import_path``) is that run as a test: the
-same document is opened twice, once with no ``--path`` and once with one, and the two answers above
-are what it checks.
 
 Neovim
 ------
 
-``lython lsp`` is a plain LSP server, so nvim's own client is enough (Neovim 0.10 or newer, or
-``nvim-lspconfig`` for older ones). In a ``init.lua``::
+``lython lsp`` is a plain LSP server, so nvim's own client is enough (Neovim **0.11** or newer).
+Two things are needed: the file type of ``.ly``, and the server itself. In a ``init.lua``::
 
-    vim.lsp.config('lython', {
-      cmd = { 'lython', 'lsp', '--path', vim.fn.getcwd() },
-      filetypes = { 'ly' },
-      root_markers = { 'pyproject.toml', '.git' },
+    vim.filetype.add({ extension = { ly = "ly" } })
+
+    vim.lsp.config("lython", {
+      cmd = { "lython", "lsp", "--path", vim.fn.getcwd() },
+      filetypes = { "ly" },
+      root_markers = { "pyproject.toml", ".git" },
     })
-    vim.lsp.enable('lython')
+    vim.lsp.enable("lython")
 
-With ``nvim-lspconfig``, which has no configuration of lython, register it by hand::
+With ``nvim-lspconfig`` on an older nvim, register the configuration by hand -- lspconfig has no
+entry of lython, and ``require('lspconfig').lython`` does not exist before it is registered::
 
-    require('lspconfig').config.setup {
-      name = 'lython',
-      cmd = { 'lython', 'lsp' },
-      filetypes = { 'ly' },
-      root_markers = { 'pyproject.toml', '.git' },
+    require("lspconfig.configs").lython = {
+      default_config = {
+        cmd = { "lython", "lsp" },
+        filetypes = { "ly" },
+        root_dir = require("lspconfig.util").root_pattern("pyproject.toml", ".git"),
+      },
     }
+    require("lspconfig").lython.setup({})
 
-And tell nvim that a ``.ly`` file is the file type ``ly`` (``init.lua``)::
-
-    vim.api.nvim_create_autocmd({ 'BufReadPre', 'BufNewFile' }, {
-      pattern = '*.ly',
-      command = 'setfiletype ly',
-    })
-
-The diagnostics of the server arrive as ``textDocument/publishDiagnostics`` and land in the
-quickfix list; the hover is ``K``.
+The diagnostics of the server arrive as ``textDocument/publishDiagnostics`` and land in
+``vim.diagnostic`` (``[d`` / ``]d`` to move, ``<leader>d`` to list); the hover is ``K``.
 
 Helix
 -----
 
-In ``~/.config/helix/languages.toml``::
+In ``~/.config/helix/languages.toml``. The ``language-servers`` line is what attaches the server:
+without it Helix knows the language but never starts ``lython``::
 
     [[language]]
     name = "lython"
@@ -155,6 +129,7 @@ In ``~/.config/helix/languages.toml``::
     file-types = ["ly"]
     comment-token = "#"
     roots = ["pyproject.toml", ".git"]
+    language-servers = ["lython"]
 
     [language-server.lython]
     command = "lython"
@@ -181,7 +156,8 @@ mode named the buffer::
                  '(python-mode . ("lython" "lsp")))
 
 ``M-x eglot`` then connects, and the diagnostics of the server show up in Flycheck/eglot's own
-overlay; ``M-.`` is the definition, ``C-c C-d`` the hover, ``M-*`` back.
+overlay; ``M-.`` is the definition, ``M-x eldoc-print-current-symbol-info`` (``C-h .``) the hover,
+``M-,`` back to the previous point.
 
 What the clients can do
 -----------------------
