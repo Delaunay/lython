@@ -447,6 +447,8 @@ ImportLib::ImportedLib* ImportLib::importfile(StringRef const& modulepath) {
     if (sema->has_errors()) {
         // the errors of the module are its own: the module importing it is not blamed for them
         sema->errors.clear();
+        sema->dropped_errors.clear();
+        sema->all_errors.clear();
     }
 
     if (host_source) {

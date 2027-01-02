@@ -97,6 +97,7 @@ std::string Workspace::canonical_root() const {
 
 void Workspace::add_import_path(std::string const& path) {
     if (!path.empty()) {
+        import_paths.push_back(path);
         ImportLib::instance()->add_to_path(String(path.c_str()));
         import_dirs.push_back(path);
     }
@@ -203,6 +204,9 @@ void Workspace::read_and_analyse(Entry& entry, std::string const& confined) {
                                        String(analysis.path.c_str()));
     analysis.lex    = new Lexer(*analysis.reader);
     Parser          parser(*analysis.lex);
+    // the dial of the workspace (docs/mode.rst): the parser carries it and reads the `# lython:`
+    // pragma of the file into it
+    parser.options = options;
 
     Module* mod = nullptr;
     try {
@@ -231,7 +235,7 @@ void Workspace::read_and_analyse(Entry& entry, std::string const& confined) {
     analysis.mod = mod;
 
     // the records of the parser and of sema are one list: the parser's first
-    analysis.diagnostics = parser.diagnostics();
+    analysis.diagnostics = parser.filtered_diagnostics();
 
     // sema assumes a syntactically correct AST (src/wasm/api.cpp, `lython format`): a module that
     // did not parse is not analysed
@@ -241,6 +245,8 @@ void Workspace::read_and_analyse(Entry& entry, std::string const& confined) {
     }
 
     SemanticAnalyser* sema = new SemanticAnalyser();
+    // the dial is set before the analysis: `sema_error` drops an error whose code it refuses
+    sema->options = options;
     try {
         sema->exec(mod, 0);
     } catch (RecursionDepthError const& err) {
@@ -258,6 +264,9 @@ void Workspace::read_and_analyse(Entry& entry, std::string const& confined) {
     for (Diagnostic const& diagnostic: sema->diagnostics(analysis.lex)) {
         analysis.diagnostics.push_back(diagnostic);
     }
+    // the consumer boundary (docs/mode.rst): the codes the command line dropped are dropped here,
+    // over the records of the parser and of sema alike
+    analysis.diagnostics = filter_diagnostics(analysis.diagnostics, options);
     analysis.sema   = sema;
     analysis.parsed = true;
     entry.cached    = true;

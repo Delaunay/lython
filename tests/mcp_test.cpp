@@ -25,7 +25,8 @@ using namespace lython::mcp;
 namespace {
 
 // the fixture of the `lython_mcp` ctest: one clean file, one that does not parse, one importing a
-// module that is not there, one package module and one line of 311 characters
+// module that is not there, one package module, one line of 311 characters and the module of the
+// usage tracing tools of the `lython_mcp_tools` ctest
 std::string fixture_root() {
     return (fs::path(LY_MCP_FIXTURE) / "proj").generic_string();
 }
@@ -410,8 +411,8 @@ TEST_CASE("MCP_workspace") {
         Workspace workspace(fixture_root());
         std::vector<std::string> files = workspace.python_files();
         REQUIRE(files == std::vector<std::string>{"clean.py", "import.py", "long_line.py",
-                                                  "pkg/mod.py", "syntax.py"});
-        REQUIRE(files.size() == 5);
+                                                  "pkg/mod.py", "syntax.py", "trace.py"});
+        REQUIRE(files.size() == 6);
     }
 }
 
@@ -451,15 +452,19 @@ TEST_CASE("MCP_tool_diagnostics") {
 
         REQUIRE_FALSE(result.is_error);
         REQUIRE(result.summary == "2 error(s), 0 warning(s)");
-        // five files of the fixture: clean.py, import.py, long_line.py, pkg/mod.py and syntax.py
-        REQUIRE(result.structured.find("files")->as_int() == 5);
+        // six files of the fixture: clean.py, import.py, long_line.py, pkg/mod.py, syntax.py and
+        // trace.py (the module of the usage tracing tools of the `lython_mcp_tools` ctest). It
+        // parses, analyses and imports nothing, so it adds no record: the fixture keeps its two
+        // errors however many files it holds
+        REQUIRE(result.structured.find("files")->as_int() == 6);
         // nothing was skipped: the summary of a complete walk stays the one of the records
         REQUIRE(result.structured.find("skipped")->as_array().empty());
         REQUIRE(member_text(result.structured, "summary") == "2 error(s), 0 warning(s)");
 
         json::Array const& diagnostics = result.structured.find("diagnostics")->as_array();
         REQUIRE(diagnostics.size() == 2);
-        // sorted by file: import.py before syntax.py (clean.py and long_line.py have no record)
+        // sorted by file: import.py before syntax.py (clean.py, long_line.py, pkg/mod.py and
+        // trace.py have no record)
         REQUIRE(member_text(diagnostics[0], "file") == "import.py");
         REQUIRE(member_text(diagnostics[1], "file") == "syntax.py");
         REQUIRE(member_text(diagnostics[0], "code") == "E-import-module-not-found");

@@ -28,6 +28,9 @@ static bool has_syntax_errors(Module* mod) {
     imports.runtime_module = [](String const&) { return true; };
 
     SemanticAnalyser sema(&imports);
+    // the cases are the cases of a `.ly` file: lython mode
+    // (docs/mode.rst)
+    sema.options.mode = Mode::Lython;
     sema.rewrite_calls = false;
     try {
         sema.exec(mod, 0);

@@ -22,6 +22,7 @@
 //    rvm::RunResult r = vm.run_source(code);   // parse + lower + compile + run
 //
 
+#include "mode.h"
 #include "rvm/capabilities.h"
 #include "rvm/coverage.h"
 #include "rvm/limits.h"
@@ -484,6 +485,9 @@ struct VM {
     // the diagnostics of sema (NameError, TypeError, ... that python raises at runtime) stop
     // the compilation of the modules of the program, `lython rvm --strict`
     bool                     strict_sema     = false;
+    // the dial of the analysis (docs/mode.rst): the mode the sema of the code this VM compiles
+    // runs under. The default is the mode of a `.ly` file, the behaviour the VM has always had
+    lython::Mode             analysis_mode   = lython::Mode::Lython;
     // the VM of the constant folding (Capabilities::comptime()), made when first needed
     std::unique_ptr<VM>      comptime_vm;
     std::size_t              max_object_size = 0;

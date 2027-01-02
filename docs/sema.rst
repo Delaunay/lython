@@ -241,6 +241,34 @@ path that reaches the end of the body is one of the values returned. When the re
 A function whose returns do not agree has no type: ``f(1)`` is an unknown value, an annotation it
 is assigned to is not checked against it.
 
+Generators
+----------
+
+A function whose body has a ``yield`` is a generator function, and its annotation says what it
+*yields*: ``def gen() -> i32`` yields ``i32`` (python writes ``-> Iterator[i32]``, lython keeps the
+element type). Every ``yield v`` is checked against it, and so are the elements of a
+``yield from it``. A generator is not "missing a return statement" and it has no inferred return
+type: the value of a ``return`` is the value of the ``StopIteration``, the annotation says nothing
+about it and it is not checked (``yield from`` gives that value back).
+
+The call of a generator function is ``generator[T]``, ``T`` the type it yields, once the body of
+the function was analysed; before that (a call at module level, before the body of the function is
+analysed) it is ``T`` itself, so ``for x in gen()`` knows the elements. A generator expression is
+``generator[T]`` too, ``T`` the type of its element; an asynchronous generator expression is of
+unknown type (sema does not model the async iterators). A ``yield`` inside an annotation of a
+function body still makes the function a generator (python's compiler sees it), the value is never
+yielded and not checked.
+
+A lambda is a function: a lambda whose body yields is a generator function and a call of it is
+``generator[Any]`` (a lambda has no annotation, the elements it yields are unknown), whether it is
+called directly, ``(lambda: (yield 1))()``, or through the name it was bound to,
+``f = lambda: (yield 1); f()``. Its arguments are checked like the ones of any function value
+(arity, keyword arguments, the types). An ``async def``
+function is a coroutine function: a call of it is ``coroutine[R]``, ``R`` what it returns, and
+``await`` of a ``coroutine[T]`` is ``T``. A lambda that does not yield, called directly,
+``(lambda x: x)(1)``, is a function value like any other: its arguments are checked and the call
+gives the type of its body.
+
 Forward references
 ------------------
 
@@ -548,24 +576,35 @@ fails on the warnings too, nothing emits one yet).
 The codes of the errors of sema are the ones of their class (the ones of a ``TypeError`` are the
 ones of what it reports):
 
-=========================================== ===============================
-error                                       code
-=========================================== ===============================
-``NameError``                               ``E-name-undefined``
-``AttributeError``                          ``E-attr-undefined``
-``TypeError``                               ``E-type-incompatible``
-``TypeError`` (name redeclared)              ``E-type-redeclared``
-``TypeError`` (not callable)                ``E-type-not-callable``
-``TypeError`` (wrong number of arguments)   ``E-type-arity``
-``UnsupportedOperand``                      ``E-type-unsupported-operand``
-``ModuleNotFoundError``                     ``E-import-module-not-found``
-``ImportError``                             ``E-import-name-not-found``
-``ValueError``                              ``E-value-unpack``
-``IndexError``                              ``E-index-out-of-range``
-``SemaSyntaxError``                         ``E-syntax``
-``RecursionError``                          ``E-recursion``
-``RecursiveDefinition``                     ``E-definition-recursive``
-=========================================== ===============================
+Every code has a **level** (``src/diagnostic_codes.h``, `mode <mode.html>`_): ``core`` is what
+python also reports, ``type`` the type diagnostics python's type checker also has, ``lython-only``
+the rules that are lython's own. The level is what the dial filters on.
+
+=========================================== =============================== =================
+error                                       code                              level
+=========================================== =============================== =================
+``NameError``                               ``E-name-undefined``              core
+``AttributeError``                          ``E-attr-undefined``              core
+``TypeError``                               ``E-type-incompatible``           type
+``TypeError`` (name redeclared by an
+annotation)                                 ``E-lython-redeclared``           lython-only
+``TypeError`` (a name of another type is
+assigned to it)                             ``E-type-redeclared``             type
+``TypeError`` (not callable)                ``E-type-not-callable``           type
+``TypeError`` (wrong number of arguments)   ``E-type-arity``                  type
+``UnsupportedOperand``                      ``E-type-unsupported-operand``    type
+``ModuleNotFoundError``                     ``E-import-module-not-found``     core
+``ImportError``                             ``E-import-name-not-found``       core
+``ValueError``                              ``E-value-unpack``                type
+``IndexError``                              ``E-index-out-of-range``          type
+``SemaSyntaxError``                         ``E-syntax``                      core
+``RecursionError``                          ``E-recursion``                   core
+``RecursiveDefinition``                     ``E-definition-recursive``        type
+=========================================== =============================== =================
+
+The codes of the rules that are lython's own are the ``E-lython-*`` ones: ``E-lython-redeclared``
+(the "one name, one type" rule), ``E-lython-generator-arrow`` (``-> T`` meaning "yields T"),
+``E-lython-fixed-width`` (the fixed width literal types).
 
 The codes of the parser are the ones of its error kinds: ``E-syntax`` (``SyntaxError``),
 ``E-indentation`` (``IndentationError``), ``E-tab`` (``TabError``), ``E-recursion``.

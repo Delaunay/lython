@@ -1,0 +1,4 @@
+# the project of `tests/cli/mode_pyproject.py`: the dial of the whole project is python's own
+# (docs/mode.rst), so `lython lint` reports what python reports and no more
+[tool.lython]
+mode = "python"

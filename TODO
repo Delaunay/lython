@@ -162,9 +162,16 @@ for: only the intentional runtime errors and the annotation violations (python i
       type, not a union: sema does not narrow (`if x is not None`), the members of an inferred
       union would be reported at every use; the termination analysis does not know NoReturn
       functions (sys.exit) or exhaustive matches
-* [ ] Generators: `-> T` means "yields T" (a lython convention, python writes `-> Iterator[T]`); a
+* [x] Generators: `-> T` means "yields T" (a lython convention, python writes `-> Iterator[T]`); a
       call is `generator[T]` once the body of the generator was analysed, `T` before;
-      GeneratorExp is `generator[T]`, an async def call `coroutine[R]`
+      GeneratorExp is `generator[T]`, an async def call `coroutine[R]`. Done: `check_yielded`
+      types every `yield` (and the elements of a `yield from`) against the annotation, a generator
+      body is exempt from "missing return" and from the return inference and its `return value` is
+      not checked against the yielded type (it is the StopIteration value), a generator function,
+      a generator lambda (called directly or through its name) and a GeneratorExp give
+      `generator[T]` (`Iterator[T]` for an async generator function, unknown for an async
+      GeneratorExp), an `async def` call `coroutine[R]`.
+      Left: the async generators have no object type (`aiter` / `anext` answer `Any`)
 * [ ] match: patterns do not narrow the subject type (`case int(x)` on a `i32 | str` union),
       mapping patterns on a class subject are not checked
 * [ ] Forward references: the bodies of the module level functions are analysed at the end of the

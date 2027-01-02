@@ -1094,6 +1094,30 @@ TEST_CASE("LSP_Definition_Unread_Import") {
     }
 }
 
+TEST_CASE("LSP_Definition_Native_Module") {
+    // a module of the register VM (`sys`) is read from the runtime, not from a file: sema binds no
+    // definition to its word, so the word of its import has no definition and no reference
+    // (`docs/lsp.rst`, "Known limits of the navigation"). A name of a module that *was* read from
+    // a file is still answered, so the two are told apart by the source, not by the word
+    nav_workspace workspace("import sys\nimport nav_greeter\nprint(sys, nav_greeter)\n",
+                            "def greet():\n    return 1\n");
+    DocumentStore store;
+    store.add_import_path(String(workspace.directory.c_str()));
+    store.open(String(workspace.main_uri.c_str()), workspace.read("main.py"), 1);
+    //   main.py         0: import sys
+    //                   1: import nav_greeter
+    //                   2: print(sys, nav_greeter)
+    // the imports are read: no diagnostic. `sys` is the module of the runtime (line 0, column 7)
+    REQUIRE(store.diagnostics(String(workspace.main_uri.c_str())).empty());
+    REQUIRE(definition_at(store, workspace.main_uri, 0, 7).empty());
+    REQUIRE(references_at(store, workspace.main_uri, 0, 7).empty());
+    // `nav_greeter` of the next statement is a module that was read from a file: its definition is
+    // the whole file it was read from (line 0, column 0), and its word on line 2 is a reference
+    REQUIRE(definition_at(store, workspace.main_uri, 1, 7) == workspace.greeter_uri + "#0:0-1:0");
+    REQUIRE(references_at(store, workspace.main_uri, 1, 7) ==
+            workspace.main_uri + "#2:11-2:22 " + workspace.main_uri + "#1:7-1:18");
+}
+
 TEST_CASE("LSP_References_Escaped_Uri") {
     // a directory with a space: the client sends `%20`, the importer reads the decoded path
     namespace fs = std::filesystem;
