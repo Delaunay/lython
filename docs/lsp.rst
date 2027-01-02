@@ -178,10 +178,12 @@ The word is mapped to the definition it is bound to:
 The word of an import is the word of the source the cursor is inside: the name of an import and its
 alias are answered by the definition they bind, and the name of the module the statement names is
 answered by the module itself. When the word names no binding of its own (the module of a
-``from m import x``, a relative import, a module sema did not read) the definition is the one the
-module the statement names holds under that word. The module is the tree of the first name of the
-statement whose value is a node of another module (``GCObject::tree_root``), and the names of a
-statement are read in order, so the first one that belongs to another tree gives that tree.
+``from m import x``, a module sema did not read) the definition is the one the module the statement
+names holds under that word. A relative import names no module the server can read, so it is
+answered with nothing ("Known limits of the navigation" below). The module is the tree of the
+first name of the statement whose value is a node of another module (``GCObject::tree_root``), and
+the names of a statement are read in order, so the first one that belongs to another tree gives
+that tree.
 
 The range of the answer is the word of the definition, not the whole statement: the name of a
 ``def`` / ``class`` (looked for after its keyword), the target of an assignment, or the word of the
@@ -190,9 +192,17 @@ definition of a name is the word that binds it, so the definition of ``message``
 ``message = greet("world")`` is the target ``message`` of that assignment (``3:0-3:7``), not the
 value ``greet("world")``; a definition whose word cannot be found in its source falls back to the
 range of the node. A module carries no word of its own: the definition of the module an import
-names is the whole file that module was read from, from its first line and its first character to
-its last (``location_of``, ``src/lsp/navigation.cpp``). ``from pkg.greeter import greet`` answers
-the range ``0:0-10:0`` of ``pkg/greeter.py``, the ten lines of that file.
+names is the whole file that module was read from, starting at its first line and its first
+character (``location_of``, ``src/lsp/navigation.cpp``). ``from pkg.greeter import greet`` answers
+the range ``0:0-5:0`` of the six line ``pkg/greeter.py`` of ``tests/cli/lsp_document_flow.py``
+(measured there). The end of that range is measured, not intended: it stops at the start of the
+last line of the file, one line too early (aa3f507f4f78).
+
+A name an import bound is answered by the file of the module it was read from: ``from
+pkg.greeter import greet`` gives the ``def`` of ``pkg/greeter.py``, and ``import pkg.greeter as
+greeter`` answers the file of that module under the alias the statement binds (``greeter``, and
+every use of it). A dotted ``import pkg.greeter`` with no ``as`` binds no word of its own, so
+neither the module it names nor a use of it is answered.
 
 A definition of another module is answered from that module. The AST of an imported module is
 owned by the importer of the store (``ImportLib::owns_mod``), so its ranges are converted with the
@@ -217,16 +227,17 @@ looked for under the word of the attribute: the word of the value of the attribu
 (``nav_greeter`` of ``nav_greeter.shout``) is not a use of the declaration the attribute resolves
 to.
 
-The references are looked for in the module the definition belongs to (the module of an import is
-the module that defines the name) and in the documents that read it: the document of that module
-itself, under the uri the client opened it under, the document of the file that module was read
-from, and the documents that hold a binding whose value is a node of it or of another tree of the
-same file (a binding sema made without a value reads the module the import that binds it names).
-Two documents that do not import each other are not readers of each other. A reference is the word
-of the name of the definition (a ``def`` / ``class``), the word of an ``Attribute`` whose attribute
-is that name, every ``Name`` of a document that carries the name it is bound to and is not bound by
-a scope of its own (see below), and the word ``x`` of an import that names the definition
-(``from m import x``, ``from m import x as y``). That word is a reference from every cursor position
+The documents that are searched are the ones the server holds: the document of the definition
+itself, under the uri the client opened it under, the document of the file that its module was
+read from, and the documents that hold a binding whose value is a node of it or of another tree of
+the same file (a binding sema made without a value reads the module the import that binds it
+names). Two documents that do not import each other are not readers of each other, and a use
+written in a module the analysis read but that no document holds is not found either ("Known
+limits of the navigation" below). A reference is the word of the name of the definition (a
+``def`` / ``class``), the word of an ``Attribute`` whose attribute is that name, every ``Name`` of
+a document that carries the name it is bound to and is not bound by a scope of its own (see
+below), and the word ``x`` of an import that names the definition (``from m import x``, ``from m
+import x as y``). That word is a reference from every cursor position
 and whatever ``includeDeclaration`` says: the declaration is only the definition itself (the
 ``def`` / ``class``, or the target of the assignment that binds a name), answered once and only
 when the client asked for it. The alias ``y`` is a reference only under its own word (see the
@@ -261,10 +272,9 @@ Known limits of the navigation
 * the type parameters of ``def f[T]()`` are read as names of the scope around the ``def``;
 * a definition of another module is answered from the file the importer read: an unsaved change
   of that module in the client moves no range;
-* the references are looked for in the documents the server holds and in the modules the analysis
-  of those documents read, not in the workspace of the client: a use in a file that was never
-  opened is not found, and a use in a module the analysis read but that no document holds is not
-  found either. There is no workspace wide search and no ``textDocument/documentSymbol``;
+* the references are looked for in the documents the server holds, not in the workspace of the
+  client: a use in a file that was never opened is not found. There is no workspace wide search
+  and no ``textDocument/documentSymbol``;
 * a local or a parameter used inside a function body has no definition and no references: sema
   drops the scope of a function when it finishes with it (``Scope::~Scope``), so
   ``Bindings::find`` cannot see it. A local that shadows a name of the module is not answered
@@ -276,10 +286,6 @@ Known limits of the navigation
   alias), not under the word ``shout`` (the cursor on the ``def``);
 * a name sema does not bind is not answered: the bindings sema keeps are the ones of the scope it
   left open when it read the document, so a name whose binding was dropped has none;
-* the alias of an ``import m as n`` has no definition, and neither has a use of it: the module a
-  statement names is answered only under the word of that module (the ``pkg`` of
-  ``import pkg.greeter as greeter``), not under the alias the statement binds. The alias of a
-  ``from m import x as y`` is answered (it is the definition ``m`` holds under ``x``);
 * the file a module was read from is the one the importer recorded when it read it
   (``ImportLib::recorded_file``), and a module the importer did not read from a file has none:
   the module of a relative import, a module that was not found, a module of the runtime. Those

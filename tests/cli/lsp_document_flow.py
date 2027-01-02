@@ -4,7 +4,8 @@ initialize -> textDocument/didOpen(pkg/greeter.py) -> textDocument/didOpen(main.
 it) -> textDocument/hover of the imported name -> textDocument/definition of that use ->
 textDocument/references of it, with and without the declaration -> textDocument/definition of a
 name of the importing document -> textDocument/didChange -> textDocument/hover ->
-textDocument/didClose -> textDocument/hover -> shutdown -> exit
+textDocument/didClose -> textDocument/hover, textDocument/definition and
+textDocument/references of that closed document -> shutdown -> exit
 
 The two documents are files of a package written in a temporary directory, and the directory is
 given to the server as PYTHONPATH: the importing document is analysed with the imported one, so the
