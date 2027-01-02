@@ -1095,8 +1095,8 @@ TEST_CASE("LSP_Definition_Unread_Import") {
 }
 
 TEST_CASE("LSP_Definition_Native_Module") {
-    // a module of the register VM (`sys`) is read from the runtime, not from a file: the server
-    // holds no source for it, so the word of its import has no definition and no reference
+    // a module of the register VM (`sys`) is read from the runtime, not from a file: sema binds no
+    // definition to its word, so the word of its import has no definition and no reference
     // (`docs/lsp.rst`, "Known limits of the navigation"). A name of a module that *was* read from
     // a file is still answered, so the two are told apart by the source, not by the word
     nav_workspace workspace("import sys\nimport nav_greeter\nprint(sys, nav_greeter)\n",
