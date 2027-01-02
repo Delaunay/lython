@@ -563,10 +563,75 @@ void copy_module_bindings(SemanticAnalyser& sema, Bindings const* module) {
     }
 }
 
+// does the module bind `name`? `Bindings::find` is not const (it is written through the hidden
+// range of an analysis) and the bindings of the module are const here: the entries are read
+// instead, the forward ones skipped like `Bindings::find` skips them
+bool module_binds(Bindings const* module, StringRef const& name) {
+    if (module == nullptr) {
+        return false;
+    }
+    for (BindingEntry const& entry: module->bindings) {
+        if (!entry.forward && entry.name == name) {
+            return true;
+        }
+    }
+    return false;
+}
+
+// what one example of a block binds: the names it bound and the types it gave them. An example
+// is analysed in its own analyser, so without this the name an earlier example of the same
+// docstring bound is undefined in the next one (`>>> x = double(2)` then `>>> x`), which is both
+// a false `NameError` and a lost type. The value of a name is not carried over (it is a node of
+// the snippet the example was analysed from); the type is, and so is the snippet it belongs to
+// until the block is done
+struct ExampleBindings {
+    // one entry per name, in the order the example bound them, the last binding of a name last
+    Array<BindingEntry> entries;
+    // the types the entries hold, kept alive here: a type is a node of the snippet the example
+    // was analysed from, and the snippet is freed when the example is done (the analyser of the
+    // next example would otherwise own a freed type)
+    std::vector<std::unique_ptr<Module>> snippets;
+
+    // the entries of `sema` that `module` does not already bind: the names the example made of
+    // its own (the builtins of the analyser and the names of the module keep their binding)
+    void collect(SemanticAnalyser& sema, Bindings const* module, std::unique_ptr<Module> snippet) {
+        bool any = false;
+        for (BindingEntry const& entry: sema.bindings.bindings) {
+            if (entry.forward || !entry.name) {
+                continue;
+            }
+            if (module_binds(module, entry.name)) {
+                continue;
+            }
+            entries.push_back(entry);
+            any = true;
+        }
+        // the snippet of an example that bound nothing is not kept
+        if (any) {
+            snippets.push_back(std::move(snippet));
+        }
+    }
+
+    // the entries are read into `into`, a name the analyser already binds keeps the binding it
+    // has: the entries of a later example do not change the type a name of the module has. The
+    // value of an entry is a node of the snippet an earlier example was analysed from, and that
+    // snippet is freed: the entry carries the type and the type id only, never the node
+    void apply(SemanticAnalyser& sema, Bindings const* module) const {
+        for (BindingEntry const& entry: entries) {
+            if (module_binds(module, entry.name)) {
+                continue;
+            }
+            if (sema.bindings.find(entry.name) != nullptr) {
+                continue;
+            }
+            sema.bindings.add(entry.name, nullptr, entry.type, entry.type_id, entry.store_id);
+        }
+    }
+};
+
 }  // namespace
 
-Array<Diagnostic> check_doctest_block(DoctestBlock const& block, Module const& module,
-                                      AbstractLexer* lexer) {
+Array<Diagnostic> check_doctest_block(DoctestBlock const& block, Module const& module) {
     Array<Diagnostic> out;
     // the file the block was read from and the source of the module: the records name its lines,
     // and the printer prints them
@@ -576,6 +641,11 @@ Array<Diagnostic> check_doctest_block(DoctestBlock const& block, Module const& m
     // (`Module::bindings`). The analyser of the module is gone by the time the examples are
     // checked, so a module without them is checked against the builtins alone
     Bindings const* bindings = module.bindings;
+    // the names the examples of one block bind, carried over to the examples after them: a
+    // docstring is one narrative, `>>> x = double(2)` and then `>>> x` reads the `x` of the
+    // example before it. The carry-over is local to the block and to this call (the Bindings of
+    // the module are const here, and the analyser of the next example is seeded from them again)
+    ExampleBindings carried;
     ImportLib*      lib      = ImportLib::instance();
     lib->runtime_module      = [](String const& name) {
         return rvm::provides_module(std::string(name.c_str()));
@@ -627,6 +697,9 @@ Array<Diagnostic> check_doctest_block(DoctestBlock const& block, Module const& m
             ~OwnerGuard() { self.own = saved; }
         } owner{sema, snippet.get()};
         copy_module_bindings(sema, bindings);
+        // the names the examples of this block bound before this one, with the types they gave
+        // them: a name the module binds keeps the type of the module
+        carried.apply(sema, bindings);
 
         try {
             sema.exec(snippet.get(), 0);
@@ -668,7 +741,10 @@ Array<Diagnostic> check_doctest_block(DoctestBlock const& block, Module const& m
                                             : diagnostic.range.end_col_offset + prompt;
             out.push_back(record);
         }
-        (void)lexer;
+        // the names this example bound are the ones the next example of the block sees: their
+        // types, not their values (the values are nodes of this snippet). The snippet is kept
+        // while a later example reads one of its types
+        carried.collect(sema, bindings, std::move(snippet));
 
         GCObject::shared_owner() = previous_owner;
     }

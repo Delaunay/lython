@@ -496,17 +496,17 @@ TEST_CASE("doctest_example_indent") {
 
     // docstrings that open with a newline: no block-level dedent. Counting the block
     // indentation twice, or dedenting by the first line's indentation, strips the want again.
-    // Their `line` is the line of the `>>>` in the file: the text starts on the line of the
-    // opening quotes, so its first line is empty and the body is the line after it
+    // Their `line` is the line the text of the docstring starts on: the line of the opening
+    // quotes, which the first (empty) line of the text shares with the `>>>`
     REQUIRE(blocks[3].examples.size() == 2);
-    CHECK(blocks[3].examples[0].line == 33);
+    CHECK(blocks[3].examples[0].line == 32);
     CHECK(blocks[3].examples[0].indent == 4);
     CHECK(blocks[3].examples[0].want == "  x");
-    CHECK(blocks[3].examples[1].line == 35);
+    CHECK(blocks[3].examples[1].line == 34);
     CHECK(blocks[3].examples[1].indent == 6);
     CHECK(blocks[3].examples[1].want == "  y");
     REQUIRE(blocks[4].examples.size() == 1);
-    CHECK(blocks[4].examples[0].line == 44);
+    CHECK(blocks[4].examples[0].line == 43);
     CHECK(blocks[4].examples[0].indent == 4);
     CHECK(blocks[4].examples[0].want == "  x");
 }
@@ -1055,13 +1055,14 @@ TEST_CASE("doctest_checked_example") {
                                             "total",
                                             "Point",
                                             "area",
-                                            "show"});
-    REQUIRE(blocks.size() == 6);
+                                            "show",
+                                            "twice"});
+    REQUIRE(blocks.size() == 7);
 
     // `add`: the second example calls the module function with the wrong types
     lython::Array<Diagnostic> add;
     INFO("checking add");
-    add = lython::check_doctest_block(blocks[0], *module.tree, &module.lex);
+    add = lython::check_doctest_block(blocks[0], *module.tree);
     REQUIRE(add.size() == 1);
     CHECK(add[0].line == 13);
     CHECK(std::string(add[0].line_file.data(), add[0].line_file.size()) == path);
@@ -1080,7 +1081,7 @@ TEST_CASE("doctest_checked_example") {
 
     // `greet`: the name the module does not bind
     lython::Array<Diagnostic> const greet =
-        lython::check_doctest_block(blocks[1], *module.tree, &module.lex);
+        lython::check_doctest_block(blocks[1], *module.tree);
     REQUIRE(greet.size() == 1);
     CHECK(greet[0].line == 24);
     CHECK(std::string(greet[0].message.data(), greet[0].message.size()) ==
@@ -1098,7 +1099,7 @@ TEST_CASE("doctest_checked_example") {
     // reported at the line of that `...` line of the file (33), with its text and the `^` under
     // the call, past the `...     ` prompt -- not at the line of the `>>>` (32)
     lython::Array<Diagnostic> const total =
-        lython::check_doctest_block(blocks[2], *module.tree, &module.lex);
+        lython::check_doctest_block(blocks[2], *module.tree);
     REQUIRE(total.size() == 1);
     CHECK(total[0].line == 33);
     std::string const total_text = printed(total[0], &module.lex);
@@ -1112,7 +1113,7 @@ TEST_CASE("doctest_checked_example") {
     // `Point`: the docstring of the class is indented, its `>>>` by eight: the `^` is past the
     // indentation and the prompt of the line of the file
     lython::Array<Diagnostic> const point =
-        lython::check_doctest_block(blocks[3], *module.tree, &module.lex);
+        lython::check_doctest_block(blocks[3], *module.tree);
     REQUIRE(point.size() == 1);
     CHECK(point[0].line == 41);
     std::string const point_text = printed(point[0], &module.lex);
@@ -1123,6 +1124,49 @@ TEST_CASE("doctest_checked_example") {
                           "    |        >>> Point(1, 2) > Point(0, 0)\n"
                           "    |            ^^^^^^^^^^^^^^^^^^^^^^^^^\n"
                           "TypeError: unsupported operand type(s) for Gt: 'Point' and 'Point'\n");
+
+    // `show`: the docstring binds `name` in its first example and reads it in the two after it.
+    // The name of the module keeps the type the module gave it (the `str` of the parameter), so
+    // nothing is reported of this block: the carry-over does not make the example wrong
+    lython::Array<Diagnostic> const show =
+        lython::check_doctest_block(blocks[4], *module.tree);
+    INFO(block_ids(blocks));
+    CHECK(show.empty());
+
+    // `twice`: the same, with a name the example binds itself (`who`): the two `show(who)` read
+    // the `str` the first example gave it
+    lython::Array<Diagnostic> const twice =
+        lython::check_doctest_block(blocks[5], *module.tree);
+    CHECK(twice.empty());
+}
+
+TEST_CASE("doctest_checked_example_carry_over") {
+    // tests/cases/doctest/reuse.py: the examples of one docstring are one narrative. A name an
+    // example binds is read by the examples after it (`>>> x = double(2)` then `>>> x`), with
+    // the type the example gave it; a name the module binds keeps the type of the module, so the
+    // wrong-type call of the last example is still reported and nothing else is
+    std::string const path  = case_path("reuse.py").string();
+    lython::String const code = case_text("reuse.py");
+    auto const         blocks = lython::doctests_in_file(path);
+    AnalysedModule     module = analyse(path, code);
+
+    REQUIRE(blocks.size() == 2);
+    CHECK(std::string(blocks[0].qualname.data(), blocks[0].qualname.size()) == "double");
+
+    lython::Array<Diagnostic> const records =
+        lython::check_doctest_block(blocks[0], *module.tree);
+    // the three examples that carry `x` over are clean, only `add(x, "s")` is wrong: `x` is the
+    // `int` the first example gave it, not the `str` of the parameter of `add`
+    INFO(block_ids(blocks));
+    REQUIRE(records.size() == 1);
+    CHECK(records[0].line == 19);
+    std::string const text = printed(records[0], &module.lex);
+    INFO(text);
+    CHECK(text == "File \"" + path + "\", line 19, in <module>\n"
+                      "    |    >>> add(x, \"s\")\n"
+                      "    |        ^^^^^^^^^^^\n"
+                      "TypeError: expression `add(x, \"s\")` of type `(int, str) -> int` is not "
+                      "compatible with expression `add` of type `(int, int) -> int`\n");
 }
 
 TEST_CASE("doctest_checked_example_json") {
@@ -1133,7 +1177,7 @@ TEST_CASE("doctest_checked_example_json") {
 
     auto const blocks  = lython::doctests_in_file(path);
     lython::Array<Diagnostic> const records =
-        lython::check_doctest_block(blocks[0], *module.tree, &module.lex);
+        lython::check_doctest_block(blocks[0], *module.tree);
     REQUIRE(records.size() == 1);
 
     json::Value const record = diagnostic_json(records[0]);

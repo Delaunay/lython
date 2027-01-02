@@ -1464,7 +1464,7 @@ SET_TESTS_PROPERTIES(lython_tests_strict PROPERTIES
 # `>>> ` prompt. The fixture holds no `test_` function, so the run collects no test (exit 2)
 LYTHON_TESTS(doctest_strict --strict)
 SET_TESTS_PROPERTIES(lython_tests_doctest_strict PROPERTIES
-  PASS_REGULAR_EXPRESSION "line 7, in <module>.*>>> add.*\\^\\^\\^\\^\\^.*TypeError: expression .*1 error\\(s\\) in the examples.*status=2"
+  PASS_REGULAR_EXPRESSION "line 7, in <module>.*>>> add.*\\|        \\^\\^\\^\\^\\^.*TypeError: expression .*1 error\\(s\\) in the examples.*status=2"
   FAIL_REGULAR_EXPRESSION "did not pass")
 
 # the alias of the command: `lython test` is `lython tests`

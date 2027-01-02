@@ -56,9 +56,9 @@ using DoctestList = Array<V>;
 // indentation of the example and its `>>> ` / `... ` prompt added to the columns of the snippet
 // -- so the printer puts the `^` under the expression of the line of the file.
 //
-// `lexer` reads the source of the module (nullptr: the printer has no source line of its own).
-Array<Diagnostic> check_doctest_block(DoctestBlock const& block, Module const& module,
-                                      AbstractLexer* lexer = nullptr);
+// The names the examples of the block bind are carried over to the examples after them, the
+// ones of the module keep the type the module gave them.
+Array<Diagnostic> check_doctest_block(DoctestBlock const& block, Module const& module);
 
 // one example that did not do what it said
 struct DoctestFailure {

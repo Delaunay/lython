@@ -442,8 +442,6 @@ Array<Diagnostic> check_examples(TestFile const& file, Module const& module, Str
 // record like the ones of the module are (at the line of its `>>>`, not at the line of the
 // snippet the example was analysed from), and how many there are
 std::string example_errors(TestFile const& file) {
-    StringBuffer reader(file.text, String(file.path.c_str()));
-    Lexer        lex(reader);
     std::stringstream ss;
     std::size_t       blocking = 0;
     for (Diagnostic const& diagnostic: file.examples) {
@@ -451,7 +449,7 @@ std::string example_errors(TestFile const& file) {
             continue;
         }
         blocking += 1;
-        SemaErrorPrinter(ss, &lex).print(diagnostic);
+        SemaErrorPrinter(ss, nullptr).print(diagnostic);
         ss << "\n";
     }
     ss << blocking << " error(s) in the examples (--strict)";
@@ -628,10 +626,8 @@ Array<Diagnostic> check_examples(TestFile const& file, Module const& module, Str
     if (file.document) {
         return diagnostics;
     }
-    StringBuffer reader(text, String(file.path.c_str()));
-    Lexer        lex(reader);
     for (DoctestBlock const& block: doctest_blocks(file.path)) {
-        for (Diagnostic const& diagnostic: check_doctest_block(block, module, &lex)) {
+        for (Diagnostic const& diagnostic: check_doctest_block(block, module)) {
             diagnostics.push_back(diagnostic);
         }
     }

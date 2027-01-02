@@ -564,14 +564,6 @@ Array<DoctestBlock> extract_python_doctests(String const& filename, String const
                 block.qualname = qualname;
 
                 Array<String> lines = split_lines(doc);
-                // the 1-based file line of `lines[0]`: `block.offset` is the line the text
-                // *starts* on, the token's line minus its newlines. A docstring that opens with
-                // a newline (`"""` and its first line of text on the same source line) has an
-                // empty first line, so its body is on the line after that
-                int first_line = block.offset;
-                if (!lines.empty() && strip(lines[0]).empty()) {
-                    first_line += 1;
-                }
                 // the block default: a `# doctest: +NAME` on its own line before the first
                 // `>>>`. It is read here (and not in parse_examples) because a docstring whose
                 // text starts with a newline has its body on the line after the token, so the
@@ -587,7 +579,7 @@ Array<DoctestBlock> extract_python_doctests(String const& filename, String const
                     }
                 }
                 // every example is dedented by its own `>>>` indentation (parse_examples)
-                parse_examples(lines, first_line, block.module_default, block.examples);
+                parse_examples(lines, block.offset, block.module_default, block.examples);
 
                 if (!block.examples.empty()) {
                     blocks.push_back(block);

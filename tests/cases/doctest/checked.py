@@ -69,3 +69,12 @@ def show(name: str) -> None:
     >>> show(name)
     >>> show(name)
     """
+
+
+def twice(name: str) -> None:
+    """Say hello twice, with a name the example binds itself.
+
+    >>> who = "lython"
+    >>> show(who)
+    >>> show(who)
+    """
