@@ -1908,6 +1908,31 @@ TEST_CASE("MCP_usage_tracing_tools") {
         fs::remove_all(root);
     }
 
+    SECTION("`find_references` is not truncated when every use fits in the answer") {
+        // a root of its own: a module the entry imports and one use of a name of it
+        std::string root = scratch_root("lython_mcp_find_references");
+        write_file(root + "/extmod.py", "def used():\n    return 1\n");
+        write_file(root + "/c.py", "import extmod\n\n\nextmod.used()\n");
+
+        Workspace local(root);
+        // one use, asked for fifty: the answer holds it and says it is not truncated
+        json::Value const& answer = query(local, "find_references",
+                                          R"({"file": "c.py", "symbol": "extmod", "max_results": 50})");
+        REQUIRE(member_array(answer, "uses").size() == 1);
+        REQUIRE(answer.find("total")->as_int() == 1);
+        REQUIRE(answer.find("max_results")->as_int() == 50);
+        REQUIRE_FALSE(answer.find("truncated")->as_bool());
+
+        // one use, asked for one: still nothing was cut
+        ToolResult whole = tool_find_references(local, json::parse(
+            R"({"file": "c.py", "symbol": "extmod", "max_results": 1})"));
+        REQUIRE_FALSE(whole.is_error);
+        REQUIRE_FALSE(whole.structured.find("truncated")->as_bool());
+        REQUIRE(whole.summary.find("(truncated)") == std::string::npos);
+
+        fs::remove_all(root);
+    }
+
     SECTION("the parameters") {
         ToolResult none = tool_find_references(workspace, json::parse(R"({"file": "pkg/mod.py"})"));
         REQUIRE(none.is_error);

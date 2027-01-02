@@ -159,6 +159,8 @@ TEST_CASE("Query_Find_Definition") {
         // resolve) are not definitions: the answer holds every definition of the name, so it is
         // not truncated whatever the notes say
         REQUIRE_FALSE(flag(at(answer, "truncated")));
+        REQUIRE(number(at(answer, "total")) == 1);
+        REQUIRE(number(at(answer, "max_results")) == MAX_RESULTS);
     }
 
     SECTION("by the qualified name of a method") {
@@ -251,6 +253,26 @@ TEST_CASE("Query_Find_References") {
         REQUIRE(number(at(reads, "total")) == 2);
         REQUIRE(size_of(at(reads, "uses")) == 2);
         REQUIRE(text(at(at(reads, "uses").as_array()[0], "kind")) == "read");
+        // every use fits in the answer: nothing was cut, so the answer is not truncated
+        REQUIRE_FALSE(flag(at(reads, "truncated")));
+    }
+
+    SECTION("truncated only when the bound cut something") {
+        // two read uses of `f`: asked for two, the answer holds both and says it is not truncated
+        auto full = find_references(q.index, "f", "read", 2);
+        REQUIRE(number(at(full, "total")) == 2);
+        REQUIRE(size_of(at(full, "uses")) == 2);
+        REQUIRE(number(at(full, "max_results")) == 2);
+        REQUIRE_FALSE(flag(at(full, "truncated")));
+        // asked for one, the answer holds one of the two and says it is truncated
+        auto cut = find_references(q.index, "f", "read", 1);
+        REQUIRE(number(at(cut, "total")) == 2);
+        REQUIRE(size_of(at(cut, "uses")) == 1);
+        REQUIRE(flag(at(cut, "truncated")));
+        // a name with no use at all is never truncated
+        auto none = find_references(q.index, "no_such_name", "all", 50);
+        REQUIRE(number(at(none, "total")) == 0);
+        REQUIRE_FALSE(flag(at(none, "truncated")));
     }
 
     SECTION("the bound of max_results") {
@@ -736,6 +758,9 @@ TEST_CASE("Query_Call_Paths") {
         json::Array const& path = at(answer, "paths").as_array()[0].as_array();
         REQUIRE(path.size() == 1);
         REQUIRE(text(path[0]) == "rec");
+        // the one path fits in the answer: nothing was cut, so the answer is not truncated
+        REQUIRE(number(at(answer, "total")) == 1);
+        REQUIRE_FALSE(flag(at(answer, "truncated")));
     }
 
     SECTION("the paths are bounded") {

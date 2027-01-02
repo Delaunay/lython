@@ -139,7 +139,10 @@ by ``unique_ptr``, one per request. Every answer ends with the same tail -- ``tr
 cannot drift. ``unresolved`` holds the notes of the index (a module that could not be loaded, a
 call the index could not resolve) and the names the analysis of the module left unresolved: a note
 is never dropped silently. The notes are not entries of the answer, so an answer that holds every
-definition of a name is not ``truncated`` because of them.
+definition of a name is not ``truncated`` because of them. ``truncated`` is ``total`` greater than
+the number of entries the answer holds, and that count is read before the array it comes from is
+moved into the answer: an answer that holds every entry it found is never ``truncated``, whatever
+the bound the caller asked for.
 
 .. code-block:: cpp
 
