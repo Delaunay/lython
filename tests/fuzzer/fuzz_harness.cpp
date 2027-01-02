@@ -320,6 +320,9 @@ void analyse_into(Outcome& outcome, String const& code) {
         } restore{previous_owner};
 
         SemanticAnalyser sema(&imports);
+        // the corpus pins the diagnostics of a `.ly` program: lython mode, the one that reports
+        // every diagnostic (docs/mode.rst)
+        sema.options.mode = Mode::Lython;
         sema.rewrite_calls = false;
         try {
             sema.exec(mod, 0);

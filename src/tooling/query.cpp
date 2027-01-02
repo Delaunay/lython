@@ -21,6 +21,9 @@ using Document = json::Value;
 json::Object bounded_result(int total, int returned, int max_results, Array<String> const& notes,
                             bool cut = false) {
     json::Object members;
+    // `returned` is the number of entries the answer holds. Every caller reads it from its array
+    // *before* that array is moved into the answer: a moved-from `Array` has size 0, and nothing
+    // in the code says `Array` is a `std::vector`.
     // `truncated`: the query stopped before it had read all of the entries (a bound, a node
     // budget, a depth limit). The notes of the answer (`unresolved`) are not entries of it: a
     // query that answers a definition and reports the calls it could not resolve is not truncated
@@ -1149,13 +1152,17 @@ json::Value find_definition(SourceIndex const& index, String const& symbol, int 
         definitions.resize(limit);
     }
 
+    // the count is read before the array is moved into the answer: a moved-from `Array` has size 0
+    int const returned = int(definitions.size());
+
     json::Object members;
     members.emplace_back("symbol", Document(std::string(symbol.data(), symbol.size())));
     members.emplace_back("definitions", Document(std::move(definitions)));
     // the notes of the index (`sys` is provided by the runtime, the calls the index could not
-    // resolve) are notes of the answer, not entries of it: the answer holds every definition of
-    // the name, so it is not truncated whatever the notes say
-    return result(std::move(members), total, int(definitions.size()), limit, notes);
+    // resolve) are notes of the answer, not entries of it, so they never make the answer truncated;
+    // the bound does: a name defined twice answers one definition of the two with `max_results` of
+    // one, and that answer is truncated
+    return result(std::move(members), total, returned, limit, notes, total > returned);
 }
 
 json::Value find_references(SourceIndex const& index, String const& symbol, String const& kind,
@@ -1211,13 +1218,16 @@ json::Value find_references(SourceIndex const& index, String const& symbol, Stri
         use_docs.push_back(use_json(kept[i]));
     }
 
+    // both counts are read before the arrays are moved into the answer: a moved-from `Array` has
+    // size 0, and reading it afterwards would report every answer with a use as truncated
+    int const returned = int(use_docs.size());
+
     json::Object members;
     members.emplace_back("symbol", Document(std::string(symbol.data(), symbol.size())));
     members.emplace_back("kind", Document(std::string(kind.data(), kind.size())));
     members.emplace_back("definitions", Document(std::move(definition_docs)));
     members.emplace_back("uses", Document(std::move(use_docs)));
-    return result(std::move(members), total, int(use_docs.size()), limit, notes,
-                  total > int(use_docs.size()));
+    return result(std::move(members), total, returned, limit, notes, total > returned);
 }
 
 json::Value callers(SourceIndex const& index, String const& function, int depth, int max_results) {
@@ -1393,11 +1403,14 @@ json::Value call_paths(SourceIndex const& index, String const& from, String cons
         }
     }
 
+    // the count is read before the array is moved into the answer: a moved-from `Array` has size 0
+    int const returned = int(path_docs.size());
+
     json::Object members;
     members.emplace_back("from", Document(std::string(from.data(), from.size())));
     members.emplace_back("to", Document(std::string(to.data(), to.size())));
     members.emplace_back("paths", Document(std::move(path_docs)));
-    return result(std::move(members), total, int(path_docs.size()), limit, notes, truncated || left);
+    return result(std::move(members), total, returned, limit, notes, truncated || left);
 }
 
 json::Value unused(SourceIndex const& index, String const& scope, int max_results) {

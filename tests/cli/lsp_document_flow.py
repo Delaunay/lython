@@ -4,7 +4,8 @@ initialize -> textDocument/didOpen(pkg/greeter.py) -> textDocument/didOpen(main.
 it) -> textDocument/hover of the imported name -> textDocument/definition of that use ->
 textDocument/references of it, with and without the declaration -> textDocument/definition of a
 name of the importing document -> textDocument/didChange -> textDocument/hover ->
-textDocument/didClose -> textDocument/hover -> shutdown -> exit
+textDocument/didClose -> textDocument/hover, textDocument/definition and
+textDocument/references of that closed document -> shutdown -> exit
 
 The two documents are files of a package written in a temporary directory, and the directory is
 given to the server as PYTHONPATH: the importing document is analysed with the imported one, so the
@@ -19,10 +20,11 @@ the imported name (`greet`) are two words of the same line: the word under the c
 the cursor is inside, and the definition of the imported name is the `def` of the other document,
 never the word of the import itself.
 
-Every message is checked: the capabilities of the server, the diagnostics published for the two
-documents, the hover of a name before and after the change, the definition and the references of
-the imported name, the hover of a document that was closed, and the reply of the shutdown. The exit
-code of the server is checked too.
+Every message is checked: the capabilities of the server (the hover, the definition and the
+references are all advertised), the diagnostics published for the two documents, the hover of a
+name before and after the change, the definition and the references of the imported name, the
+definition and the references of a document that was closed (nothing to answer any more), and the
+reply of the shutdown. The exit code of the server is checked too.
 
 The messages are written one at a time and the replies are read as they come: a client that waits
 for the reply of its request before sending the next one must not deadlock the server. The stderr
@@ -493,12 +495,23 @@ def flow(process, main_uri, package_uri, main_file, package_file,
     ok &= check("definition of an undefined name", definition_of(client, 11, main_uri, 1,
                                                                  used_column), None)
 
-    # didClose: the document is forgotten, a hover on it has nothing to show
+    # didClose: the document is forgotten, a hover on it has nothing to show and the navigation is
+    # not answered on it either. Both answer `null`, the same rule the hover already checks: a
+    # request on a document that is not open is answered with nothing, and `null` (not an empty
+    # array) is what the server writes when it has nothing to answer at all
     client.send(did_close(main_uri))
     value, span, kind = hover_of(client, 12, main_uri, 4, used_column)
     ok &= check("hover of a closed document", value, None)
     ok &= check("hover range of a closed document", span, None)
     ok &= check("hover kind of a closed document", kind, None)
+    #   MAIN[4] == '    return greet("world")\n': the use of the imported name, before the close it
+    # answered the `def` of the package and the two references of main.py
+    ok &= check("definition of a closed document", definition_of(client, 15, main_uri, 4,
+                                                                used_column), None)
+    ok &= check("references of a closed document", references_of(client, 16, main_uri, 4,
+                                                                used_column), None)
+    ok &= check("references of a closed document, with the declaration",
+                references_of(client, 17, main_uri, 4, used_column, True), None)
     # the package is still open: its definition is still answered
     value, span, kind = hover_of(client, 13, package_uri, 3, definition_column)
     ok &= check("hover of the package after the close", value, GREET_HOVER)

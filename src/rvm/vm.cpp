@@ -4231,8 +4231,13 @@ analyse_code(VM& vm, std::string const& code, CompileOptions const& options, Syn
     StringBuffer reader(lython::String(code.c_str()), lython::String(filename.c_str()));
     Lexer        lex(reader);
     Parser       parser(lex);
+    // the dial of the analysis (docs/mode.rst): the parser reads the `# lython:` pragma of the
+    // code into the options, the sema of the code below runs under them
+    parser.options = options.analysis;
 
     std::unique_ptr<lython::Module> mod(parser.parse_module());
+    // a copy: the options are the caller's, the pragma of the code is read into this one
+    AnalysisOptions analysis = parser.options;
     if (parser.has_errors()) {
         StringStream ss;
         parser.show_diagnostics(ss);
@@ -4349,6 +4354,9 @@ analyse_code(VM& vm, std::string const& code, CompileOptions const& options, Syn
         } restore{previous_owner};
 
         SemanticAnalyser sema(&imports);
+        // the dial of the analysis (docs/mode.rst): the mode the caller gave the compiler, and
+        // the pragma of the code
+        sema.options = analysis;
         sema.rewrite_calls = false;
         try {
             sema.exec(mod.get(), 0);
@@ -4485,6 +4493,9 @@ analyse_code(VM& vm, std::string const& code, CompileOptions const& options, Syn
             } restore{previous_owner};
 
             SemanticAnalyser sema(&imports);
+            // the dial of the analysis (docs/mode.rst): the mode the caller gave the compiler,
+            // and the pragma of the code
+            sema.options = analysis;
             sema.rewrite_calls = false;
             try {
                 sema.exec(mod.get(), 0);
@@ -4591,6 +4602,8 @@ Proto* compile_code(VM& vm, std::string const& code, CompileOptions const& optio
 Proto* compile_source(VM& vm, std::string const& code, std::string const& filename, std::string& error) {
     CompileOptions options;
     options.filename = filename;
+    // the dial of the analysis (docs/mode.rst): the mode of the VM, the one its caller set
+    options.analysis.mode = vm.analysis_mode;
     SyntaxErrorInfo info;
     Proto*          proto = compile_code(vm, code, options, info);
     if (proto == nullptr) {
@@ -4980,6 +4993,8 @@ TValue VM::import(std::string const& requested, Dict* globals) {
         // the SyntaxError of the module source, like python
         CompileOptions options;
         options.filename = source.file;
+        // the dial of the analysis (docs/mode.rst): the mode of the VM
+        options.analysis.mode = analysis_mode;
         SyntaxErrorInfo error;
         Proto*          proto = compile_code(*this, source.code, options, error);
         if (proto == nullptr) {

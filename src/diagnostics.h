@@ -24,7 +24,9 @@
 //
 
 #include "ast/nodes.h"
+#include "diagnostic_codes.h"
 #include "dtypes.h"
+#include "mode.h"
 
 namespace lython {
 
@@ -104,5 +106,31 @@ struct Diagnostic {
 // the diagnostics that stop the program (the errors), and how many of them there are
 bool        has_blocking(Array<Diagnostic> const& diagnostics);
 std::size_t count_blocking(Array<Diagnostic> const& diagnostics);
+
+// Is a diagnostic reported under these options?
+//
+// A code the command line enabled (`--enable-code`) is always reported; otherwise the level of
+// the code (src/diagnostic_codes.h) decides: `python` keeps the core, `gradual` adds the type
+// diagnostics, `lython` adds the lython only rules. A code the table does not know is core, so a
+// new code is reported by every mode.
+//
+// The mode is an analysis choice and sema applies it at the source: `SemanticAnalyser::sema_error`
+// drops an error whose code the mode refuses, so the analysis itself never sees it.
+bool diagnostic_allowed(Diagnostic const& diagnostic, AnalysisOptions const& options);
+
+// Is a diagnostic shown to the user under these options?
+//
+// The mode (diagnostic_allowed) and the codes the command line dropped (`--disable-code`): a
+// dropped code is a display choice, so it is applied at the consumer boundary and not by the
+// analyser -- a record of a dropped code stays in `SemanticAnalyser::errors`, an in process
+// consumer (the LSP quickfix of a code the mode refuses, TIDE) can still ask for it.
+bool diagnostic_shown(Diagnostic const& diagnostic, AnalysisOptions const& options);
+
+// the diagnostics of `diagnostics` that `diagnostic_shown` keeps, in the order they came: the
+// filter of the consumers (`lython lint`, the MCP workspace, the language server)
+Array<Diagnostic> filter_diagnostics(Array<Diagnostic> diagnostics, AnalysisOptions const& options);
+
+// the diagnostics `diagnostic_allowed` keeps: the filter of the analyser itself
+Array<Diagnostic> filter_for_mode(Array<Diagnostic> diagnostics, AnalysisOptions const& options);
 
 }  // namespace lython

@@ -12,6 +12,7 @@ Contents:
    :maxdepth: 2
 
    sema
+   mode
    comptime
    stdlib
    sandbox

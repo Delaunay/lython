@@ -33,6 +33,7 @@
 //
 
 #include "ast/nodes.h"
+#include "mode.h"
 #include "rvm/coverage.h"
 #include "rvm/opcodes.h"
 #include "rvm/value.h"
@@ -86,6 +87,9 @@ struct CompileOptions {
     // of the code: false for the code that can run with globals given when it runs (exec, eval,
     // compile(), a reloaded module: `exec("len(x)", {"len": f})`)
     bool fold_names = true;
+    // the strictness dial of the analysis (docs/mode.rst): the mode the sema of the code runs
+    // under. The default is the mode of a `.ly` file, the behaviour the VM has always had
+    AnalysisOptions analysis;
 };
 
 // why the source could not be compiled

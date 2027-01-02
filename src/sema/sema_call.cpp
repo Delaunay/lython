@@ -1188,6 +1188,38 @@ static BindingEntry* callee_binding(Bindings& bindings, ExprNode* func) {
     return name != nullptr ? bindings.find(name->id) : nullptr;
 }
 
+// The type of the call of a function whose body was analysed:
+//
+// * a generator function (`yield` in its body) returns an iterator over what it yields:
+//   `generator[T]`, `T` the type of its annotation (`-> T` means "yields T"), an async generator
+//   an `Iterator[T]` (sema does not model the async iterators)
+// * a coroutine function (`async def`) returns a `coroutine[R]`, awaiting it gives `R`
+//
+// The annotation says nothing about the yield type when the function is annotated with a
+// protocol or an unknown type: the result is the annotation itself. `yields` is the type the
+// function yields (nullptr when it is not known: a lambda has no annotation), `annotated` the
+// type of the annotation itself.
+static TypeExpr* generator_call_result(SemanticAnalyser* sema,
+                                       Node*            n,
+                                       bool             generator,
+                                       bool             async,
+                                       TypeExpr*        yields,
+                                       TypeExpr*        annotated) {
+    if (!generator && !async) {
+        return nullptr;
+    }
+    if (generator) {
+        // a protocol annotation (Iterator[T], Iterable[T]) or an unknown one: the annotation is
+        // the result, it says nothing about the elements
+        if (yields == nullptr || !protocol_name(annotated).empty()) {
+            return nullptr;
+        }
+        TypeExpr* elt = sema->read_result(yields);
+        return async ? make_iterator(elt, n) : make_object_type("generator", elt, n);
+    }
+    return make_object_type("coroutine", sema->read_result(annotated), n);
+}
+
 TypeExpr* SemanticAnalyser::call(Call* n, int depth) {
     TypeExpr*          type = exec(n->func, depth);
     CallArgs           args = call_arguments(n, depth);
@@ -1378,17 +1410,31 @@ TypeExpr* SemanticAnalyser::call(Call* n, int depth) {
             reorder_arguments(n, def);
         }
 
-        // a generator function returns an iterator over what it yields
-        if (def->generator && arrow->returns != nullptr && protocol_name(arrow->returns).empty()) {
-            TypeExpr* yields = read_result(arrow->returns);
-            return def->async ? make_iterator(yields, n)
-                              : make_object_type("generator", yields, n);
-        }
-        // a coroutine function returns a coroutine, awaiting it gives the value it returns
-        if (def->async && !def->generator) {
-            return make_object_type("coroutine", read_result(arrow->returns), n);
+        // the result of a generator / coroutine function, see generator_call_result
+        if (TypeExpr* result = generator_call_result(this, n, def->generator, def->async,
+                                                    arrow->returns, arrow->returns)) {
+            return result;
         }
         return read_result(arrow->returns);
+    }
+
+    // a generator lambda called through a name (or through any value): its arrow is the arrow
+    // sema made from its body, whose `returns` is empty because the body yields. The arguments
+    // are checked by the call of a function value below (the arity, the keyword arguments, the
+    // types), only the result is replaced: a call of a generator function is `generator[Any]`,
+    // a lambda has no annotation so the elements it yields are unknown
+    TypeExpr* result = nullptr;
+    if (Lambda* lam = cast<Lambda>(n->func)) {
+        if (lam->generator) {
+            result = make_object_type("generator", make_any(n), n);
+        }
+    } else if (type != nullptr && !is_unresolved_type(type)) {
+        if (Arrow* arrow = cast<Arrow>(type)) {
+            Lambda* lam = cast<Lambda>(arrow->lambda);
+            if (lam != nullptr && lam->generator) {
+                result = make_object_type("generator", make_any(n), n);
+            }
+        }
     }
 
     // an object with __call__
@@ -1567,7 +1613,8 @@ TypeExpr* SemanticAnalyser::call(Call* n, int depth) {
         if (!compatible(arrow, got)) {
             SEMA_ERROR(n, TypeError, n, got, n->func, arrow, LOC);
         }
-        return read_result(arrow->returns);
+        // a generator lambda yields: the call is a generator, not the type of its body
+        return result != nullptr ? result : read_result(arrow->returns);
     }
 
     // values that cannot be called: numbers, strings, containers, modules

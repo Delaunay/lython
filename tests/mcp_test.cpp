@@ -25,7 +25,8 @@ using namespace lython::mcp;
 namespace {
 
 // the fixture of the `lython_mcp` ctest: one clean file, one that does not parse, one importing a
-// module that is not there, one package module and one line of 311 characters
+// module that is not there, one package module, one line of 311 characters and the module of the
+// usage tracing tools of the `lython_mcp_tools` ctest
 std::string fixture_root() {
     return (fs::path(LY_MCP_FIXTURE) / "proj").generic_string();
 }
@@ -410,8 +411,8 @@ TEST_CASE("MCP_workspace") {
         Workspace workspace(fixture_root());
         std::vector<std::string> files = workspace.python_files();
         REQUIRE(files == std::vector<std::string>{"clean.py", "import.py", "long_line.py",
-                                                  "pkg/mod.py", "syntax.py"});
-        REQUIRE(files.size() == 5);
+                                                  "pkg/mod.py", "syntax.py", "trace.py"});
+        REQUIRE(files.size() == 6);
     }
 }
 
@@ -451,15 +452,19 @@ TEST_CASE("MCP_tool_diagnostics") {
 
         REQUIRE_FALSE(result.is_error);
         REQUIRE(result.summary == "2 error(s), 0 warning(s)");
-        // five files of the fixture: clean.py, import.py, long_line.py, pkg/mod.py and syntax.py
-        REQUIRE(result.structured.find("files")->as_int() == 5);
+        // six files of the fixture: clean.py, import.py, long_line.py, pkg/mod.py, syntax.py and
+        // trace.py (the module of the usage tracing tools of the `lython_mcp_tools` ctest). It
+        // parses, analyses and imports nothing, so it adds no record: the fixture keeps its two
+        // errors however many files it holds
+        REQUIRE(result.structured.find("files")->as_int() == 6);
         // nothing was skipped: the summary of a complete walk stays the one of the records
         REQUIRE(result.structured.find("skipped")->as_array().empty());
         REQUIRE(member_text(result.structured, "summary") == "2 error(s), 0 warning(s)");
 
         json::Array const& diagnostics = result.structured.find("diagnostics")->as_array();
         REQUIRE(diagnostics.size() == 2);
-        // sorted by file: import.py before syntax.py (clean.py and long_line.py have no record)
+        // sorted by file: import.py before syntax.py (clean.py, long_line.py, pkg/mod.py and
+        // trace.py have no record)
         REQUIRE(member_text(diagnostics[0], "file") == "import.py");
         REQUIRE(member_text(diagnostics[1], "file") == "syntax.py");
         REQUIRE(member_text(diagnostics[0], "code") == "E-import-module-not-found");
@@ -1899,6 +1904,50 @@ TEST_CASE("MCP_usage_tracing_tools") {
         json::Value whole = query(many, "callers", R"({"file": "many.py", "function": "f1"})");
         REQUIRE(member_array(whole, "callers").size() == 1);
         REQUIRE_FALSE(whole.find("truncated")->as_bool());
+
+        fs::remove_all(root);
+    }
+
+    SECTION("`find_references` is not truncated when every use fits in the answer") {
+        // a root of its own: a module the entry imports and one use of a name of it
+        std::string root = scratch_root("lython_mcp_find_references");
+        write_file(root + "/extmod.py", "def used():\n    return 1\n");
+        write_file(root + "/c.py", "import extmod\n\n\nextmod.used()\n");
+
+        Workspace local(root);
+        // one use, asked for fifty: the answer holds it and says it is not truncated
+        json::Value const& answer = query(local, "find_references",
+                                          R"({"file": "c.py", "symbol": "extmod", "max_results": 50})");
+        REQUIRE(member_array(answer, "uses").size() == 1);
+        REQUIRE(answer.find("total")->as_int() == 1);
+        REQUIRE(answer.find("max_results")->as_int() == 50);
+        REQUIRE_FALSE(answer.find("truncated")->as_bool());
+
+        // one use, asked for one: still nothing was cut
+        ToolResult whole = tool_find_references(local, json::parse(
+            R"({"file": "c.py", "symbol": "extmod", "max_results": 1})"));
+        REQUIRE_FALSE(whole.is_error);
+        REQUIRE_FALSE(whole.structured.find("truncated")->as_bool());
+        REQUIRE(whole.summary.find("(truncated)") == std::string::npos);
+
+        // a name the entry module and the imported one both define, asked for one of the two
+        write_file(root + "/extmod.py", "def used():\n    return 1\n\n\ndef used_again():\n    return 2\n");
+        write_file(root + "/c.py",
+                   "import extmod\n\n\ndef used_again():\n    return extmod.used()\n");
+        Workspace two(root);
+        json::Value both = query(two, "find_definition",
+                                 R"({"file": "c.py", "symbol": "used_again"})");
+        REQUIRE(member_array(both, "definitions").size() == 2);
+        REQUIRE(both.find("total")->as_int() == 2);
+        REQUIRE_FALSE(both.find("truncated")->as_bool());
+
+        ToolResult one = tool_find_definition(two, json::parse(
+            R"({"file": "c.py", "symbol": "used_again", "max_results": 1})"));
+        REQUIRE_FALSE(one.is_error);
+        REQUIRE(member_array(one.structured, "definitions").size() == 1);
+        REQUIRE(one.structured.find("total")->as_int() == 2);
+        REQUIRE(one.structured.find("truncated")->as_bool());
+        REQUIRE(one.summary.find("(truncated)") != std::string::npos);
 
         fs::remove_all(root);
     }

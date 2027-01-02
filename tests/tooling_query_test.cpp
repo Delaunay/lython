@@ -156,9 +156,11 @@ TEST_CASE("Query_Find_Definition") {
         REQUIRE(number(at(at(found, "range"), "lineno")) == 6);
         REQUIRE(text(at(found, "signature")) == "def f(a, b = 1)");
         // the notes of the answer (`sys` is provided by the runtime, the calls the index could not
-        // resolve) are not definitions: the answer holds every definition of the name, so it is
-        // not truncated whatever the notes say
+        // resolve) are not definitions: the answer holds every definition of the name, so the notes
+        // never make it truncated
         REQUIRE_FALSE(flag(at(answer, "truncated")));
+        REQUIRE(number(at(answer, "total")) == 1);
+        REQUIRE(number(at(answer, "max_results")) == MAX_RESULTS);
     }
 
     SECTION("by the qualified name of a method") {
@@ -203,6 +205,29 @@ TEST_CASE("Query_Find_Definition") {
     SECTION("the bound of max_results") {
         auto answer = find_definition(q.index, "f", -1, -1, 0);
         REQUIRE(number(at(answer, "max_results")) == MAX_RESULTS);
+    }
+
+    SECTION("truncated only when the bound cut a definition") {
+        // `f` of the entry module and `f` of the module `shadowed`: two definitions of one name
+        SourceIndex index;
+        // the directory of the fixture is an import path of the index: its own import library is a
+    // fresh one (SourceIndex::SourceIndex), it does not inherit the paths of the cache
+    index.imports().add_to_path(String(_SOURCE_DIRECTORY) + "/tests/tooling");
+        index.load(fixture("truncated.py"));
+        index.load_imports();
+        index.build();
+        index.collect();
+        // both fit in the answer: nothing was cut, so the answer is not truncated
+        auto whole = find_definition(index, "f");
+        REQUIRE(number(at(whole, "total")) == 2);
+        REQUIRE(size_of(at(whole, "definitions")) == 2);
+        REQUIRE_FALSE(flag(at(whole, "truncated")));
+        // asked for one of the two, the answer holds one and says it is truncated
+        auto cut = find_definition(index, "f", -1, -1, 1);
+        REQUIRE(number(at(cut, "total")) == 2);
+        REQUIRE(size_of(at(cut, "definitions")) == 1);
+        REQUIRE(number(at(cut, "max_results")) == 1);
+        REQUIRE(flag(at(cut, "truncated")));
     }
 }
 
@@ -251,6 +276,26 @@ TEST_CASE("Query_Find_References") {
         REQUIRE(number(at(reads, "total")) == 2);
         REQUIRE(size_of(at(reads, "uses")) == 2);
         REQUIRE(text(at(at(reads, "uses").as_array()[0], "kind")) == "read");
+        // every use fits in the answer: nothing was cut, so the answer is not truncated
+        REQUIRE_FALSE(flag(at(reads, "truncated")));
+    }
+
+    SECTION("truncated only when the bound cut something") {
+        // two read uses of `f`: asked for two, the answer holds both and says it is not truncated
+        auto full = find_references(q.index, "f", "read", 2);
+        REQUIRE(number(at(full, "total")) == 2);
+        REQUIRE(size_of(at(full, "uses")) == 2);
+        REQUIRE(number(at(full, "max_results")) == 2);
+        REQUIRE_FALSE(flag(at(full, "truncated")));
+        // asked for one, the answer holds one of the two and says it is truncated
+        auto cut = find_references(q.index, "f", "read", 1);
+        REQUIRE(number(at(cut, "total")) == 2);
+        REQUIRE(size_of(at(cut, "uses")) == 1);
+        REQUIRE(flag(at(cut, "truncated")));
+        // a name with no use at all is never truncated
+        auto none = find_references(q.index, "no_such_name", "all", 50);
+        REQUIRE(number(at(none, "total")) == 0);
+        REQUIRE_FALSE(flag(at(none, "truncated")));
     }
 
     SECTION("the bound of max_results") {
@@ -736,6 +781,9 @@ TEST_CASE("Query_Call_Paths") {
         json::Array const& path = at(answer, "paths").as_array()[0].as_array();
         REQUIRE(path.size() == 1);
         REQUIRE(text(path[0]) == "rec");
+        // the one path fits in the answer: nothing was cut, so the answer is not truncated
+        REQUIRE(number(at(answer, "total")) == 1);
+        REQUIRE_FALSE(flag(at(answer, "truncated")));
     }
 
     SECTION("the paths are bounded") {

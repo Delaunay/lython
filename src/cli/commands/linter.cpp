@@ -3,6 +3,7 @@
 #include "ast/nodes.h"
 #include "ast/ops.h"
 #include "ast_json.h"
+#include "cli/mode_options.h"
 #include "diagnostics_json.h"
 #include "json/json.h"
 #include "lexer/buffer.h"
@@ -17,6 +18,20 @@
 #include <algorithm>
 
 namespace lython {
+
+// the options of the dial of the command line: the `=` spellings and the tokens argparse has no
+// option for are read off the command line of the process (Command::argv, cli.cpp), the ones
+// argparse parsed are merged into them. A bad option is reported the way cli.cpp reports an option
+// it cannot parse: on stderr, exit status 2
+static ModeOptions command_mode_options(std::vector<std::string> const& argv,
+                                        argparse::ArgumentParser const& args) {
+    try {
+        return read_command_mode(argv, args);
+    } catch (std::invalid_argument const& error) {
+        std::cerr << error.what() << std::endl;
+        std::exit(2);
+    }
+}
 
 argparse::ArgumentParser* LinterCmd::parser() {
     argparse::ArgumentParser* p = new_parser();
@@ -74,6 +89,8 @@ argparse::ArgumentParser* LinterCmd::parser() {
         .default_value(false)
         .implicit_value(true);
 
+    add_mode_arguments(p);
+
     return p;
 }
 
@@ -100,18 +117,30 @@ int LinterCmd::main(argparse::ArgumentParser const& args) {
 
     std::string file = args.get<std::string>("file");
 
+    // the dial of the analysis (docs/mode.rst): the mode the command asks for, the pyproject.toml
+    // of the project of the file, the `# lython:` pragma of the file and the command line on top.
+    // The command asks for lython when it names no mode: `lython lint` reports every diagnostic,
+    // the behaviour it has always had, a consumer that knows nothing of the dial gets the
+    // behaviour of master. The pyproject.toml and the pragma are read on top of it, not under it
+    ModeOptions command_line = command_mode_options(argv, args);
+    AnalysisOptions options = resolve_options(String(file.c_str()), command_line, true, "lython");
+
     FileBuffer reader(String(file.c_str()));
     Lexer      lex(reader);
     Parser     parser(lex);
+    // the parser carries the options too: it reads the pragma of the file into them
+    parser.options = options;
 
     Module* mod = parser.parse_module();
+    // the pragma of the file is the mode of the analysis of the module (the parser read it)
+    options = parser.options;
 
     bool quiet  = args.get<bool>("--quiet");
     bool json   = args.get<bool>("--json");
     bool strict = args.get<bool>("--strict");
 
     // the diagnostics of the parser and of sema are one list of records
-    Array<Diagnostic> diagnostics = parser.diagnostics();
+    Array<Diagnostic> diagnostics = parser.filtered_diagnostics();
 
     // --ast-json: the document of the module is the whole output, so a file that did not parse has
     // no document: the error of the parser goes to stderr and the run fails (sema assumes a
@@ -132,6 +161,10 @@ int LinterCmd::main(argparse::ArgumentParser const& args) {
     if (!path.empty()) {
         imports.add_to_path(String(path.c_str()));
     }
+    // the source roots of the dial (`--python`, the `python-path` of pyproject.toml)
+    for (String const& root: options.import_paths) {
+        imports.add_to_path(root);
+    }
     // the modules of the register VM: the ones it has the source of are analysed by sema, the
     // native modules (C++ code) are bound with unknown content
     imports.runtime_module = [](String const& name) {
@@ -149,10 +182,15 @@ int LinterCmd::main(argparse::ArgumentParser const& args) {
     };
 
     SemanticAnalyser sema(&imports);
+    // the dial is set before the analysis: `sema_error` drops an error whose code the mode refuses
+    sema.options = options;
     sema.exec(mod, 0);
     for (Diagnostic const& diagnostic: sema.diagnostics(&lex)) {
         diagnostics.push_back(diagnostic);
     }
+    // the consumer boundary (docs/mode.rst): the codes the command line dropped are dropped here,
+    // over the records of the parser and of sema alike
+    diagnostics = filter_diagnostics(diagnostics, options);
 
     // an error fails the lint, a warning only with --strict (nothing emits one yet)
     std::size_t blocking = count_blocking(diagnostics);

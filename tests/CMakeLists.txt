@@ -165,12 +165,14 @@ ENDMACRO(TEST_PARTS)
 # file_name_test.cpp ==> CBTEST_MACRO(file_name)
 TEST_MACRO(logging .)
 TEST_MACRO(trie .)
+TEST_MACRO(mode .)
 # sema over every tests/rvm program is a ctest of its own: sema.<name> (SEMA_rvm_programs)
 # `lython lint` (src/cli/commands/linter.cpp) is a command of the CLI, not of liblython: the test
 # that runs it (SEMA_Lint_Logs) compiles its source and links argparse (the `lython` executable
 # does the same, src/CMakeLists.txt)
 FIND_PACKAGE(argparse REQUIRED)
-SET(EXTRA "${CMAKE_SOURCE_DIR}/src/cli/commands/linter.cpp")
+SET(EXTRA "${CMAKE_SOURCE_DIR}/src/cli/commands/linter.cpp"
+          "${CMAKE_SOURCE_DIR}/src/cli/mode_options.cpp")
 TEST_MACRO(sema . "~SEMA_rvm_programs")
 SET(EXTRA "")
 TARGET_LINK_LIBRARIES(sema_test argparse::argparse)
@@ -440,6 +442,76 @@ ADD_TEST(
 SET_TESTS_PROPERTIES(lython_lint_text PROPERTIES
   PASS_REGULAR_EXPRESSION "Parsing error messages \\(1\\)\n[^\n]*File \"[^\"]*tests/cli/lint_text.ly\", line 2[^\n]*\n[^\n]*    \|x = = 2\n[^\n]*    \|    \^\n[^\n]*SyntaxError: Expected an expression\n[^\n]*\n[^\n]*File \"[^\"]*tests/cli/lint_text.ly\", line 3, in <module>\n    \|import nope\nModuleNotFoundError: No module named 'nope'\n\nstatus=1")
 
+# the dial of the analysis (docs/mode.rst): the same file fails in lython mode and passes in
+# python mode, where the lython rules are not reported
+ADD_TEST(
+  NAME lython_lint_mode_python
+  WORKING_DIRECTORY .
+  COMMAND sh -c "\"$0\" lint --mode lython \"$1\" >/dev/null 2>&1; echo lython=$?; \"$0\" lint --mode python \"$1\"; echo python=$?"
+    ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/lython ${CMAKE_SOURCE_DIR}/tests/cli/mode_lython_only.py
+)
+SET_TESTS_PROPERTIES(lython_lint_mode_python PROPERTIES
+  PASS_REGULAR_EXPRESSION "lython=1\npython=0")
+
+# the pyproject.toml of the project (tests/cli/mode_pyproject.toml, [tool.lython] mode = "python")
+# is read by `lython lint`: the file of the project passes without any option on the command line,
+# and --no-pyproject makes it fail again. The project is a copy of the two files in a directory of
+# the build tree: the repository itself has a pyproject.toml of its own, and the nearest one wins
+ADD_TEST(
+  NAME lython_lint_mode_pyproject
+  WORKING_DIRECTORY .
+  COMMAND sh -c "mkdir -p proj; cp \"$1\" proj/pyproject.toml; cp \"$2\" proj/a.py; \"$0\" lint proj/a.py; echo pyproject=$?; \"$0\" lint --no-pyproject proj/a.py >/dev/null 2>&1; echo no_pyproject=$?"
+    ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/lython
+    ${CMAKE_SOURCE_DIR}/tests/cli/mode_pyproject.toml
+    ${CMAKE_SOURCE_DIR}/tests/cli/mode_pyproject.py
+)
+SET_TESTS_PROPERTIES(lython_lint_mode_pyproject PROPERTIES
+  PASS_REGULAR_EXPRESSION "pyproject=0\nno_pyproject=1")
+
+# the `# lython:` pragma of the file names the mode of the analysis, but the command line is the
+# last rung of the dial: `--mode lython` beats the pragma of the file
+ADD_TEST(
+  NAME lython_lint_mode_pragma
+  WORKING_DIRECTORY .
+  COMMAND sh -c "\"$0\" lint \"$1\"; echo pragma=$?; \"$0\" lint --mode lython \"$1\" >/dev/null 2>&1; echo command_line=$?"
+    ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/lython ${CMAKE_SOURCE_DIR}/tests/cli/mode_pragma.py
+)
+SET_TESTS_PROPERTIES(lython_lint_mode_pragma PROPERTIES
+  PASS_REGULAR_EXPRESSION "pragma=0\ncommand_line=1")
+
+# --disable-code is a display choice, applied at the consumer boundary (docs/mode.rst): the record
+# of a dropped code is not shown, and a file whose only diagnostic is dropped passes
+ADD_TEST(
+  NAME lython_lint_disable_code
+  WORKING_DIRECTORY .
+  COMMAND sh -c "\"$0\" lint --quiet --disable-code E-lython-redeclared \"$1\"; echo disabled=$?"
+    ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/lython ${CMAKE_SOURCE_DIR}/tests/cli/mode_lython_only.py
+)
+SET_TESTS_PROPERTIES(lython_lint_disable_code PROPERTIES
+  PASS_REGULAR_EXPRESSION "disabled=0")
+
+# two dial options in a row: the tokens of `--mode` are taken out of the command line before the
+# parser sees them, and the option that follows must not be read as their value
+ADD_TEST(
+  NAME lython_lint_mode_then_code
+  WORKING_DIRECTORY .
+  COMMAND sh -c "\"$0\" lint --mode python --enable-code E-nothing \"$1\"; echo pair=$?; \"$0\" lint --mode python --feature xml \"$1\"; echo feature=$?"
+    ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/lython ${CMAKE_SOURCE_DIR}/tests/cli/mode_lython_only.py
+)
+SET_TESTS_PROPERTIES(lython_lint_mode_then_code PROPERTIES
+  PASS_REGULAR_EXPRESSION "pair=0\nfeature=0")
+
+# a bad --mode is a usage error: every command that carries the dial reports it the way cli.cpp
+# reports an option it cannot parse -- on stderr, exit status 2
+ADD_TEST(
+  NAME lython_lint_bad_mode
+  WORKING_DIRECTORY .
+  COMMAND sh -c "\"$0\" lint --mode bogus \"$1\" 2>/dev/null; echo lint=$?; \"$0\" fmt --mode bogus \"$1\" >/dev/null 2>&1; echo fmt=$?; \"$0\" complexity --mode bogus \"$1\" >/dev/null 2>&1; echo complexity=$?"
+    ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/lython ${CMAKE_SOURCE_DIR}/tests/cli/mode_lython_only.py
+)
+SET_TESTS_PROPERTIES(lython_lint_bad_mode PROPERTIES
+  PASS_REGULAR_EXPRESSION "lint=2\nfmt=2\ncomplexity=2")
+
 # repl with its input from a pipe: the statements are executed until the end of the input,
 # backslashes, open brackets and blocks continue on the next lines
 ADD_TEST(
@@ -477,10 +549,11 @@ SET_TESTS_PROPERTIES(lython_lsp PROPERTIES
 # (status 0) when the input is closed.
 #
 # The server runs on the fixture of tests/mcp/proj (`--root`): the tools/list reply is the table of
-# the tools and the tools/call replies are the diagnostics of that fixture (five files: one clean,
-# one that does not parse, one importing a module that is not there, one package module and one
+# the tools and the tools/call replies are the diagnostics of that fixture (six files: one clean,
+# one that does not parse, one importing a module that is not there, one package module, one
 # line of 311 code points -- `long_line.py`, the fixture of the bound of the source lines the tools
-# answer).
+# answer -- and `trace.py`, the module of the usage tracing tools of `lython_mcp_tools`. It parses,
+# analyses and imports nothing, so the fixture keeps its "2 error(s), 0 warning(s)".
 #
 # Every reply is checked, not one of a list: CMake passes a test when its output matches ANY
 # pattern of a PASS_REGULAR_EXPRESSION list, so a list of patterns would let a missing or a wrong
@@ -499,6 +572,41 @@ SET_TESTS_PROPERTIES(lython_mcp PROPERTIES
   # character class of CMake, which would match any capital E of the output), a crash, and the
   # `ping` that answers null instead of the empty object the MCP spec asks for
   FAIL_REGULAR_EXPRESSION "\\[E\\]|Traceback|terminate called|status=1[3-9]|\"id\":3,\"result\":null")
+
+# the usage tracing tools of the MCP server: the requests of tests/cli/mcp_tools_writer.py piped
+# into the binary, over the fixture of tests/mcp/proj/trace.py. The writer feeds initialize,
+# tools/list and one tools/call of every usage tracing tool (find_definition, find_references,
+# callers, callees, call_paths, unused), plus two calls that must answer an isError result (a
+# `depth` out of the range of the query, an unknown tool).
+#
+# Two more calls read the other files of that fixture: `long_line.py`, the line of 311 code points
+# (the bound of the source lines, applied to the `line` inside the array of `uses`), and
+# `syntax.py`, the file that does not parse (its answer is not an isError result, it carries
+# `"error": true`).
+#
+# The server runs on tests/mcp/proj (`--root`), so the fixture needs no temporary directory. The
+# confinement cases are NOT here: a symlink out of the root and an import answered by the working
+# directory of the process need files and links of their own, which a ctest whose output is checked
+# by a python checker cannot make without a temporary directory of its own -- they are covered by
+# `tests/mcp_test.cpp` (the sections `MCP_workspace` and `MCP_usage_tracing_tools`, which build
+# their root under the temporary directory with `scratch_root`).
+#
+# Every reply is checked, not one of a list: CMake passes a test when its output matches ANY
+# pattern of a PASS_REGULAR_EXPRESSION list, so the checker compares the whole stream, one line
+# per message, and the revision of the build is checked as a placeholder
+ADD_TEST(
+  NAME lython_mcp_tools
+  WORKING_DIRECTORY .
+  COMMAND sh -c "python3 \"$2\" | \"$0\" mcp --root \"$3\" 2>/dev/null | python3 \"$1\""
+    ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/lython
+    ${CMAKE_SOURCE_DIR}/tests/mcp/mcp_tools_expected.py
+    ${CMAKE_SOURCE_DIR}/tests/cli/mcp_tools_writer.py
+    ${CMAKE_SOURCE_DIR}/tests/mcp/proj
+)
+SET_TESTS_PROPERTIES(lython_mcp_tools PROPERTIES
+  # the error marker of the logging system (its brackets are escaped: an unescaped \[E\] is the
+  # character class of CMake, which would match any capital E of the output) and a crash
+  FAIL_REGULAR_EXPRESSION "\\[E\\]|Traceback|terminate called|status=1[3-9]")
 
 # the same message, written two bytes at a time with a pause between them: the server answers the
 # message that arrived instead of waiting for a whole buffer or for the end of the stream (a read

@@ -251,7 +251,10 @@ struct RedeclaredName: public SemaException {
                    Node*        first,
                    bool         annotated):
         name(name), old_t(old_t), new_t(new_t), first(first), annotated(annotated) {
-        code = annotated ? "E-type-redeclared" : "E-type-incompatible";
+        // the code of the report: the "one name, one type" rule is lython's own (level
+        // LythonOnly, docs/mode.rst), so an annotation that redeclares a name is
+        // `E-lython-redeclared`; the other type diagnostics keep their own code
+        code = annotated ? "E-lython-redeclared" : "E-type-incompatible";
         // the first declaration of the name (`x` of `x: i32 = 1`): the node sema bound for its
         // first binding. A node that has no location of its own (a value sema built, the target
         // of a binding it rewrote) is not a location a reader can be pointed at

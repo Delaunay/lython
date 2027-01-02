@@ -3,6 +3,7 @@
 #include "ast/nodes.h"
 #include "ast/ops.h"
 #include "cli/coverage_options.h"
+#include "cli/mode_options.h"
 #include "diagnostics.h"
 #include "doctest/runner.h"
 #include "diagnostics_json.h"
@@ -52,6 +53,9 @@ struct TestOptions {
     std::string              coverage_format  = "text";
     std::vector<std::string> coverage_include;
     std::vector<std::string> coverage_omit;
+    // the dial of the analysis (docs/mode.rst): the mode, the features and the code overrides of
+    // the files of the run. The corpus runner of the python mode epic drives it
+    AnalysisOptions analysis;
 };
 
 // the exit statuses of the runner (like pytest)
@@ -439,6 +443,9 @@ void analyse_file(TestFile& file, TestOptions const& options) {
     StringBuffer reader(code, String(file.path.c_str()));
     Lexer      lex(reader);
     Parser     parser(lex);
+    // the dial of the run (docs/mode.rst): the parser carries it and reads the `# lython:` pragma
+    // of the file into it
+    parser.options = options.analysis;
     std::unique_ptr<Module> mod(parser.parse_module());
     if (parser.has_errors()) {
         std::stringstream ss;
@@ -459,6 +466,8 @@ void analyse_file(TestFile& file, TestOptions const& options) {
 
     SemanticAnalyser sema(lib);
     sema.rewrite_calls = false;
+    // the dial is set before the analysis: `sema_error` drops an error whose code it refuses
+    sema.options = parser.options;
     try {
         sema.exec(mod.get(), 0);
     } catch (RecursionDepthError const&) {
@@ -1313,6 +1322,9 @@ argparse::ArgumentParser* TestsCmd::parser() {
         .help("a glob of the files the report leaves out (repeatable)")
         .default_value(std::vector<std::string>{})
         .append();
+    // the dial (docs/mode.rst): the mode, the features and the code overrides of the analysis of
+    // the files of the run
+    add_mode_arguments(p);
     return p;
 }
 
@@ -1361,6 +1373,23 @@ int TestsCmd::main(argparse::ArgumentParser const& args) {
     options.strict   = args.get<bool>("--strict");
     options.no_stdlib = args.get<bool>("--no-stdlib");
     options.json_path = args.get<std::string>("--json");
+
+    // the dial (cli/mode_options.h): the `=` spellings are read off the command line of the
+    // process (Command::argv, cli.cpp), the options argparse parsed are merged into them. The
+    // options of each file (its extension, the pyproject.toml of its project, its pragma) are
+    // resolved in analyse_file, on top of these
+    ModeOptions mode;
+    // a copy: the tokens the options take are erased from it, the command's own argv keeps them
+    // (cli.cpp)
+    try {
+        mode = read_command_mode(argv, args);
+    } catch (std::invalid_argument const& error) {
+        std::cerr << error.what() << std::endl;
+        return ExitStatus::Usage;
+    }
+    // the options of the run: the command line over the project of the current directory. The
+    // options of each file are resolved against it in analyse_file
+    options.analysis = resolve_options(String(".", 1), mode);
 
     // the runner compiles its files at the default optimize level: -O would compile the asserts of
     // the tests away and every test would pass (pytest has the same problem). `nargs(any)` lets

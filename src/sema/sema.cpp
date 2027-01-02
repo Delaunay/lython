@@ -1910,6 +1910,7 @@ TypeExpr* SemanticAnalyser::lambda(Lambda* n, int depth) {
     PopGuard stars(except_star_depth, 0);
 
     auto* funtype = n->new_object<Arrow>();
+    funtype->lambda = n;
     PopGuard funtypes(function_types, funtype);
     check_unique_arguments(n->args, n);
     add_arguments(n->args, funtype, nullptr, depth);
@@ -1920,6 +1921,9 @@ TypeExpr* SemanticAnalyser::lambda(Lambda* n, int depth) {
     PopGuard blocks(code_blocks, block);
     auto* type       = exec(n->body, depth);
     funtype->returns = get_context().yield ? nullptr : type;
+    // a lambda whose body yields is a generator function: a call of it is `generator[T]`
+    n->generator = get_context().yield;
+    n->type      = funtype;
     return funtype;
 }
 TypeExpr* SemanticAnalyser::ifexp(IfExp* n, int depth) {
@@ -5093,6 +5097,10 @@ void SemanticAnalyser::functiondef_body(FunctionDef* n, Arrow* fun_type, TypeExp
     block.node  = n;
     PopGuard blocks(code_blocks, block);
 
+    // the parser saw a `yield` in the body: the annotation is what the function yields, even
+    // before the first `yield` is analysed (a `return` before it is the StopIteration value)
+    get_context().generator = n->generator;
+
     exec_body(n->body, depth);
 
     if (n->async && get_context().yield && current_block()->value_return != nullptr) {
@@ -6033,8 +6041,13 @@ TypeExpr* SemanticAnalyser::returnstmt(Return* n, int depth) {
     Arrow* fun_t = function_types[function_types.size() - 1];
 
     // the value must be what the annotation says (an i32 can be returned as a f64, not the reverse)
+    //
+    // In a generator the annotation says what the function *yields* (`-> T` means "yields T"):
+    // the value of a `return` is the value of the StopIteration, nothing is known about it.
+    // A generator is a generator whatever the body does: a `return` before the first `yield` is
+    // one too (python runs it), so the parser's flag is used, not the yields seen so far
     if (fun_t != nullptr && fun_t->returns != nullptr && return_t != nullptr &&
-        !compatible(fun_t->returns, return_t)) {
+        !get_context().generator && !compatible(fun_t->returns, return_t)) {
         SEMA_ERROR(n->value.fold(nullptr), TypeError, n->value.fold(nullptr), return_t, nullptr, fun_t->returns, LOC);
     }
 
@@ -7973,7 +7986,11 @@ Array<Diagnostic> SemanticAnalyser::diagnostics(AbstractLexer* lexer) {
     for (auto const& error: errors) {
         diagnostics.push_back(error.get()->diagnostic(SemaErrorPrinter::filename(lexer)));
     }
-    return diagnostics;
+    // the mode again (src/diagnostics.h): `sema_error` already drops what the mode refuses, an
+    // error raised outside of it (a direct `errors.push_back`) is filtered here. The codes the
+    // command line dropped (`--disable-code`) are *not* dropped here: they are a display choice,
+    // the consumers filter them with filter_diagnostics at their own boundary
+    return filter_for_mode(diagnostics, options);
 }
 
 void SemanticAnalyser::show_diagnostic(std::ostream& out, AbstractLexer* lexer) {
