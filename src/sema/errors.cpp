@@ -149,18 +149,60 @@ Diagnostic SemaException::diagnostic(String const& file) const {
     return diag;
 }
 
+// the indentation of a line: the number of spaces it starts with (a tab counts as one)
+int indent_of(String const& line) {
+    int n = 0;
+    for (char c: line) {
+        if (c != ' ') {
+            break;
+        }
+        n += 1;
+    }
+    return n;
+}
+
+// the length of the prompt of the line a diagnostic was remapped to: `>>> ` or `... ` (the
+// example was read with its prompts stripped, so its columns start where the prompt ends), or 0
+// for any other line
+int prompt_of(String const& line) {
+    std::size_t k = 0;
+    while (k < line.size() && line[k] == ' ') {
+        k += 1;
+    }
+    // `>>>` and `...`: the prompt is the three characters and the spaces after them
+    if (k + 3 > line.size() || line[k + 0] != line[k + 1] || line[k + 1] != line[k + 2]) {
+        return 0;
+    }
+    if ((line[k] != '>' && line[k] != '.') || k + 3 < line.size()) {
+        return 0;
+    }
+    std::size_t end = k + 3;
+    while (end < line.size() && line[end] == ' ') {
+        end += 1;
+    }
+    return int(end - k);
+}
+
 // the text printer of a diagnostic: the source line the lexer kept (its columns refer to it),
 // the text of the statement the error points at otherwise, the `^` under the range of the
 // expression the error points at (an error about a statement alone has no `^`)
 void SemaErrorPrinter::print(Diagnostic const& diag) {
     String parent = "<module>";
-    if (diag.anchor != nullptr) {
+    // a diagnostic that was remapped to a line of another file (a doctest example): its node is
+    // the one of the snippet it was analysed from, a printer that reads it would print a tree
+    // that is not the one of the file the record names
+    bool remapped = !diag.line_file.empty() || diag.line > DIAGNOSTIC_UNKNOWN;
+    if (diag.anchor != nullptr && !remapped) {
         parent = shortprint(get_parent(diag.anchor));
     }
 
-    int line = diag.range.lineno;
+    // the file and the line the diagnostic is reported at: its own when it has none (the range
+    // of its node), the ones it was remapped to otherwise (a doctest example: the line of the
+    // `>>>` inside the file, not the line of the snippet the node comes from)
+    int  line     = diag.line > 0 ? diag.line : diag.range.lineno;
+    String where  = diag.line_file.empty() ? diag.file : diag.line_file;
 
-    firstline() << "File \"" << diag.file << "\", line " << line << ", in " << parent;
+    firstline() << "File \"" << where << "\", line " << line << ", in " << parent;
 
     {
         auto         noline_buf = NoNewLine(out);
@@ -172,31 +214,59 @@ void SemaErrorPrinter::print(Diagnostic const& diag) {
         String source;
         bool   complete = false;
         bool   written  = false;
+        int    shift    = 0;
 
-        // the line of the expression, the one of its statement otherwise (an expression statement
-        // has no line of its own)
-        int lineno = diag.anchor != nullptr && diag.anchor->family() == NodeFamily::Expression
-                         ? diag.range.lineno
-                         : -1;
-
-        if (lineno > 0 && lexer != nullptr && lexer->source_line(lineno, source, complete) &&
-            complete) {
-            current_line = source;
+        if (remapped) {
+            // the text of the line the diagnostic is reported at (the runner gives it: the
+            // example was compiled as a snippet of its own). The columns of the record are the
+            // ones of that snippet: they are shifted by the indentation of the line and by the
+            // `>>> ` / `... ` prompt of the example, so the `^` lands under the expression of the
+            // line of the file and not under its prompt
+            current_line = diag.line_text;
             written      = true;
-        } else if (diag.anchor != nullptr) {
-            StmtNode const* stmt = diag.anchor->family() == NodeFamily::Statement
-                                     ? (StmtNode const*)diag.anchor
-                                     : get_parent_stmt(const_cast<Node*>(diag.anchor));
-            current_line         = stmt != nullptr ? str(stmt) : str(diag.anchor);
-            written              = true;
+            shift        = indent_of(diag.line_text) + prompt_of(diag.line_text);
+        } else {
+            // the line of the expression, the one of its statement otherwise (an expression
+            // statement has no line of its own)
+            int lineno = diag.anchor != nullptr && diag.anchor->family() == NodeFamily::Expression
+                             ? diag.range.lineno
+                             : -1;
+
+            if (lineno > 0 && lexer != nullptr && lexer->source_line(lineno, source, complete) &&
+                complete) {
+                current_line = source;
+                written      = true;
+            } else if (diag.anchor != nullptr) {
+                StmtNode const* stmt = diag.anchor->family() == NodeFamily::Statement
+                                         ? (StmtNode const*)diag.anchor
+                                         : get_parent_stmt(const_cast<Node*>(diag.anchor));
+                current_line         = stmt != nullptr ? str(stmt) : str(diag.anchor);
+                written              = true;
+            }
         }
         noline << current_line;
         noline.flush();
 
         // the `^` under the expression the error is about: an error that points at a statement
-        // alone (`import nope`) has none
-        if (written && diag.anchor != nullptr && diag.anchor->family() == NodeFamily::Expression) {
-            underline(diag.range);
+        // alone (`import nope`) has none. A record that was remapped has no anchor (its node is
+        // gone with the snippet it was analysed from): the line it is printed on is the one of
+        // the example, so the range of the record is underlined on it
+        if (written && (remapped || (diag.anchor != nullptr &&
+                                     diag.anchor->family() == NodeFamily::Expression))) {
+            DiagnosticRange range = diag.range;
+            if (remapped) {
+                // the columns of the record are the ones of the snippet the node was analysed
+                // from: the `^` lands at the same place inside `line_text` as it would land
+                // inside the source line of the file
+                range.col_offset     = std::max(0, shift + range.col_offset);
+                range.end_col_offset = range.end_col_offset >= 0
+                                           ? range.end_col_offset + shift
+                                           : -1;
+                // the record names the file it was remapped to: the printer prints its own
+                // line, not the one of the snippet the node comes from
+                current_line = diag.line_text;
+            }
+            underline(range);
         }
     }
 

@@ -2,13 +2,18 @@
 
 #include "doctest/extract.h"
 #include "doctest/runner.h"
+#include "diagnostics.h"
+#include "diagnostics_json.h"
 #include "lexer/buffer.h"
 #include "lexer/lexer.h"
 #include "lexer/token.h"
 #include "logging/logging.h"
+#include "parser/parser.h"
 #include "rvm/compiler.h"
 #include "rvm/library.h"
 #include "rvm/vm.h"
+#include "sema/importlib.h"
+#include "sema/sema.h"
 
 #include <filesystem>
 #include <fstream>
@@ -950,5 +955,258 @@ TEST_CASE("doctest_collect_a_directory") {
     fs::path const enum_py = fs::path(rvm::default_library_dir()) / "enum.py";
     if (fs::exists(enum_py)) {
         CHECK(lython::doctests_in_file(enum_py.string()).empty());
+    }
+}
+
+// ---------------------------------------------------------------------------
+// the examples of a module are checked by sema (check_doctest_block): a diagnostic is at the
+// file of the module and at the line of the `>>>` of its example
+// ---------------------------------------------------------------------------
+
+namespace {
+
+// the module `text` analysed by sema: what check_doctest_block checks the examples of a block
+// against (its bindings) and what the records it makes name (its source)
+struct AnalysedModule {
+    std::unique_ptr<Module> tree;
+    Lexer                   lex;
+    std::unique_ptr<Bindings> bindings;
+};
+
+// the source of the fixture, as a lython::String (the lexer reads it)
+static lython::String case_text(std::string const& name) {
+    std::ifstream in(case_path(name));
+    REQUIRE(in.is_open());
+    std::string s{std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>()};
+    return to_string(s);
+}
+
+// the module `code` (at `path`) analysed by sema: its bindings, what check_doctest_block checks
+// the examples of its blocks against. The
+// source is held by the analyser (`own`), like in `lython tests` (analyse_file): the types sema
+// makes from it belong to the module, and the bindings the analyser keeps are the ones of it
+AnalysedModule analyse(std::string const& path, lython::String const& code) {
+    ImportLib* lib = ImportLib::instance();
+    lib->runtime_module = [](String const& name) {
+        return rvm::provides_module(std::string(name.c_str()));
+    };
+
+    // the source of the analysis and the source the printer reads: two buffers of the same text
+    StringBuffer parsed(code, to_string(path));
+    Lexer        lex(parsed);
+    Parser       parser(lex);
+    std::unique_ptr<Module> tree(parser.parse_module());
+    REQUIRE_FALSE(parser.has_errors());
+    REQUIRE(tree != nullptr);
+
+    GCObject* previous_owner = GCObject::shared_owner();
+    GCObject::shared_owner() = tree.get();
+    StringBuffer printing(code, to_string(path));
+    AnalysedModule module{std::move(tree), Lexer(printing)};
+    // the bindings of the module live as long as the module: the records of its examples are
+    // made against them (check_doctest_block), and the analyser is gone when they are printed
+    std::unique_ptr<Bindings> bindings = std::make_unique<Bindings>();
+    module.tree->source = code;
+    {
+        SemanticAnalyser sema(lib);
+        sema.own = module.tree.get();
+        module.tree->bindings = bindings.get();
+        sema.exec(module.tree.get(), 0);
+        // the bindings the analyser made as it walked the module are the ones the examples are
+        // checked against: the analyser is gone when they are printed, its bindings are not
+        *bindings = sema.bindings;
+    }
+    module.bindings = std::move(bindings);
+    GCObject::shared_owner() = previous_owner;
+    return module;
+}
+
+std::string printed(Diagnostic const& diagnostic, AbstractLexer* lexer) {
+    std::stringstream out;
+    SemaErrorPrinter(out, lexer).print(diagnostic);
+    return out.str();
+}
+
+}  // namespace
+
+TEST_CASE("doctest_checked_example") {
+    // tests/cases/doctest/checked.py: every example the sema of the module rejects is reported at
+    // the file of the module and at the line of the node of the example that made it, not at the
+    // line of the snippet it was analysed from (line 1 of it). The printed text is pinned here,
+    // caret included: the `^` is under the expression of the line of the file, past the `>>> ` /
+    // `... ` prompt of the example, and an error on a `...` line is reported on that line
+    std::string const path = case_path("checked.py").string();
+    lython::String const code = case_text("checked.py");
+    // every block is checked against the bindings the module has before any example ran: the
+    // bindings an example makes are added to them, and they are the ones the next block is
+    // checked against, so each block is checked on its own here
+    auto const blocks = lython::doctests_in_file(path);
+    AnalysedModule module = analyse(path, code);
+    // the blocks of the fixture, in the order of the file: the module docstring is a comment here,
+    // so the first block is the one of `add`
+    std::vector<std::string> names;
+    for (lython::DoctestBlock const& block: blocks) {
+        names.push_back(std::string(block.qualname.data(), block.qualname.size()));
+    }
+    INFO(block_ids(blocks));
+    CHECK(names == std::vector<std::string>{"add",
+                                            "greet",
+                                            "total",
+                                            "Point",
+                                            "area",
+                                            "show"});
+    REQUIRE(blocks.size() == 6);
+
+    // `add`: the second example calls the module function with the wrong types
+    lython::Array<Diagnostic> add;
+    INFO("checking add");
+    add = lython::check_doctest_block(blocks[0], *module.tree, &module.lex);
+    REQUIRE(add.size() == 1);
+    CHECK(add[0].line == 14);
+    CHECK(std::string(add[0].line_file.data(), add[0].line_file.size()) == path);
+    CHECK(std::string(add[0].message.data(), add[0].message.size()) ==
+          "TypeError: expression `add(\"a\", \"b\")` of type `(str, str) -> int` is not "
+          "compatible with expression `add` of type `(int, int) -> int`");
+    // the whole printed record, caret included: the `^` is under `add("a", "b")`, past the
+    // `>>> ` of the line of the file
+    std::string const text = printed(add[0], &module.lex);
+    INFO(text);
+    CHECK(text == "File \"" + path + "\", line 14, in <module>\n"
+                      "    |    >>> add(\"a\", \"b\")\n"
+                      "    |    ^^^^^^^^^^^^^\n"
+                      "TypeError: expression `add(\"a\", \"b\")` of type `(str, str) -> int` is "
+                      "not compatible with expression `add` of type `(int, int) -> int`\n");
+
+    // `greet`: the name the module does not bind
+    lython::Array<Diagnostic> const greet =
+        lython::check_doctest_block(blocks[1], *module.tree, &module.lex);
+    REQUIRE(greet.size() == 1);
+    CHECK(greet[0].line == 25);
+    CHECK(std::string(greet[0].message.data(), greet[0].message.size()) ==
+          "NameError: name 'unknown_name' is not defined");
+    std::string const greet_text = printed(greet[0], &module.lex);
+    INFO(greet_text);
+    CHECK(greet_text == "File \"" + path + "\", line 25, in <module>\n"
+                          "    |    >>> greet(unknown_name)\n"
+                          "    |          ^^^^^^^^^^^^\n"
+                          "NameError: name 'unknown_name' is not defined\n");
+
+    // `total`: the example is over two lines, the error is on the `...` line: the record is
+    // reported at the line of that line of the file (33 + 1), with its text and the `^` under
+    // the call, past the `...     ` prompt
+    lython::Array<Diagnostic> const total =
+        lython::check_doctest_block(blocks[2], *module.tree, &module.lex);
+    REQUIRE(total.size() == 1);
+    CHECK(total[0].line == 34);
+    std::string const total_text = printed(total[0], &module.lex);
+    INFO(total_text);
+    CHECK(total_text == "File \"" + path + "\", line 34, in <module>\n"
+                          "    |    ...     total(i, \"z\")\n"
+                          "    |        ^^^^^^^^^^^^^\n"
+                          "TypeError: expression `total(i, \"z\")` of type `(int, str) -> int` is "
+                          "not compatible with expression `total` of type `(int, int) -> int`\n");
+
+    // `Point`: the docstring of the class is indented, its `>>>` by eight: the `^` is past the
+    // indentation and the prompt of the line of the file
+    lython::Array<Diagnostic> const point =
+        lython::check_doctest_block(blocks[3], *module.tree, &module.lex);
+    REQUIRE(point.size() == 1);
+    std::string const point_text = printed(point[0], &module.lex);
+    INFO(point_text);
+    CHECK(point_text.find("File \"" + path + "\", line 42, in <module>") != std::string::npos);
+    CHECK(point_text.find(">>> Point(1, 2) > Point(0, 0)") != std::string::npos);
+    // the caret is on the line after the source line, under the expression of the example
+    std::vector<std::string> const point_lines = lines_of(point_text);
+    INFO("point lines: " + std::to_string(point_lines.size()));
+    for (std::string const& l: point_lines) {
+        INFO(l);
+    }
+    REQUIRE(point_lines.size() >= 3);
+    CHECK(point_lines[2].find("    |") == 0);
+    CHECK(point_lines[2].find('^') != std::string::npos);
+
+    // `show`: the examples of one docstring are one session -- the name the first one binds is
+    // the one the next two read, and the type of the parameter of the module is the one every
+    // example is checked against. The block is checked on its own here (a fresh module): the
+    // bindings the blocks checked before it made are the ones it is seeded from otherwise
+    AnalysedModule fresh = analyse(path, code);
+    lython::Array<Diagnostic> const show =
+        lython::check_doctest_block(blocks[5], *fresh.tree, &fresh.lex);
+    REQUIRE(show.size() == 2);
+    for (Diagnostic const& d: show) {
+        INFO(std::string(d.message.data(), d.message.size()) + " @line " + std::to_string(d.line));
+        // the two `show(name)` of the examples after the first one: the `name` they read is the
+        // one the first example bound, and the type it gave it is not the `str` of the parameter
+        CHECK(std::string(d.message.data(), d.message.size()) ==
+              "TypeError: expression `show(name)` of type `(name) -> None` is not compatible with "
+              "expression `show` of type `(str) -> None`");
+    }
+}
+
+TEST_CASE("doctest_checked_example_json") {
+    // `--json` carries the remapped line: the record of the example holds the file and the line
+    // of its `>>>` (line_file / line), the ones of the module do not change
+    std::string const path = case_path("checked.py").string();
+    AnalysedModule module = analyse(path, case_text("checked.py"));
+
+    auto const blocks = lython::doctests_in_file(path);
+    lython::Array<Diagnostic> const records =
+        lython::check_doctest_block(blocks[0], *module.tree, &module.lex);
+    REQUIRE(records.size() == 1);
+
+    json::Value const record = diagnostic_json(records[0]);
+    std::string const text = json::dump(record);
+    INFO(text);
+    CHECK(text.find("\"line_file\": \"" + path + "\"") != std::string::npos);
+    CHECK(text.find("\"line\": 14") != std::string::npos);
+    // the range of the record is the one of the snippet the example was analysed from: the
+    // printer shifts its columns by the indentation of the line of the file (line 11 of it)
+    CHECK(text.find("\"lineno\": 1") != std::string::npos);
+
+    // a record that was not remapped keeps the document it had before: no line_file, no line
+    Diagnostic     plain;
+    plain.code     = to_string("E-test");
+    plain.message  = to_string("m");
+    plain.file     = to_string("a.py");
+    plain.range    = DiagnosticRange::of(1, 0, 3);
+    json::Value const value = diagnostic_json(plain);
+    std::string const plain_text = json::dump(value);
+    INFO(plain_text);
+    CHECK(plain_text.find("line_file") == std::string::npos);
+    CHECK(plain_text.find("\"line\"") == std::string::npos);
+}
+
+TEST_CASE("doctest_checked_example_is_not_poisoned") {
+    // one name, one type across the examples of one docstring: the examples of a block are one
+    // session, so the names an example binds reach the next one, but a name the module binds
+    // keeps the type the module gave it -- an example that rebinds it with another type does not
+    // poison the next one. `x` is a name of the module (`x: int`) and `show` takes a `str`: the
+    // second example rebinds `x` with an `int`, and the third one is checked against the `x: int`
+    // of the module, like the first one
+    std::string const path = "<poisoned>";
+    lython::String const code = to_string("x: int = 1\n"
+                                          "\n"
+                                          "def show(s: str) -> None:\n"
+                                          "    '''\n"
+                                          "    >>> show(x)\n"
+                                          "    >>> x = 2\n"
+                                          "    >>> show(x)\n"
+                                          "    '''\n"
+                                          "    print(s)\n");
+    AnalysedModule module = analyse(path, code);
+
+    auto const blocks = lython::extract_python_doctests(to_string(path), code);
+    REQUIRE(blocks.size() == 1);
+    REQUIRE(blocks[0].examples.size() == 3);
+    lython::Array<Diagnostic> const records =
+        lython::check_doctest_block(blocks[0], *module.tree, &module.lex);
+    // two records, both of them the same one: `show` takes the `str` the module gave `x`, and the
+    // rebinding of the second example did not change it
+    REQUIRE(records.size() == 2);
+    for (Diagnostic const& diagnostic: records) {
+        INFO(std::string(diagnostic.message.data(), diagnostic.message.size()));
+        CHECK(std::string(diagnostic.message.data(), diagnostic.message.size()) ==
+              "TypeError: expression `show(x)` of type `(int) -> None` is not compatible with "
+              "expression `show` of type `(str) -> None`");
     }
 }

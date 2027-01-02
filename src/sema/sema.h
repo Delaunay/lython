@@ -335,7 +335,7 @@ struct SemanticAnalyser: public BaseVisitor<SemanticAnalyser, false, SemaVisitor
     String operator_function(TypeExpr* expr_t, StringRef op);
 
     Arrow* functiondef_arrow(FunctionDef* n, StmtNode* class_t, int depth);
-    void   record_ctor_attributes(ClassDef* n, FunctionDef* ctor, int depth);
+    void record_ctor_attributes(ClassDef* n, FunctionDef* ctor, int depth);
 
     String generate_function_name(FunctionDef* n);
 

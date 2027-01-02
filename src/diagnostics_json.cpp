@@ -42,6 +42,16 @@ json::Value diagnostic_json(Diagnostic const& diagnostic) {
                          json::Value(std::string(diagnostic.file.data(), diagnostic.file.size())));
     members.emplace_back("range", range_json(diagnostic.range));
     members.emplace_back("related", json::Value(related_json(diagnostic.related)));
+    // the file and the line the diagnostic is reported at when they are not the ones of its node
+    // (a doctest example: the line of the `>>>` inside the file). Both keys are written only
+    // then: a record that was not remapped keeps the document it had before (the consumers of
+    // `lython lint --json` read the keys they rely on, and nothing adds one to their records)
+    if (!diagnostic.line_file.empty() || diagnostic.line > DIAGNOSTIC_UNKNOWN) {
+        members.emplace_back(
+            "line_file",
+            json::Value(std::string(diagnostic.line_file.data(), diagnostic.line_file.size())));
+        members.emplace_back("line", json::Value(diagnostic.line));
+    }
     return json::Value(std::move(members));
 }
 

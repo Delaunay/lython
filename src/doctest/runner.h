@@ -17,8 +17,11 @@
 // python source, the `>>>` blocks of a .rst / .md file); the standard library is never doctested.
 //
 
+#include "ast/nodes.h"
+#include "diagnostics.h"
 #include "dtypes.h"
 #include "doctest/extract.h"
+#include "sema/bindings.h"
 
 #include <cstddef>
 #include <string>
@@ -30,6 +33,8 @@ namespace rvm {
 struct VM;
 struct Dict;
 }  // namespace rvm
+
+class AbstractLexer;
 
 // the records of the extraction and of the results use the allocator of the project
 // (dtypes.h), like the rest of the language
@@ -75,6 +80,27 @@ struct DoctestRunnerOptions {
     // the command line, python's doctest module globals)
     DoctestDirective directives;
 };
+
+// The diagnostics of the examples of one block, checked by sema against the bindings of the
+// module the examples run in: every example is parsed and analysed in its own analyser seeded
+// from those bindings, so a name keeps the type the module gave it in every example. The names
+// an example binds are the ones the next example of the block reads (the examples of a docstring
+// are one session, at run time as well as for sema); a name the module binds keeps the type of
+// the module, so a doctest may not rebind a name of the module with another type.
+//
+// `module` is the module the block was read from: its bindings are the ones the examples are
+// checked against, and its source is the one the records name (they are reported at the line of
+// the `>>>` of their example, inside it).
+//
+// Each error is reported at the file of the module and at the line of the node of the example
+// that made it (`Diagnostic::line_file`, `line` and `line_text`): the line of its `>>>`, or the
+// line of the `...` continuation it is on. The records have no `anchor` (the node belongs to the
+// snippet the example was analysed from, which is gone by then).
+//
+// `lexer` reads the source of the module: it prints the records of the module they are reported
+// against (nullptr: the printer has no source line of its own).
+Array<Diagnostic> check_doctest_block(DoctestBlock const& block, Module const& module,
+                                      AbstractLexer* lexer = nullptr);
 
 // Runs the examples of one block in its own namespace: the entries of `globals` are copied into a
 // new dict (python's doctest makes a copy of the globals of the module it tests, so the examples
