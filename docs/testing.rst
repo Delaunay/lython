@@ -326,7 +326,11 @@ lython what it does with them: ``liblythonfuzz`` (the grammar and the harness,
 ``fuzz_harness.h``) generates a program, parses and analyses it, runs it on the register VM
 and saves the failures with their decision path so they can be replayed. The ``fuzzer``
 executable is the manual triage of the generator (``fuzzer module -n 100 -s 1 --check``);
-it is not a ctest. See :doc:`fuzzing` for the rules, the options and the replay path.
+it is not a ctest. The seeded tests of the harness are: the ctests ``fuzz`` (the whole
+``fuzz_test`` binary), ``fuzz.mutations``, ``fuzz.mutations.strict_cli`` and
+``fuzz.mutations.corpus``, all with the label ``fuzz``, over the fixed seeds of the CI set;
+``make fuzz-long`` walks 2000 more seeds and is a target, never a ctest. See :doc:`fuzzing`
+for the rules, the options, the seeds and the replay path.
 
 
 Round Trips
