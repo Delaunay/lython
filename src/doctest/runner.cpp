@@ -18,8 +18,6 @@
 #include "utilities/object.h"
 
 #include <algorithm>
-#include <cstdio>
-#include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <iterator>
@@ -538,16 +536,6 @@ DoctestFailure failure_of(std::string const& id, DoctestExample const& example,
 
 namespace {
 
-// the lines of the file `path` (an empty list when it can not be read: the printer then has no
-// source line of its own and prints the text of the statement)
-std::vector<std::string> file_lines(std::string const& path) {
-    std::string text;
-    if (!read_file(path, text)) {
-        return {};
-    }
-    return split_lines(text);
-}
-
 // the line `number` of `lines` (1-based, empty when it is out of range)
 std::string line_at(std::vector<std::string> const& lines, int number) {
     if (number < 1 || size_t(number) > lines.size()) {
@@ -882,6 +870,16 @@ struct FreeNames {
         }
     }
 
+    // one `for x in it if cond` of a comprehension: the name it binds is the one of the
+    // comprehension, not of the example, so it is not recorded as a name the example binds
+    void comprehension(Comprehension const& generator) {
+        expr(generator.target);
+        for (ExprNode* condition: generator.ifs) {
+            expr(condition);
+        }
+        expr(generator.iter);
+    }
+
     // an optional operand: nothing to walk when it is not there
     void optional(Optional<ExprNode*> const& value) {
         if (value.has_value() && value.value() != nullptr) {
@@ -895,58 +893,252 @@ struct FreeNames {
         }
     }
 
-    // the walk of an expression: a Name is read, anything else is walked through the children of
-    // its GC object (the operands of a BinOp, the value of an Attribute, the members of a Tuple)
+    // the walk of an expression: a Name is read, anything else is walked through the operands
+    // that follow it. The operands are read here and not through the children of the GC object:
+    // a node holds its operands as fields of its own (the `func` of a Call, the `elts` of a
+    // TupleExpr), and the children of a GC object are its metadata, not its operands
     void expr(ExprNode* node) {
         if (node == nullptr) {
             return;
         }
-        if (node->kind == NodeKind::Name) {
+        switch (node->kind) {
+        case NodeKind::Name:
             load(cast<Name>(node));
             return;
-        }
-        for (GCObject* child: node->get_children()) {
-            if (child != nullptr) {
-                expr((ExprNode*)child);
+        case NodeKind::Constant:
+        case NodeKind::Placeholder:
+        case NodeKind::Comment:
+        case NodeKind::XML:
+            return;
+        case NodeKind::Call: {
+            Call* call = cast<Call>(node);
+            if (call != nullptr) {
+                expr(call->func);
+                for (ExprNode* arg: call->args) {
+                    expr(arg);
+                }
+                for (Keyword& kw: call->keywords) {
+                    expr(kw.value);
+                }
+                for (ExprNode* arg: call->varargs) {
+                    expr(arg);
+                }
             }
+            return;
+        }
+        case NodeKind::Attribute: {
+            Attribute* attr = cast<Attribute>(node);
+            if (attr != nullptr) {
+                expr(attr->value);
+            }
+            return;
+        }
+        case NodeKind::Subscript: {
+            Subscript* sub = cast<Subscript>(node);
+            if (sub != nullptr) {
+                expr(sub->value);
+                expr(sub->slice);
+            }
+            return;
+        }
+        case NodeKind::BinOp: {
+            BinOp* bin = cast<BinOp>(node);
+            if (bin != nullptr) {
+                expr(bin->left);
+                expr(bin->right);
+            }
+            return;
+        }
+        case NodeKind::BoolOp: {
+            BoolOp* bool_op = cast<BoolOp>(node);
+            if (bool_op != nullptr) {
+                for (ExprNode* value: bool_op->values) {
+                    expr(value);
+                }
+            }
+            return;
+        }
+        case NodeKind::UnaryOp: {
+            UnaryOp* unary = cast<UnaryOp>(node);
+            if (unary != nullptr) {
+                expr(unary->operand);
+            }
+            return;
+        }
+        case NodeKind::Compare: {
+            Compare* compare = cast<Compare>(node);
+            if (compare != nullptr) {
+                expr(compare->left);
+                for (ExprNode* operand: compare->comparators) {
+                    expr(operand);
+                }
+            }
+            return;
+        }
+        case NodeKind::IfExp: {
+            IfExp* branch = cast<IfExp>(node);
+            if (branch != nullptr) {
+                expr(branch->test);
+                expr(branch->body);
+                expr(branch->orelse);
+            }
+            return;
+        }
+        case NodeKind::Lambda: {
+            Lambda* lambda = cast<Lambda>(node);
+            if (lambda != nullptr) {
+                expr(lambda->body);
+            }
+            return;
+        }
+        case NodeKind::Await: {
+            Await* await = cast<Await>(node);
+            if (await != nullptr) {
+                expr(await->value);
+            }
+            return;
+        }
+        case NodeKind::Yield:
+        case NodeKind::YieldFrom: {
+            Yield* yield = cast<Yield>(node);
+            if (yield != nullptr) {
+                optional(yield->value);
+            }
+            return;
+        }
+        case NodeKind::NamedExpr: {
+            NamedExpr* named = cast<NamedExpr>(node);
+            if (named != nullptr) {
+                bind_target(named->target);
+                expr(named->value);
+            }
+            return;
+        }
+        case NodeKind::ListExpr:
+        case NodeKind::TupleExpr:
+        case NodeKind::SetExpr: {
+            TupleExpr* list = cast<TupleExpr>(node);
+            if (list != nullptr) {
+                for (ExprNode* elt: list->elts) {
+                    expr(elt);
+                }
+            }
+            return;
+        }
+        case NodeKind::Starred: {
+            Starred* star = cast<Starred>(node);
+            if (star != nullptr) {
+                expr(star->value);
+            }
+            return;
+        }
+        case NodeKind::DictExpr: {
+            DictExpr* dict = cast<DictExpr>(node);
+            if (dict != nullptr) {
+                for (ExprNode* key: dict->keys) {
+                    expr(key);
+                }
+                for (ExprNode* value: dict->values) {
+                    expr(value);
+                }
+            }
+            return;
+        }
+        case NodeKind::ListComp:
+        case NodeKind::SetComp:
+        case NodeKind::DictComp:
+        case NodeKind::GeneratorExp: {
+            // a comprehension: its element and its `for` clauses are walked, its generators are
+            // scopes of their own (the names they bind are not the names of the example)
+            ExprNode*            elt = nullptr;
+            Array<Comprehension> generators;
+            if (node->kind == NodeKind::DictComp) {
+                DictComp* comp = cast<DictComp>(node);
+                if (comp != nullptr) {
+                    expr(comp->key);
+                    expr(comp->value);
+                    for (Comprehension const& generator: comp->generators) {
+                        comprehension(generator);
+                    }
+                }
+                return;
+            }
+            ListComp* comp = cast<ListComp>(node);
+            if (comp != nullptr) {
+                expr(comp->elt);
+                for (Comprehension const& generator: comp->generators) {
+                    comprehension(generator);
+                }
+            }
+            return;
+        }
+        case NodeKind::JoinedStr: {
+            JoinedStr* joined = cast<JoinedStr>(node);
+            if (joined != nullptr) {
+                for (ExprNode* value: joined->values) {
+                    expr(value);
+                }
+            }
+            return;
+        }
+        case NodeKind::FormattedValue: {
+            FormattedValue* formatted = cast<FormattedValue>(node);
+            if (formatted != nullptr) {
+                expr(formatted->value);
+                expr(formatted->format_spec);
+            }
+            return;
+        }
+        default:
+            // an annotation, a type, a slice: nothing an example reads
+            return;
         }
     }
 };
 
-// the bindings of the module `module` are copied into the analyser `sema`, one per name of
-// `names`: the value and the type of a name of the module are the ones every example sees, so a
-// name keeps the type the module gave it in every example of the docstring (the ticket's "one
-// name, one type"). The forward references of the module are skipped: they are bindings of the
-// module, not of an example, and the definition they name is bound by the copy of the same name
-// below them.
-void seed_bindings(SemanticAnalyser& sema, Bindings const& module_bindings,
-                   Array<FreeName> const& names) {
-    Bindings& all = const_cast<Bindings&>(module_bindings);
-    for (FreeName const& free: names) {
-        BindingEntry const* entry = all.find(free.name);
-        if (entry == nullptr || entry->forward) {
+// the bindings of the module `module` are copied into the analyser `sema`: the value and the
+// type of a name of the module are the ones every example sees, so a name keeps the type the
+// module gave it in every example of the docstring ("one name, one type"). The forward
+// references of the module are skipped: they are bindings of the module, not of an example, and
+// the definition they name is bound by the copy of the same name below them. A name the analyser
+// already binds (a builtin) keeps the binding it has.
+void copy_module_bindings(SemanticAnalyser& sema, Bindings* module) {
+    if (module == nullptr) {
+        return;
+    }
+    for (BindingEntry const& entry: module->bindings) {
+        if (entry.forward || !entry.name) {
             continue;
         }
-        sema.bindings.add(entry->name, entry->value, entry->type, entry->type_id, entry->store_id);
+        if (sema.bindings.find(entry.name) != nullptr) {
+            continue;
+        }
+        sema.bindings.add(entry.name, entry.value, entry.type, entry.type_id, entry.store_id);
     }
 }
 
 }  // namespace
 
-Array<Diagnostic> check_doctest_block(DoctestBlock const& block, Bindings const& bindings,
+Array<Diagnostic> check_doctest_block(DoctestBlock const& block, Module const& module,
                                       AbstractLexer* lexer) {
     Array<Diagnostic> out;
-    std::string const path = to_std(block.filename);
-    std::vector<std::string> const lines = file_lines(path);
-
+    // the file the block was read from and the source of the module: the records name its lines,
+    // and the printer reads them from the source of the module
+    std::string const             path = to_std(block.filename);
+    std::vector<std::string> const lines = split_lines(to_std(module.source));
+    // the bindings the examples are checked against: the ones of the module the host gives
+    // (`Module::bindings`, the forward declaration of `struct Bindings` in ast/nodes.h). The
+    // analyser of the module is gone by the time the examples are checked, so a module without
+    // them is checked against the builtins alone
+    Bindings* bindings = const_cast<Bindings*>(module.bindings);
     // the examples of one docstring are one session, at run time as well as for sema: the names
-    // an example binds are the ones the next example reads. They are carried from one example to
-    // the next, and a name the module binds keeps the type the module gave it (a doctest may not
-    // rebind a name of the module with another type: the record it would make is the one of the
-    // type of the module, in every example)
-    Bindings session;
-    session = bindings;
-    Bindings& own = const_cast<Bindings&>(session);
+    // an example binds are the ones the next example reads. A name the module binds keeps the
+    // type the module gave it (a doctest may not rebind a name of the module with another type:
+    // the record it would make is the one of the type of the module, in every example)
+    ImportLib* lib = ImportLib::instance();
+    lib->runtime_module = [](String const& name) {
+        return rvm::provides_module(std::string(name.c_str()));
+    };
 
     for (DoctestExample const& example: block.examples) {
         // `# doctest: +SKIP`: the example is not run, so it is not checked either
@@ -976,82 +1168,64 @@ Array<Diagnostic> check_doctest_block(DoctestBlock const& block, Bindings const&
         GCObject* previous_owner = GCObject::shared_owner();
         GCObject::shared_owner() = snippet.get();
 
-        // one analyser per example, seeded from the session: a name keeps the type the module
-        // gave it, and what this example binds does not reach the next one
-        ImportLib* lib = ImportLib::instance();
-        lib->runtime_module = [](String const& name) {
-            return rvm::provides_module(std::string(name.c_str()));
-        };
+        // one analyser per example: a name keeps the type the module gave it in every example,
+        // and what this example binds does not reach the next one
         SemanticAnalyser sema(lib);
         sema.rewrite_calls = false;
 
-        // the names the example reads: the ones the session does not bind are the ones the
-        // bindings of the module give it
-        Dict<StringRef, ExprContext> bound;
-        Array<FreeName>              free;
-        {
-            FreeNames walk(bound, free);
-            walk.body(snippet->body);
-        }
-        Array<FreeName> foreign;
-        for (FreeName const& name: free) {
-            if (own.find(name.name) == nullptr) {
-                foreign.push_back(name);
-            }
-        }
-        seed_bindings(sema, session, foreign);
-        if (getenv("LYTHON_DOCTEST_DEBUG")) {
-            fprintf(stderr, "[dbg] line %d: free=%zu session=%zu sema=%zu find(add)=%p\n",
-                    example.line, foreign.size(), session.bindings.size(),
-                    sema.bindings.bindings.size(), (void*)sema.bindings.find(to_string("add")));
-            StringRef probe_id = to_string("add");
-            for (BindingEntry const& e: session.bindings) {
-                if (e.name == probe_id) {
-                    fprintf(stderr, "  session add id %zu fwd %d\n", e.name.__id__(), int(e.forward));
-                }
-            }
-            for (BindingEntry const& e: sema.bindings.bindings) {
-                if (e.name == probe_id) {
-                    fprintf(stderr, "  sema add id %zu fwd %d\n", e.name.__id__(), int(e.forward));
-                }
-            }
-        }
         // the example is analysed as a module of its own, like the module of the file is: the
         // statements of its body are analysed at the top level (the bodies of its `def` / `class`
         // are deferred to the end of the analysis, `module()`), so the names it binds are the
-        // names of the module and the "one name, one type" rule sees one scope
+        // names of the module and the "one name, one type" rule sees one scope across the
+        // examples of one docstring.
+        //
+        // The module's bindings are copied into the analyser rather than shared: the analyser
+        // of a module is built by `module()`, which binds the names of the module as it walks
+        // them, and copying keeps every example of a docstring reading the same names with the
+        // same types whatever the example before it did.
         struct OwnerGuard {
             SemanticAnalyser& self;
             Module*           saved = self.own;
             ~OwnerGuard() { self.own = saved; }
         } owner{sema, snippet.get()};
+        copy_module_bindings(sema, bindings);
 
         try {
             sema.exec(snippet.get(), 0);
         } catch (RecursionDepthError const&) {
             // the example is too deeply nested to be analysed: nothing is reported of it
         }
-
-        // the names this example binds are the ones the next example of the docstring reads: a
-        // plain binding (a value, no type) carries over, a name the module binds keeps the type
-        // of the module (a doctest may not rebind a name of the module with another type)
-        Dict<StringRef, bool> declared;
-        for (FreeName const& name: free) {
-            if (bound[name.name] == name.ctx && own.find(name.name) == nullptr) {
-                declared[name.name] = true;
-            }
-        }
-        for (StmtNode* stmt: snippet->body) {
-            collect_bound_names(stmt, declared);
-        }
-        for (auto const& entry: sema.bindings.bindings) {
-            if (!declared.count(entry.name) || entry.forward || entry.type == nullptr) {
+        // the names this example bound, added to the bindings of the module: the examples of one
+        // docstring are one session, so the name an example binds is the one the next one reads.
+        // A name the module already binds keeps the binding of the module, so an example that
+        // rebinds it with another type does not poison the next one
+        Array<BindingEntry> made;
+        for (std::size_t i = 0; i < sema.bindings.bindings.size(); i++) {
+            BindingEntry const& entry = sema.bindings.bindings[i];
+            if (entry.forward || !entry.name) {
                 continue;
             }
-            // the binding the analysis made of the name it reads: carried over to the next
-            // example of the docstring. A name sema could not resolve is left out: its uses are
-            // not reported again
-            own.add(entry.name, entry.value, entry.type, entry.type_id, entry.store_id);
+            // a name the module binds keeps its own binding: the analyser made another one for it
+            // while it walked the example (a parameter, a local), and the type of the module is
+            // the one every example of the docstring is checked against
+            if (bindings->find(entry.name) != nullptr) {
+                continue;
+            }
+            // a name the analyser bound twice in this example keeps the binding it ends with
+            // (`x = 1` then `x = 'a'`): the last one is the one the next example reads
+            if (sema.bindings.find(entry.name) != &entry) {
+                continue;
+            }
+            made.push_back(entry);
+        }
+        // the bindings this example made are the ones the next example is seeded from: the
+        // examples of one docstring are one session, so a name an example binds is the one the
+        // next one reads. A name the module binds is not one of them -- the type of the module is
+        // the one every example of the docstring is checked against
+        for (BindingEntry const& entry: made) {
+            if (bindings->find(entry.name) == nullptr) {
+                bindings->add(entry.name, entry.value, entry.type, entry.type_id, entry.store_id);
+            }
         }
 
         // the records of this example, reported at the file of the module and at the line of the

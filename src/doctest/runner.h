@@ -88,6 +88,10 @@ struct DoctestRunnerOptions {
 // are one session, at run time as well as for sema); a name the module binds keeps the type of
 // the module, so a doctest may not rebind a name of the module with another type.
 //
+// `module` is the module the block was read from: its bindings are the ones the examples are
+// checked against, and its source is the one the records name (they are reported at the line of
+// the `>>>` of their example, inside it).
+//
 // Each error is reported at the file of the module and at the line of the node of the example
 // that made it (`Diagnostic::line_file`, `line` and `line_text`): the line of its `>>>`, or the
 // line of the `...` continuation it is on. The records have no `anchor` (the node belongs to the
@@ -95,7 +99,7 @@ struct DoctestRunnerOptions {
 //
 // `lexer` reads the source of the module: it prints the records of the module they are reported
 // against (nullptr: the printer has no source line of its own).
-Array<Diagnostic> check_doctest_block(DoctestBlock const& block, Bindings const& bindings,
+Array<Diagnostic> check_doctest_block(DoctestBlock const& block, Module const& module,
                                       AbstractLexer* lexer = nullptr);
 
 // Runs the examples of one block in its own namespace: the entries of `globals` are copied into a

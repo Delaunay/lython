@@ -255,10 +255,16 @@ void SemaErrorPrinter::print(Diagnostic const& diag) {
                                      diag.anchor->family() == NodeFamily::Expression))) {
             DiagnosticRange range = diag.range;
             if (remapped) {
-                range.col_offset     = diag.range.col_offset + shift;
-                range.end_col_offset = diag.range.end_col_offset >= 0
-                                           ? diag.range.end_col_offset + shift
+                // the columns of the record are the ones of the snippet the node was analysed
+                // from: the `^` lands at the same place inside `line_text` as it would land
+                // inside the source line of the file
+                range.col_offset     = std::max(0, shift + range.col_offset);
+                range.end_col_offset = range.end_col_offset >= 0
+                                           ? range.end_col_offset + shift
                                            : -1;
+                // the record names the file it was remapped to: the printer prints its own
+                // line, not the one of the snippet the node comes from
+                current_line = diag.line_text;
             }
             underline(range);
         }

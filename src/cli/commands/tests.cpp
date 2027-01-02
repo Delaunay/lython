@@ -383,10 +383,6 @@ struct TestFile {
     // the file could not be collected: `error` is what to report against it
     bool        broken = false;
     std::string error;
-    // the bindings of the module sema analysed it with: the examples of its docstrings are
-    // checked against them (check_examples). The examples are checked while the module is still
-    // there (analyse_file): the values the bindings point into belong to it
-    Bindings bindings;
 };
 
 // the doctests of a file: one test item per docstring / text block, run in the VM of the file
@@ -433,9 +429,9 @@ std::string vm_module_name(std::string const& path) {
 }
 
 // the diagnostics of the examples of a file, checked by sema against the bindings of the module
-// it analysed it with (check_doctest_block). `text` is the source of the file: the records name
-// its lines and the printer reads them from it.
-Array<Diagnostic> check_examples(TestFile const& file, String const& text);
+// it analysed it with (check_doctest_block). `module` is the module sema analysed it with and
+// `text` is its source: the records name its lines and the printer reads them from it.
+Array<Diagnostic> check_examples(TestFile const& file, Module const& module, String const& text);
 
 // the text `lython tests --strict` prints for the examples of `file` that sema rejects: every
 // record like the ones of the module are (at the line of its `>>>`, not at the line of the
@@ -529,12 +525,6 @@ void analyse_file(TestFile& file, TestOptions const& options) {
     // is freed at the end of the function: the records of the report are made here, not after)
     file.diagnostic_json = diagnostics_array(diagnostics);
 
-    // the bindings of the module are kept: the analyser is gone by the time the reports are
-    // printed, its bindings are not. The values they point into are the ones of `mod`, freed at
-    // the end of the function: the examples are checked above, while the module is still there,
-    // and the records they made hold text, not nodes
-    file.bindings = sema.bindings;
-
     // the diagnostics of the examples of its docstrings, checked by sema against the bindings of
     // the module it was analysed with (check_examples): every example is analysed in its own
     // analyser seeded from those bindings, so a name keeps the type the module gave it in every
@@ -544,7 +534,10 @@ void analyse_file(TestFile& file, TestOptions const& options) {
     // the node was analysed from. A document (.rst / .md) has no module: its examples are not
     // checked. `--strict` is where a bad example is a diagnostic of the run (the caller prints
     // them and counts the file as broken); the records are in the report of every run
-    file.examples = check_examples(file, String(file.text));
+    //
+    // The examples are checked here, while the module is still there: the bindings the analyser
+    // keeps point into it, and the records they make hold text, not nodes
+    file.examples = check_examples(file, *mod, String(file.text));
 
     // the tests of the module and the methods of its Test* classes, in the order of the file
     for (StmtNode* stmt: mod->body) {
@@ -608,7 +601,7 @@ void analyse_file(TestFile& file, TestOptions const& options) {
 }
 
 
-Array<Diagnostic> check_examples(TestFile const& file, String const& text) {
+Array<Diagnostic> check_examples(TestFile const& file, Module const& module, String const& text) {
     Array<Diagnostic> diagnostics;
     // a document (.rst / .md) has no module to check its examples against. A source file whose
     // module binds no name has nothing to check them against either, and its examples are still
@@ -620,7 +613,7 @@ Array<Diagnostic> check_examples(TestFile const& file, String const& text) {
     Lexer        lex(reader);
     for (DoctestBlock const& block: doctest_blocks(file.path)) {
         for (Diagnostic const& diagnostic:
-             check_doctest_block(block, file.bindings, &lex)) {
+             check_doctest_block(block, module, &lex)) {
             diagnostics.push_back(diagnostic);
         }
     }
