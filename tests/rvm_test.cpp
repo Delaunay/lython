@@ -1229,6 +1229,42 @@ TEST_CASE("RVM_weak_references_and_finalizers") {
     vm.pins.clear();
 }
 
+// A coroutine that is never awaited is finalized with a RuntimeWarning (written to sys.stderr,
+// so a host that keeps it in a buffer sees it); a coroutine that started is closed silently
+TEST_CASE("RVM_coroutine_never_awaited") {
+    outlog().disable_all();
+    rvm::VM           vm;
+    std::stringstream out;
+    std::stringstream err;
+    vm.out           = &out;
+    vm.err           = &err;
+    rvm::RunResult r = vm.run_source("import gc\n"
+                                     "async def never_used():\n"
+                                     "    return 1\n"
+                                     "def started():\n"
+                                     "    yield 1\n"
+                                     "c = never_used()\n"
+                                     "del c\n"
+                                     "gc.collect()\n"
+                                     "g = started()\n"
+                                     "next(g)\n"
+                                     "g.close()\n"
+                                     "del g\n"
+                                     "gc.collect()\n");
+    INFO(r.error);
+    REQUIRE(r.ok);
+    REQUIRE(out.str().empty());
+    // the warning of the coroutine, at the collection that finalized it (the safe point of the
+    // next call); the generator that started is closed without a word
+    std::string const warnings = err.str();
+    INFO(warnings);
+    REQUIRE(warnings.find("RuntimeWarning: coroutine 'never_used' was never awaited") != std::string::npos);
+    REQUIRE(warnings.find("started") == std::string::npos);
+    vm.shutdown();
+    // the finalizer ran once: no second warning at the end of the program
+    REQUIRE(err.str() == warnings);
+}
+
 // The registers of the temporaries and scratch registers are only live where the code still
 // uses them: an object passed to a call is not kept alive by its argument register
 TEST_CASE("RVM_register_liveness") {

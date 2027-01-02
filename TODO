@@ -491,7 +491,11 @@ Register VM (src/rvm)
       get_threshold / set_threshold / freeze are not used by the collector), gc.callbacks are
       never called, gc.garbage stays empty (every cycle is collected), get_referrers /
       get_objects skip the internal objects (strings, code, cells), gc.collect() called below a
-      native that is not GC safe only requests a collection
+      native that is not GC safe only requests a collection. A coroutine that is never awaited is
+      finalized with a RuntimeWarning (tests/rvm/coroutine_warning.py); python adds the source
+      line of the allocation and a "RuntimeWarning: Enable tracemalloc" note to it, and the warning
+      names the line of the gc.collect() that ran the finalizer here, not the one that dropped the
+      last reference
 * [ ] Performance (scripts/bench.py runs tests/bench against CPython, -O2 build): deferred, the
       LLVM backend is the fast path; the VM is not tuned further for now. Medians vs python3.12:
       strings ~3.0x slower (every string is interned, the GC walks its whole object list), classes
