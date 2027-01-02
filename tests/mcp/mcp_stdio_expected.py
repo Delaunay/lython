@@ -16,7 +16,7 @@ the package module of the fixture.
 
 The server runs on the fixture of tests/mcp/proj (tests/CMakeLists.txt passes `--root`), so the
 `tools/list` reply holds the tool table, the `tools/call` replies of `diagnostics` are the records
-of that fixture (five files, two records, sorted by (file, line)) and the ones of `outline` and of
+of that fixture (six files, two records, sorted by (file, line)) and the ones of `outline` and of
 `show` are the API of its package module.
 """
 
@@ -150,7 +150,7 @@ MISSING = ('{"code":"E-import-module-not-found","severity":"error","message":"Mo
            'No module named \'nope\'","file":"import.py","range":{"lineno":2,"col_offset":0,'
            '"end_lineno":2,"end_col_offset":11},"related":[]}')
 ALL = ('{"diagnostics":[' + MISSING + ',' + SYNTAX + '],'
-       '"files":5,"skipped":[],"summary":"2 error(s), 0 warning(s)"}')
+       '"files":6,"skipped":[],"summary":"2 error(s), 0 warning(s)"}')
 
 # the API of tests/mcp/proj/pkg/mod.py, as `outline` writes it: the classes (the nested one
 # qualified through its own), the functions, the methods (with the signature built out of the
