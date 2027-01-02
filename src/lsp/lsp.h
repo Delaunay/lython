@@ -20,6 +20,9 @@
 //    answer the definition the word under the cursor is bound to, and the places where that
 //    definition is used. The word is read by the same pass the hover reads it with, and a binding
 //    whose value belongs to another module (an import) is answered from that module
+//  * the outline and the highlights: `textDocument/documentSymbol` (the hierarchical outline of
+//    the document) and `textDocument/documentHighlight` (the ranges of the word under the cursor
+//    that the same name has in the document) (src/lsp/symbols.cpp)
 //
 //
 // The methods are registered on the dispatcher of the transport (`register_lsp_methods`,
@@ -282,5 +285,18 @@ jsonrpc::Value definition(DocumentStore& store, jsonrpc::Value const& params);
 // array of LSP Locations. `params.context.includeDeclaration` (false when it is absent) adds the
 // definition itself to the answer. Null when the word is not bound
 jsonrpc::Value references(DocumentStore& store, jsonrpc::Value const& params);
+
+// textDocument/documentSymbol: the hierarchical outline of the document, as an array of LSP
+// DocumentSymbols ({"name", "kind", "range", "selectionRange", "children"}). The definitions of
+// the module body first, the members of a class right after the class itself and the definitions
+// of a function body nested in one; the bodies of the functions are read one level deep and no
+// deeper. Null when the document has no definition of its own
+jsonrpc::Value document_symbol(DocumentStore& store, jsonrpc::Value const& params);
+
+// textDocument/documentHighlight: the ranges of the word under the cursor that the same name has
+// in the document, as an array of {"range", "kind"} (1 read, 2 write, 3 the declaration itself).
+// The word under the cursor is answered first, then the rest of the document. Null when the
+// request carries no position or the word has no highlight
+jsonrpc::Value document_highlight(DocumentStore& store, jsonrpc::Value const& params);
 
 }  // namespace lython

@@ -1141,3 +1141,216 @@ TEST_CASE("LSP_References_Escaped_Uri") {
     fs::remove_all(base, err);
     REQUIRE(found == usesp_uri + "#1:0-1:5 " + usesp_uri + "#0:15-0:20");
 }
+
+// --------------------------------------------------------------------------------------------
+// The outline and the highlights: textDocument/documentSymbol, textDocument/documentHighlight
+
+namespace {
+
+// one symbol of an outline, as "name/kind/range" (the range is "line:char-line:char"), and its
+// children after a " " of their own: the tree is written in the order the server answered it
+std::string symbol_text(jsonrpc::Value const& symbol) {
+    REQUIRE(symbol.is_object());
+    jsonrpc::Value const* name = symbol.find("name");
+    jsonrpc::Value const* kind = symbol.find("kind");
+    REQUIRE(name != nullptr);
+    REQUIRE(name->is_string());
+    REQUIRE(kind != nullptr);
+    REQUIRE(kind->is_int());
+    std::string out = name->as_string() + "/" + std::to_string(int(kind->as_int())) + "/";
+    jsonrpc::Value const* selection = symbol.find("selectionRange");
+    REQUIRE(selection != nullptr);
+    REQUIRE(selection->is_object());
+    jsonrpc::Value const* start = selection->find("start");
+    jsonrpc::Value const* end   = selection->find("end");
+    REQUIRE(start != nullptr);
+    REQUIRE(end != nullptr);
+    out += std::to_string(int(start->find("line")->as_int())) + ":" +
+           std::to_string(int(start->find("character")->as_int())) + "-" +
+           std::to_string(int(end->find("line")->as_int())) + ":" +
+           std::to_string(int(end->find("character")->as_int()));
+    // the range of the symbol is the range of its word, and a definition carries the same two
+    jsonrpc::Value const* range = symbol.find("range");
+    REQUIRE(range != nullptr);
+    REQUIRE(range->is_object());
+    REQUIRE(range->find("start") != nullptr);
+    REQUIRE(range->find("end") != nullptr);
+    jsonrpc::Value const* children = symbol.find("children");
+    if (children != nullptr && children->is_array() && !children->as_array().empty()) {
+        out += " (";
+        bool first = true;
+        for (jsonrpc::Value const& child: children->as_array()) {
+            if (!first) {
+                out += " ";
+            }
+            first = false;
+            out += symbol_text(child);
+        }
+        out += ")";
+    }
+    return out;
+}
+
+// the outline of a document, "" when the server answered nothing
+std::string outline_of(DocumentStore& store, std::string const& uri) {
+    jsonrpc::Object params;
+    params.emplace_back("textDocument",
+                        jsonrpc::Value(jsonrpc::Object{{"uri", jsonrpc::Value(uri)}}));
+    jsonrpc::Value result = document_symbol(store, jsonrpc::Value(std::move(params)));
+    if (result.is_null()) {
+        return std::string();
+    }
+    REQUIRE(result.is_array());
+    std::string out;
+    for (jsonrpc::Value const& symbol: result.as_array()) {
+        if (!out.empty()) {
+            out += " ";
+        }
+        out += symbol_text(symbol);
+    }
+    return out;
+}
+
+// the highlights of `line:character` of a document, as "line:char-line:char:kind" in the order
+// the server answered them, "" when the answer is null
+std::string highlights_of(DocumentStore& store, std::string const& uri, int line, int character) {
+    jsonrpc::Value params = navigation_params(uri, line, character);
+    jsonrpc::Value result = document_highlight(store, std::move(params));
+    if (result.is_null()) {
+        return std::string();
+    }
+    REQUIRE(result.is_array());
+    std::string out;
+    for (jsonrpc::Value const& highlight: result.as_array()) {
+        REQUIRE(highlight.is_object());
+        jsonrpc::Value const* range = highlight.find("range");
+        jsonrpc::Value const* kind  = highlight.find("kind");
+        REQUIRE(range != nullptr);
+        REQUIRE(range->is_object());
+        REQUIRE(kind != nullptr);
+        REQUIRE(kind->is_int());
+        if (!out.empty()) {
+            out += " ";
+        }
+        out += diagnostic_range(highlight);
+        out += ":";
+        out += std::to_string(int(kind->as_int()));
+    }
+    return out;
+}
+
+}  // namespace
+
+TEST_CASE("LSP_Document_Symbol") {
+    DocumentStore store;
+    std::string const uri("file:///lsp_outline/main.py");
+    //   0: value = 1
+    //   1: total = value + 2
+    //   2: class Point:
+    //   3:     x = 0
+    //   4:
+    //   5:     def move(self, dx: int) -> int:
+    //   6:         return self.x + dx
+    //   7:
+    //   8:
+    //   9: def main() -> int:
+    //  10:     inner = 1
+    //  11:     return inner
+    store.open(String(uri.c_str()), "value = 1\n"
+                    "total = value + 2\n"
+                    "class Point:\n"
+                    "    x = 0\n"
+                    "\n"
+                    "    def move(self, dx: int) -> int:\n"
+                    "        return self.x + dx\n"
+                    "\n"
+                    "\n"
+                    "def main() -> int:\n"
+                    "    inner = 1\n"
+                    "    return inner\n",
+               1);
+    // the definitions of the module body, in the order of the source: the members of the class
+    // right after the class itself, the definitions of the body of `main` as its children
+    REQUIRE(outline_of(store, "file:///lsp_outline/main.py") ==
+            "value/13/0:0-0:5 "
+            "total/13/1:0-1:5 "
+            "Point/5/2:6-2:11 (x/13/3:4-3:5 move/12/5:8-5:12) "
+            "main/12/9:4-9:8 (inner/13/10:4-10:9)");
+    // the bodies of the functions are read one level deep and no deeper: `inner` of `main` is a
+    // child of `main`, and a definition of a function nested in it would not be indexed
+    store.open(String(uri.c_str()), "def outer():\n"
+                    "    def inner():\n"
+                    "        def deeper():\n"
+                    "            pass\n"
+                    "        return inner\n"
+                    "    return outer\n",
+               1);
+    REQUIRE(outline_of(store, "file:///lsp_outline/main.py") ==
+            "outer/12/0:4-0:9 (inner/12/1:8-1:13)");
+    // an import is a symbol of its own, and the name it binds is the one it is imported as
+    store.open(String(uri.c_str()), "import os\nfrom os import path as p\n", 1);
+    REQUIRE(outline_of(store, "file:///lsp_outline/main.py") ==
+            "os/15/0:7-0:9 p/15/1:23-1:24");
+    // a document with no definition of its own has no symbol to answer
+    store.open(String(uri.c_str()), "print(1)\n", 1);
+    REQUIRE(outline_of(store, "file:///lsp_outline/main.py").empty());
+    // a document that is not open has none either
+    REQUIRE(outline_of(store, "file:///lsp_outline/other.py").empty());
+}
+
+TEST_CASE("LSP_Document_Symbol_Unicode") {
+    // the columns of the answer are UTF-16 code units: a "é" is 2 bytes and 1 code unit, a "漢"
+    // is 3 bytes and 1 code unit, an emoji is 4 bytes and 2 (a surrogate pair)
+    DocumentStore store;
+    std::string const uri("file:///lsp_outline/uni.py");
+    store.open(String(uri.c_str()), "naïve = 1\n漢字 = naïve + 1\n", 1);
+    // `naïve` of line 0 is 6 bytes and 5 code units wide; `漢字` of line 1 starts at the byte 6,
+    // which is the code unit 0 of that line, and is 6 bytes and 2 code units wide
+    REQUIRE(outline_of(store, "file:///lsp_outline/uni.py") ==
+            "naïve/13/0:0-0:5 漢字/13/1:0-1:2");
+}
+
+TEST_CASE("LSP_Document_Highlight") {
+    DocumentStore store;
+    std::string const uri("file:///lsp_highlight/main.py");
+    //   0: value = 1
+    //   1: total = value + 2
+    //   2:
+    //   3:
+    //   4: def main() -> int:
+    //   5:     return value + total
+    //   6:
+    //   7:
+    //   8: main()
+    store.open(String(uri.c_str()), "value = 1\n"
+                    "total = value + 2\n"
+                    "\n"
+                    "\n"
+                    "def main() -> int:\n"
+                    "    return value + total\n"
+                    "\n"
+                    "\n"
+                    "main()\n",
+               1);
+    // the target of the assignment is a write (2), the use of it a read (1)
+    REQUIRE(highlights_of(store, "file:///lsp_highlight/main.py", 0, 0) ==
+            "0:0-0:5:2 1:8-1:13:2 5:11-5:16:1");
+    // the word under the cursor is answered first, then the rest of the document
+    REQUIRE(highlights_of(store, "file:///lsp_highlight/main.py", 1, 9) ==
+            "1:8-1:13:2 0:0-0:5:2 5:11-5:16:1");
+    // the name of a `def` is the declaration of the word (3), the call of it a read
+    REQUIRE(highlights_of(store, "file:///lsp_highlight/main.py", 8, 0) == "8:0-8:4:1 4:4-4:8:3");
+    // a name a scope of its own binds is not a highlight of the module name it shadows
+    store.open(String(uri.c_str()), "value = 1\n"
+                    "def f():\n"
+                    "    value = 2\n"
+                    "    return value\n",
+               1);
+    REQUIRE(highlights_of(store, "file:///lsp_highlight/main.py", 0, 0) == "0:0-0:5:2");
+    // the attribute of `pt.x` is a word of the source too: a read on a load, a write on a store
+    store.open(String(uri.c_str()), "pt = Point()\npt.x = 1\nprint(pt.x)\n", 1);
+    REQUIRE(highlights_of(store, "file:///lsp_highlight/main.py", 1, 3) == "1:3-1:4:2 2:9-2:10:1");
+    // a document that is not open, a position outside it and a word with no highlight have none
+    REQUIRE(highlights_of(store, "file:///lsp_highlight/other.py", 0, 0).empty());
+    REQUIRE(highlights_of(store, "file:///lsp_highlight/main.py", 99, 0).empty());
+}
