@@ -46,6 +46,29 @@ directories ``DocumentStore::add_import_path`` added (``ImportLib::lookup_module
 ``ImportLib::internal_importfile``, ``src/sema/importlib.cpp:323-332``). A module that is in none of
 those directories is not found, and the import gets a ``ModuleNotFoundError``.
 
+.. _lsp_import_paths:
+
+The import paths
+----------------
+
+``DocumentStore::add_import_path`` is the directory the modules of a document are looked in, and
+``lython lsp --path`` (repeatable) is its command line: each non-empty value of the option is added
+to the store before the protocol starts, so every analysis of every document is done with it
+(``LspCmd::main``, ``src/cli/commands/tooling.cpp``). The option is read once, at startup: a client
+that wants another path starts the server again.
+
+The directory of a document is an import path of its own, added by ``DocumentStore::analyse`` when
+the document is opened or changed, so a client whose working directory is not the project root
+still reads ``from greeter import greet`` of a package next to the document it opened. What is left
+to the option is the rest of the project: a module of a directory that is neither the working
+directory of the process, nor the ``PYTHONPATH``, nor the directory of the document. The VS Code
+extension of ``editors/vscode`` passes its ``lython.importPaths`` setting as ``--path``, and
+:doc:`editors` gives the same command line for Neovim, Helix and Emacs.
+
+``tests/cli/lsp_import_path.py`` (the ctest ``lython_lsp_import_path``) runs the server twice over
+the wire on the same document, once with no ``--path`` and once with one: the first run publishes a
+diagnostic naming the module that was not found, the second publishes none.
+
 Each analysis publishes ``textDocument/publishDiagnostics`` (``{"uri": ..., "diagnostics": [...]}``).
 Each record of :doc:`sema` is sent as an LSP ``Diagnostic`` (``lsp_diagnostic_json``): its
 ``range`` converted with ``lsp_range`` (0 based lines, UTF-16 columns), a numeric ``severity``

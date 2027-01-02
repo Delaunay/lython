@@ -1,0 +1,7 @@
+.vscode/**
+src/**
+.vscode-test/**
+tsconfig.json
+.eslintrc.json
+out/**/*.map
+.github/**

@@ -89,3 +89,8 @@ __pycache__/
 
 # the failing programs the seeded fuzz tests write next to the binary (tests/fuzz_test.cpp)
 fuzz_failures/
+
+# the VS Code client of `lython lsp` (editors/vscode): the dependencies and the package
+node_modules/
+editors/vscode/out/
+editors/vscode/*.vsix

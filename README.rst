@@ -14,6 +14,7 @@ Features
 * `Playground <https://delaunay.github.io/lython/playground/>`_ (in the browser, WebAssembly)
 * Staticly typed
 * Type-deduction
+* Language server (``lython lsp``) and a VS Code client of it (``editors/vscode``, docs/editors.rst)
 
 
 Language Goals (i.e maybe one day)
@@ -79,6 +80,15 @@ core runs without it. The VM finds it next to the executable (``lib/``), in
 ``<prefix>/share/lython/lib`` once installed, in ``$LYTHONHOME``, or in the source tree;
 ``lython rvm --no-stdlib`` runs the core only, ``-DLY_EMBED_STDLIB=ON`` compiles it into the
 binary (the default of WebAssembly). See docs/stdlib.rst.
+
+
+Editors
+-------
+
+``lython lsp`` is a language server over stdio (docs/lsp.rst). ``editors/vscode`` is a VS Code
+client of it (the ``.ly`` language, the settings of the executable and of the import paths, a
+TextMate grammar); Neovim, Helix and Emacs point at the same command line. Building the ``.vsix``
+and the configuration of the three editors are in docs/editors.rst.
 
 
 Libraries

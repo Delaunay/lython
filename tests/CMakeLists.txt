@@ -650,6 +650,21 @@ SET_TESTS_PROPERTIES(lython_lsp_document_flow PROPERTIES
   # CMake, which would match any capital E of the output
   FAIL_REGULAR_EXPRESSION "FAIL|\\[E\\]|Traceback")
 
+# `lython lsp --path`: the extra import paths of the analyses, over the wire. The same document is
+# opened twice, once with no `--path` (the module of the other directory is not found) and once with
+# `--path` pointing at it (the document is clean and the hover shows the function of that module)
+ADD_TEST(
+  NAME lython_lsp_import_path
+  WORKING_DIRECTORY .
+  COMMAND python3 ${CMAKE_SOURCE_DIR}/tests/cli/lsp_import_path.py ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/lython
+)
+SET_TESTS_PROPERTIES(lython_lsp_import_path PROPERTIES
+  TIMEOUT 30
+  PASS_REGULAR_EXPRESSION "lsp import path: ok"
+  # the brackets of the error marker are escaped: an unescaped \[E\] is the character class of
+  # CMake, which would match any capital E of the output
+  FAIL_REGULAR_EXPRESSION "FAIL|\\[E\\]|Traceback")
+
 # the same flow over two documents of a package: the package is written in a temporary directory,
 # the two documents are opened, the hover of the name one imports from the other, the change of the
 # importing document and its hover, the close of it. The client is a script of its own

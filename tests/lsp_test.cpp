@@ -804,6 +804,68 @@ struct nav_workspace {
 
 }  // namespace
 
+TEST_CASE("LSP_Document_Import_Path") {
+    // the extra import paths of the analysis (`DocumentStore::add_import_path`, the `--path` of
+    // `lython lsp`): a module of one of them is read, and the names it binds are not undefined.
+    // The directory of the document is an import path of its own (see `DocumentStore::analyse`),
+    // so the module below is written where the document is *not*: without the path added here the
+    // import is a ModuleNotFoundError, which is what pins the wiring of the option
+    nav_workspace workspace(navigation_source("main.py"), navigation_source("greeter.py"));
+    std::string const main_uri = workspace.main_uri;
+
+    // the module in a directory of its own, next to the fixtures of the workspace
+    std::string const extra = (std::filesystem::path(workspace.directory) / "extra").string();
+    std::error_code  err;
+    std::filesystem::create_directories(extra, err);
+    REQUIRE_FALSE(err);
+    std::ofstream helper(std::filesystem::path(extra) / "lsp_import_helper.py");
+    REQUIRE(helper.good());
+    helper << "value: int = 1\n";
+    helper.flush();
+
+    // the document reads the module of that directory: it is not next to the document, so only an
+    // import path can find it
+    std::string const text = "import lsp_import_helper\n"
+                             "x: int = lsp_import_helper.value\n";
+
+    // the same document with no import path: the module is not found, and the name it would bind
+    // is undefined
+    {
+        DocumentStore bare;
+        bare.open(String(main_uri.c_str()), text, 1);
+        bool found = false;
+        for (Diagnostic const& diagnostic: bare.diagnostics(String(main_uri.c_str()))) {
+            if (diagnostic.message.find("lsp_import_helper") != std::string::npos) {
+                found = true;
+            }
+        }
+        REQUIRE(found);
+    }
+
+    // with the directory of the module as an import path: no diagnostic at all
+    DocumentStore store;
+    store.add_import_path(String(extra.c_str()));
+    REQUIRE(store.import_paths().size() > 0);
+    store.open(String(main_uri.c_str()), text, 1);
+
+    Array<Diagnostic> const& diagnostics = store.diagnostics(String(main_uri.c_str()));
+    for (Diagnostic const& diagnostic: diagnostics) {
+        INFO("diagnostic: " << diagnostic.message);
+        REQUIRE(diagnostic.severity != Severity::Error);
+    }
+    REQUIRE(diagnostics.empty());
+
+    // the module was read from the file of that import path, not from the directory of the
+    // document (the file the ranges of the imported AST are about)
+    std::string const file = store.module_file("lsp_import_helper");
+    REQUIRE(file != "");
+    std::string const expected = (std::filesystem::path(extra) / "lsp_import_helper.py").string();
+    // the importer writes the path it read with the separators of the platform
+    REQUIRE(std::filesystem::path(file).filename().string() == "lsp_import_helper.py");
+    REQUIRE(std::filesystem::path(file).parent_path().string() ==
+            std::filesystem::path(expected).parent_path().string());
+}
+
 TEST_CASE("LSP_Definition_Import") {
     // the fixtures, tests/cases/lsp/main.py (the document) and tests/cases/lsp/greeter.py
     nav_workspace workspace(navigation_source("main.py"), navigation_source("greeter.py"));
