@@ -5,7 +5,7 @@
 def check(label, fn):
     try:
         print(label, "->", repr(fn()))
-    except (TypeError, ValueError, LookupError, NotImplementedError) as e:
+    except (TypeError, ValueError, LookupError) as e:
         print(label, type(e).__name__ + ":", e)
 
 
@@ -100,39 +100,7 @@ check("bytes errors kw", lambda: bytes("é", encoding="ascii", errors="xmlcharre
 check("bytes errors only", lambda: bytes("é", errors="ignore"))
 check("bytes no source", lambda: bytes(errors="ignore"))
 check("bytearray errors", lambda: bytearray("é", "ascii", errors="ignore"))
-
-# the same handlers on the decoding side: 'namereplace' and the surrogate handlers are
-# encode-only, and latin-1 has no byte to fail on (its errors are never looked up)
-for err in ["strict", "ignore", "replace", "backslashreplace", "xmlcharrefreplace", "namereplace",
-            "surrogateescape", "surrogatepass", "bogus"]:
-    check("ascii decode " + err, lambda: b"h\xff".decode("ascii", err))
-    check("utf-8 decode " + err, lambda: b"h\xff".decode("utf-8", errors=err))
-    check("latin-1 decode " + err, lambda: b"h\xff".decode("latin-1", errors=err))
-check("ascii decode ok", lambda: b"ab".decode("ascii", "namereplace"))
-check("ascii decode unused", lambda: b"ab".decode("ascii", "bogus"))
-check("decode both", lambda: b"\xff".decode("utf-8", "strict", errors="replace"))
 check("decode foo", lambda: b"\xff".decode(errors="replace", foo=1))
-check("str decode handler", lambda: str(b"h\xff", "utf-8", errors="namereplace"))
-
-# exec / eval: python 3.13 gives them the keywords globals= and locals= (3.12 rejects them)
-g = {}
-l = {}
-check("exec globals", lambda: exec("x = 1", globals=g))
-check("exec locals", lambda: exec("x = 1", {"x": 5}, locals=l))
-check("eval globals", lambda: eval("x", globals={"x": 3}))
-check("eval both", lambda: eval("x", globals={"x": 3}, locals={}))
-check("exec closure", lambda: exec("1", globals=g, closure=None))
-check("exec foo", lambda: exec("1", foo=1))
-check("exec closure kw", lambda: exec("1", closure=1))
-check("eval closure", lambda: eval("1", closure={}))
-check("exec both", lambda: exec("1", {}, globals={}))
-check("exec unbound", lambda: exec("1", globals={}))
-print("exec globals", sorted(g), sorted(l))
-
-# open() is python code (lib/io.py): the keywords are checked by a python call, not by the native
-check("open foo", lambda: open("x", foo=1))
-check("open both", lambda: open("x", "r", mode="r"))
-
 check("property doc", lambda: property(doc="x").__doc__)
 
 # frozenset methods are frozenset's

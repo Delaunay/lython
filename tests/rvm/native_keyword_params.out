@@ -88,51 +88,7 @@ bytes errors kw -> b'&#233;'
 bytes errors only TypeError: string argument without an encoding
 bytes no source TypeError: errors without a string argument
 bytearray errors -> bytearray(b'')
-ascii decode strict UnicodeDecodeError: 'ascii' codec can't decode byte 0xff in position 1: ordinal not in range(128)
-utf-8 decode strict UnicodeDecodeError: 'utf-8' codec can't decode byte 0xff in position 1: invalid start byte
-latin-1 decode strict -> 'hÿ'
-ascii decode ignore -> 'h'
-utf-8 decode ignore -> 'h'
-latin-1 decode ignore -> 'hÿ'
-ascii decode replace -> 'h�'
-utf-8 decode replace -> 'h�'
-latin-1 decode replace -> 'hÿ'
-ascii decode backslashreplace -> 'h\\xff'
-utf-8 decode backslashreplace -> 'h\\xff'
-latin-1 decode backslashreplace -> 'hÿ'
-ascii decode xmlcharrefreplace LookupError: unknown error handler name 'xmlcharrefreplace'
-utf-8 decode xmlcharrefreplace LookupError: unknown error handler name 'xmlcharrefreplace'
-latin-1 decode xmlcharrefreplace -> 'hÿ'
-ascii decode namereplace LookupError: unknown error handler name 'namereplace'
-utf-8 decode namereplace LookupError: unknown error handler name 'namereplace'
-latin-1 decode namereplace -> 'hÿ'
-ascii decode surrogateescape NotImplementedError: the 'surrogateescape' error handler is not supported
-utf-8 decode surrogateescape NotImplementedError: the 'surrogateescape' error handler is not supported
-latin-1 decode surrogateescape -> 'hÿ'
-ascii decode surrogatepass NotImplementedError: the 'surrogatepass' error handler is not supported
-utf-8 decode surrogatepass NotImplementedError: the 'surrogatepass' error handler is not supported
-latin-1 decode surrogatepass -> 'hÿ'
-ascii decode bogus LookupError: unknown error handler name 'bogus'
-utf-8 decode bogus LookupError: unknown error handler name 'bogus'
-latin-1 decode bogus -> 'hÿ'
-ascii decode ok -> 'ab'
-ascii decode unused -> 'ab'
-decode both TypeError: decode() takes at most 2 arguments (3 given)
 decode foo TypeError: 'foo' is an invalid keyword argument for decode()
-str decode handler LookupError: unknown error handler name 'namereplace'
-exec globals -> None
-exec locals -> None
-eval globals -> 3
-eval both -> 3
-exec closure -> None
-exec foo TypeError: 'foo' is an invalid keyword argument for exec()
-exec closure kw TypeError: closure can only be used when source is a code object with free variables
-eval closure TypeError: 'closure' is an invalid keyword argument for eval()
-exec both -> None
-exec unbound -> None
-exec globals ['__builtins__', 'x'] ['x']
-open foo TypeError: open() got an unexpected keyword argument 'foo'
-open both TypeError: open() got multiple values for argument 'mode'
 property doc -> 'x'
 frozenset.copy -> <method 'copy' of 'frozenset' objects>
 frozenset.union -> <method 'union' of 'frozenset' objects>

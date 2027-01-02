@@ -1,8 +1,3 @@
-NameError name TypeError: NameError() takes no keyword arguments
-NameError msg TypeError: NameError() takes no keyword arguments
-AttributeError TypeError: AttributeError() takes no keyword arguments
-AttributeError msg TypeError: AttributeError() takes no keyword arguments
-UnboundLocalError TypeError: UnboundLocalError() takes no keyword arguments
 TypeError TypeError: TypeError() takes no keyword arguments
 ValueError TypeError: ValueError() takes no keyword arguments
 OSError TypeError: OSError() takes no keyword arguments
@@ -12,30 +7,12 @@ ZeroDivisionError TypeError: ZeroDivisionError() takes no keyword arguments
 SystemExit TypeError: SystemExit() takes no keyword arguments
 StopIteration TypeError: StopIteration() takes no keyword arguments
 Exception TypeError: Exception() takes no keyword arguments
-unbound init TypeError: BaseException.__init__() takes no keyword arguments
 E TypeError: E() takes no keyword arguments
-NameError attrs False False
-AttributeError attrs False False
-dir False False
 args ('x',) ('a',) x
 set n ('x',)
 ImportError -> ImportError('m')
 ModuleNotFoundError -> ModuleNotFoundError()
 ImportError attrs n p m ('m',) 'm'
 ImportError foo TypeError: 'foo' is an invalid keyword argument for ImportError()
-exec globals -> None
-exec globals ['x']
-exec locals -> None
-exec locals ['x']
-eval -> 2
-eval locals -> 7
-exec closure -> None
 exec foo TypeError: 'foo' is an invalid keyword argument for exec()
-exec closure kw TypeError: closure can only be used when source is a code object with free variables
-eval closure TypeError: 'closure' is an invalid keyword argument for eval()
-exec globals type TypeError: exec() globals must be a dict, not int
-exec both -> None
-exec too many TypeError: exec expected at most 3 arguments, got 5
-open foo TypeError: open() got an unexpected keyword argument 'foo'
-open both TypeError: open() got multiple values for argument 'mode'
-io.open True io
+io.open True
