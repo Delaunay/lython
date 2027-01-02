@@ -1930,6 +1930,25 @@ TEST_CASE("MCP_usage_tracing_tools") {
         REQUIRE_FALSE(whole.structured.find("truncated")->as_bool());
         REQUIRE(whole.summary.find("(truncated)") == std::string::npos);
 
+        // a name the entry module and the imported one both define, asked for one of the two
+        write_file(root + "/extmod.py", "def used():\n    return 1\n\n\ndef used_again():\n    return 2\n");
+        write_file(root + "/c.py",
+                   "import extmod\n\n\ndef used_again():\n    return extmod.used()\n");
+        Workspace two(root);
+        json::Value both = query(two, "find_definition",
+                                 R"({"file": "c.py", "symbol": "used_again"})");
+        REQUIRE(member_array(both, "definitions").size() == 2);
+        REQUIRE(both.find("total")->as_int() == 2);
+        REQUIRE_FALSE(both.find("truncated")->as_bool());
+
+        ToolResult one = tool_find_definition(two, json::parse(
+            R"({"file": "c.py", "symbol": "used_again", "max_results": 1})"));
+        REQUIRE_FALSE(one.is_error);
+        REQUIRE(member_array(one.structured, "definitions").size() == 1);
+        REQUIRE(one.structured.find("total")->as_int() == 2);
+        REQUIRE(one.structured.find("truncated")->as_bool());
+        REQUIRE(one.summary.find("(truncated)") != std::string::npos);
+
         fs::remove_all(root);
     }
 

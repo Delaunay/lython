@@ -156,8 +156,8 @@ TEST_CASE("Query_Find_Definition") {
         REQUIRE(number(at(at(found, "range"), "lineno")) == 6);
         REQUIRE(text(at(found, "signature")) == "def f(a, b = 1)");
         // the notes of the answer (`sys` is provided by the runtime, the calls the index could not
-        // resolve) are not definitions: the answer holds every definition of the name, so it is
-        // not truncated whatever the notes say
+        // resolve) are not definitions: the answer holds every definition of the name, so the notes
+        // never make it truncated
         REQUIRE_FALSE(flag(at(answer, "truncated")));
         REQUIRE(number(at(answer, "total")) == 1);
         REQUIRE(number(at(answer, "max_results")) == MAX_RESULTS);
@@ -205,6 +205,29 @@ TEST_CASE("Query_Find_Definition") {
     SECTION("the bound of max_results") {
         auto answer = find_definition(q.index, "f", -1, -1, 0);
         REQUIRE(number(at(answer, "max_results")) == MAX_RESULTS);
+    }
+
+    SECTION("truncated only when the bound cut a definition") {
+        // `f` of the entry module and `f` of the module `shadowed`: two definitions of one name
+        SourceIndex index;
+        // the directory of the fixture is an import path of the index: its own import library is a
+    // fresh one (SourceIndex::SourceIndex), it does not inherit the paths of the cache
+    index.imports().add_to_path(String(_SOURCE_DIRECTORY) + "/tests/tooling");
+        index.load(fixture("truncated.py"));
+        index.load_imports();
+        index.build();
+        index.collect();
+        // both fit in the answer: nothing was cut, so the answer is not truncated
+        auto whole = find_definition(index, "f");
+        REQUIRE(number(at(whole, "total")) == 2);
+        REQUIRE(size_of(at(whole, "definitions")) == 2);
+        REQUIRE_FALSE(flag(at(whole, "truncated")));
+        // asked for one of the two, the answer holds one and says it is truncated
+        auto cut = find_definition(index, "f", -1, -1, 1);
+        REQUIRE(number(at(cut, "total")) == 2);
+        REQUIRE(size_of(at(cut, "definitions")) == 1);
+        REQUIRE(number(at(cut, "max_results")) == 1);
+        REQUIRE(flag(at(cut, "truncated")));
     }
 }
 
