@@ -251,7 +251,31 @@ int serve(jsonrpc::Framing framing, jsonrpc::Dispatcher& dispatcher) {
 
 }  // namespace
 
-int LspCmd::main(argparse::ArgumentParser const& /*args*/) {
+argparse::ArgumentParser* LspCmd::parser() {
+    argparse::ArgumentParser* p = new_parser();
+
+    // the extra import paths of the analyses, as `lython mcp --path` and `lython lint --path`:
+    // the modules of a document are looked up in them too, so a client whose working directory is
+    // not the project root still resolves `import mymod`. Repeatable (docs/lsp.rst)
+    p->add_argument("--path")  //
+        .help("an additional import path (repeatable)")
+        .default_value(std::vector<std::string>{})
+        .append();
+
+    return p;
+}
+
+int LspCmd::main(argparse::ArgumentParser const& args) {
+    // the extra import paths of the server: they are read once, before the protocol starts, and
+    // every analysis of every document is done with them (`DocumentStore::analyse` runs the
+    // importer that holds them)
+    DocumentStore& store = document_store();
+    for (std::string const& path: args.get<std::vector<std::string>>("--path")) {
+        if (!path.empty()) {
+            store.add_import_path(String(path.c_str()));
+        }
+    }
+
     jsonrpc::Dispatcher dispatcher;
     register_transport_methods(dispatcher, jsonrpc::Framing::Header);
     return serve(jsonrpc::Framing::Header, dispatcher);

@@ -23,6 +23,7 @@ Contents:
    ast
    tooling
    lsp
+   editors
    complexity
 
 

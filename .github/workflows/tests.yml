@@ -11,6 +11,8 @@ on:
 # backend (llvm: compiled, the other jobs are NO_LLVM) and the shipped builds (release-build.yml:
 # linux Release without LLVM, the wasm bundle). On master the builds become the rolling `nightly`
 # pre-release (publish-nightly) and the coverage report + playground the GitHub Pages site (pages).
+# The VS Code client of `lython lsp` (editors/vscode) is compiled and packaged by its own job
+# (vscode), the only one that needs node.
 #
 # Speed: every linux job compiles through ccache and links with mold (multi-threaded; linking the
 # debug binaries is most of a rebuild), the tests run 4 at a time (the runners have 4 cores),
@@ -346,6 +348,39 @@ jobs:
         run: |
           sudo sysctl vm.mmap_rnd_bits=28
           ctest --output-on-failure --parallel 4 --timeout 900 -L threads
+
+  # The VS Code client of `lython lsp` (editors/vscode): it compiles with tsc and packages into a
+  # .vsix. Nothing of the C++ tree is built here, and no test runs: the job checks that the client
+  # still compiles and still packages after a change of its package.json or of src/extension.ts.
+  # The .vsix it produces is an artifact of the run, not published.
+  vscode:
+    runs-on: ubuntu-24.04
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+
+      # `npm ci` installs exactly what editors/vscode/package-lock.json pins (generated with
+      # npm 10.8.2 / node 20.18.1, the version of the job below)
+      - name: Install
+        working-directory: editors/vscode
+        run: npm ci --no-audit --no-fund
+
+      - name: Compile
+        working-directory: editors/vscode
+        run: npm run compile
+
+      - name: Package
+        working-directory: editors/vscode
+        run: npx --yes @vscode/vsce package --allow-missing-repository -o lython-lsp.vsix
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: lython-lsp-vsix
+          path: editors/vscode/lython-lsp.vsix
 
   # linux x86_64 Release (NO_LLVM) + the wasm bundle, as `nightly`
   build:

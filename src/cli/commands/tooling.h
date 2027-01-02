@@ -24,12 +24,13 @@ void register_transport_methods(jsonrpc::Dispatcher& dispatcher,
                                 jsonrpc::Framing     framing,
                                 mcp::Workspace*      workspace = nullptr);
 
+// `lython lsp`: the language server over stdio (docs/lsp.rst). The client of it is the VS Code
+// extension of `editors/vscode`, which starts it with `--path` for the import paths of the
+// workspace; every other editor (Neovim, Helix, Emacs, docs/editors.rst) starts it the same way.
 struct LspCmd: public Command {
     LspCmd(): Command("lsp") {}
 
-    virtual argparse::ArgumentParser* parser() {
-        return new_parser();
-    }
+    virtual argparse::ArgumentParser* parser();
 
     virtual int main(argparse::ArgumentParser const& args);
 };

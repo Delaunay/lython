@@ -1,0 +1,102 @@
+{
+  "name": "lython-lsp",
+  "displayName": "Lython",
+  "description": "Language server client for lython: starts `lython lsp` over stdio for .ly files and, when the setting opts in, for .py files too.",
+  "version": "0.1.0",
+  "publisher": "lython",
+  "license": "SEE LICENSE IN LICENSE",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/Delaunay/lython.git",
+    "directory": "editors/vscode"
+  },
+  "engines": {
+    "vscode": "^1.85.0"
+  },
+  "categories": [
+    "Programming Languages",
+    "Linters"
+  ],
+  "keywords": [
+    "lython",
+    "python",
+    "lsp"
+  ],
+  "main": "./out/extension.js",
+  "activationEvents": [
+    "onLanguage:lython",
+    "onLanguage:python"
+  ],
+  "contributes": {
+    "languages": [
+      {
+        "id": "lython",
+        "aliases": [
+          "Lython",
+          "lython"
+        ],
+        "extensions": [
+          ".ly"
+        ],
+        "firstLine": "^#!/.*\\blython[0-9.-]*$",
+        "configuration": "./language-configuration.json"
+      }
+    ],
+    "grammars": [
+      {
+        "language": "lython",
+        "scopeName": "source.lython",
+        "path": "./syntaxes/lython.json"
+      }
+    ],
+    "commands": [
+      {
+        "command": "lython.restart",
+        "title": "Lython: Restart the language server"
+      }
+    ],
+    "configuration": {
+      "title": "Lython",
+      "properties": {
+        "lython.path": {
+          "type": "string",
+          "default": "lython",
+          "description": "The lython executable the server is started from. A path is used as it is; a bare name is looked up in the PATH of VS Code."
+        },
+        "lython.importPaths": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": [],
+          "description": "Extra import paths, passed to `lython lsp` as `--path` (repeatable). Relative paths are resolved against the workspace folder; absolute paths are preferred."
+        },
+        "lython.traceServer": {
+          "type": "boolean",
+          "default": false,
+          "description": "Trace the messages of the protocol in the Output panel (channel \"Lython Language Server\")."
+        },
+        "lython.enablePyFiles": {
+          "type": "boolean",
+          "default": false,
+          "description": "Also run the server on .py files. Off by default: the .py files of a workspace belong to CPython, and the client would then send every python file of the workspace to `lython lsp`. The extension is loaded on a .py file even when this is off, but the server only starts when this is on or a .ly file is open."
+        }
+      }
+    }
+  },
+  "scripts": {
+    "compile": "tsc -p .",
+    "watch": "tsc -w -p .",
+    "lint": "tsc -p . --noEmit",
+    "package": "vsce package --allow-missing-repository"
+  },
+  "dependencies": {
+    "vscode-languageclient": "^8.1.0"
+  },
+  "devDependencies": {
+    "@types/node": "^20.11.0",
+    "@types/vscode": "~1.85.0",
+    "@vscode/vsce": "^2.24.0",
+    "typescript": "^5.3.3"
+  }
+}
