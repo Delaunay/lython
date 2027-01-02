@@ -2687,8 +2687,9 @@ Arrow* SemanticAnalyser::build_constructor_type(ExprNode* fun, ClassDef* cls, in
     // (GCObject::shared_owner), caching it on the class would leave that type pointing into the
     // AST of the module that read the class last (see ClassDef::ctor_t). Only the classes of the
     // module sema analyses cache their type: it is made under the class, the cache points into the
-    // AST that owns it
-    if (!cls->shared) {
+    // AST that owns it. A generic class does not cache either: the type of its instances depends on
+    // the arguments of the call, the arrow is made per call site (see SemanticAnalyser::class_call)
+    if (!cls->shared && cls->type_params.empty()) {
         cls->ctor_t = ctor_t;
     }
     kwdebug(semalog, "Built constructor type {}", str(ctor_t));
@@ -2721,11 +2722,13 @@ SemanticAnalyser::get_arrow(ExprNode* fun, ExprNode* type, int depth, int& offse
         }
         TypeExpr* arrow = nullptr;
 
+        // a generic class builds its constructor type per call site (its instances are typed by
+        // the arguments, see SemanticAnalyser::class_call): the arrow is made under the class and
+        // not cached on it
         if (cls->ctor_t != nullptr) {
             return cls->ctor_t;
-        } else {
-            return build_constructor_type(fun, cls, depth);
         }
+        return build_constructor_type(fun, cls, depth);
     }
     default: break;
     }

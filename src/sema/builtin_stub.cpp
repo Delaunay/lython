@@ -205,6 +205,16 @@ TypeExpr* substitute(TypeExpr* type, TypeParams const& params, Node* parent) {
         }
         return type;
     }
+    case NodeKind::TypeVarType: {
+        // a type variable of the program (def f[T], class C[T]): the binding of the call, or the
+        // variable itself when the call does not bind it (an unknown type)
+        TypeVarType* var = cast<TypeVarType>(type);
+        TypeExpr*    bound;
+        if (lookup_param(params, var->name, bound)) {
+            return bound != nullptr ? bound : type;
+        }
+        return type;
+    }
     case NodeKind::ArrayType: {
         ArrayType* array = cast<ArrayType>(type);
         TypeExpr*  value = substitute(array->value, params, parent);

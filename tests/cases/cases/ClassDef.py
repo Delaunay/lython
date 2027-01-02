@@ -194,6 +194,51 @@ p = Pair[int, str](1, 'a')
 
 # >> type:: Pair[int, str]
 
+# > sema: the arguments of a call of a generic class are checked against its type parameters
+# >> code
+class Box[T]:
+    def __init__(self, item: T):
+        self.item = item
+
+class Pair[T, U]:
+    def __init__(self, a: T, b: U):
+        self.a = a
+        self.b = b
+
+a = Box(1)
+b = Box[int](2)
+c = Box[int]("a")
+d = Pair[int, str](1, "a")
+e = Pair[int, str]("a", 1)
+# <<
+
+# >> error:: TypeError: 'str' object cannot be interpreted as an integer
+# >> error:: TypeError: 'str' object cannot be interpreted as an integer
+# >> error:: TypeError: Pair.__init__() argument 'b' must be `str`, got `i32`
+
+# > sema: the type parameters of a generic class are not widened to unknown: one name, one type
+# >> code
+class P[T]:
+    def __init__(self, a: T, b: T):
+        self.a = a
+        self.b = b
+
+class Pair[T, U]:
+    def __init__(self, a: T, b: U):
+        self.a = a
+        self.b = b
+
+good = P(1, 2)
+bad = P(1, "a")
+# a slice that is not a tuple binds the first parameter alone, a tuple of the wrong length binds
+# none of them (the arity of the subscript itself is not checked)
+first = Pair[int](1, "a")
+wrong = Pair[int, str, float](1, "a", 1.0)
+# <<
+
+# >> error:: TypeError: P.__init__() argument 'b' must be `i32`, got `str`
+# >> error:: TypeError: Pair.__init__() takes 3 positional arguments but 4 were given
+
 # > sema: an instance of a subscript of a generic class is an instance of the class
 # >> code
 class Box[T]:
