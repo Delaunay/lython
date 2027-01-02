@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <cerrno>
+#include <cstdio>
 #include <filesystem>
 
 namespace lython {
@@ -45,16 +46,11 @@ std::vector<std::string> split_path(std::string const& path) {
     return parts;
 }
 
-// the parts of a path without the ones that are empty or '.' ('..' stays: a link target may hold
-// one, and the `..` are resolved where the path is walked)
-std::vector<std::string> split_parts(std::string const& path) {
-    std::vector<std::string> parts;
-    for (std::string const& part: split_path(path)) {
-        if (part != "..") {
-            parts.push_back(part);
-        }
-    }
-    return parts;
+// a path that ends on a separator: `root/linkdir/` asks for the directory the link names, and the
+// kernel resolves that separator through the link (the last component is walked too)
+bool ends_with_separator(std::string const& path) {
+    std::string const& text = generic(path);
+    return !text.empty() && (text.back() == '/' || text.back() == '\\');
 }
 
 // an absolute path: '/' (or '\\' on Windows), a UNC share ('//server/share'), a Windows drive
@@ -101,9 +97,25 @@ bool below(std::string const& path, std::string const& prefix) {
     return path.size() == prefix.size() || path[prefix.size()] == '/';
 }
 
-// the path with '/' between its parts and its trailing ones taken out
-std::string normalise(std::string const& path) {
-    return trim_trailing(generic(path));
+// the parts of a path with its `..` resolved the way the system resolves them: a `..` pops the
+// component before it, and it does so *after* that component was checked, so a `..` of a link
+// target goes through the link it follows (`A -> B/../x` with `B` a link to the root is
+// `parent/x`, not `root/x`). The result keeps no `..` and no empty component
+std::vector<std::string> lex_parts(std::vector<std::string> const& parts) {
+    std::vector<std::string> out;
+    for (std::string const& part: parts) {
+        if (part.empty() || part == ".") {
+            continue;
+        }
+        if (part == "..") {
+            if (!out.empty()) {
+                out.pop_back();
+            }
+        } else {
+            out.push_back(part);
+        }
+    }
+    return out;
 }
 
 // `parts` joined with '/', under `prefix` when it is not empty ('/': an absolute path, 'C:': the
@@ -122,102 +134,147 @@ std::string join_parts(std::string const& prefix, std::vector<std::string> const
     return joined;
 }
 
-// `path` with the `..` of its parts resolved, lexically (the disk is not read): `root/a/../b`
-// stays inside, `root/../b` leaves it. An empty path is '.'; a relative path with a `..` that
-// leaves it comes back empty (the caller refuses it)
-std::string collapse(std::string const& path) {
-    std::string prefix = absolute_prefix(path);
+// the path with '/' between its parts and its trailing ones taken out, `..` resolved the way the
+// system resolves them (lex_parts). A path that is not below the root keeps its leading `..`:
+// `outside/../x` is `../x`, the parent of the root, and not `x`, a path of the root
+std::string normalise(std::string const& path) {
+    return join_parts(absolute_prefix(path), lex_parts(split_path(path)));
+}
+
+// whether `path` is the root or below it: the components of the path are the components of the
+// root, or the root's and some more. A path with no component is the root itself
+bool is_within(std::string const& path, std::string const& root) {
+    if (root.empty()) {
+        return true;
+    }
+    std::vector<std::string> parts = lex_parts(split_path(path));
+    std::vector<std::string> below = lex_parts(split_path(root));
+    if (parts.size() < below.size()) {
+        return false;
+    }
+    for (std::size_t i = 0; i < below.size(); i++) {
+        if (parts[i] != below[i]) {
+            return false;
+        }
+    }
+    return true;
+}
+
+// how deep the symbolic links of a path are walked before the path is refused: a chain of more
+// links than this (a loop of links, or a chain of 41 links to a file outside the root) is not
+// resolved, and the kernel would then follow the link the walk stopped at
+constexpr int MAX_LINK_DEPTH = 40;
+
+// the result of the walk: the path with every symbolic link of it resolved, the path the system
+// would reach with it (`resolved`, the one the native hands to the system), the path the program
+// asked for when a symbolic link took it outside the root (`leaves`, the filename of the
+// PermissionError) or empty, and `ok` when the walk resolved the path (false: it left the root,
+// or it ran out of links)
+struct Resolved {
+    bool                      ok = false;
+    std::string               resolved;
+    std::string               leaves;
     std::vector<std::string> parts;
-    for (std::string const& part: split_path(path)) {
-        if (part == "..") {
-            if (!parts.empty()) {
-                parts.pop_back();
-            }
-        } else {
-            parts.push_back(part);
+};
+
+// the path `path` with every component's symbolic links walked, one component at a time:
+// `root/linkdir/f.txt` with `linkdir` a link to a directory outside the root is refused on its
+// second component, as `root/leak.txt` (a link to a file outside) is on its last one. A link is
+// spliced in place of the component it is: its target is absolute, or relative to the directory
+// of the link, and the target is then walked component by component too, so a `..` of a target
+// pops the component the link replaced and not the one the target is spelled under. The walk
+// stops at MAX_LINK_DEPTH links: a chain of more links than that (a loop, or a chain to a file
+// outside the root) is refused instead of being handed to the system with one of its links still
+// in it.
+//
+// `leaves` is the path the program asked for when a link took it outside the root: the PermissionError
+// then names the path of the call and what it leads to.
+Resolved walk_links(std::string const& path, std::string const& root) {
+    Resolved out;
+    std::vector<std::string> parts = lex_parts(split_path(path));
+    std::vector<std::string> done;  // the components resolved so far
+    std::string              prefix = absolute_prefix(path);
+    // the components that are walked for their links: every one but the last, which is the path
+    // the caller asked for and is spliced in place when it is a link. A path with no component is
+    // walked as far as it goes
+    std::size_t last = parts.empty() ? 0 : parts.size() - 1;
+    // the last component is walked when the path ends on a separator: `root/linkdir/` asks for the
+    // directory the link names, and the kernel resolves that separator through the link
+    bool walk_last = !parts.empty() && ends_with_separator(generic(path));
+    int         hops = 0;
+    std::size_t i    = 0;
+    while (i < parts.size()) {
+        std::vector<std::string> walked_parts = done;
+        walked_parts.push_back(parts[i]);
+        std::string component = join_parts(prefix, walked_parts);
+        std::string target;
+        // every component but the last is walked, and so is the last one when the path ends on a
+        // separator: the last one is the path the caller asked for, which is spliced in place when
+        // it is a link and left alone when it is not
+        if (i >= last && !walk_last || files::readlink(component, target) != 0) {
+            done.push_back(parts[i]);
+            i++;
+            continue;
         }
-    }
-    if (prefix.empty() && parts.empty() && split_path(path).size() != 0) {
-        return "";  // a relative path whose `..` left its start
-    }
-    return join_parts(prefix, parts);
-}
-
-// the directory of `path` ('' for a path with no parent)
-std::string parent_dir(std::string const& path) {
-    std::size_t at = path.rfind('/');
-    if (at == std::string::npos) {
-        return "";
-    }
-    if (at == 0) {
-        return "/";
-    }
-    return path.substr(0, at);
-}
-
-// the path of `link` (a path inside the root) with every component's symbolic links walked: a
-// link that leaves the root takes the whole path outside it, and a link to what is not there yet
-// is followed too (os.symlink makes one before its target exists).
-//
-// The path is walked one component at a time: `root/linkdir/f.txt` with `linkdir` a link to a
-// directory outside the root is refused on its second component, as `root/leak.txt` (a link to a
-// file outside) is on its last one. A link is spliced in place of the component it is: its
-// target is absolute, or relative to the directory of the link, and the `..` of the result are
-// resolved before the next component is read. The walk stops at 40 hops (a cycle of links is left
-// to the system) and at the first component that is not a link.
-//
-// `outside` receives the path of the first component whose link leaves the root: the link itself
-// when the link is inside the root and its target is not (the PermissionError then names the link
-// the program asked for and what it leads to), the target when the link is outside the root.
-// The filename of the error stays the path the program gave, as python names the path of a call
-// that failed.
-std::string resolve_links(std::string const& path, std::string const& root, std::string& outside) {
-    std::string current = path;
-    for (int depth = 0; depth < 40; depth++) {
-        std::vector<std::string> parts = split_parts(current);
-        std::string prefix            = absolute_prefix(current);
-        bool        escaped           = false;
-        bool        walked            = false;
-        for (std::size_t i = 0; i < parts.size(); i++) {
-            std::string component = join_parts(prefix, std::vector<std::string>(parts.begin(), parts.begin() + i + 1));
-            std::string target;
-            if (files::readlink(component, target) != 0) {
-                continue;  // not a link (or unreadable): the next component
+        if (++hops > MAX_LINK_DEPTH) {
+            return out;  // a chain of more than MAX_LINK_DEPTH links: refused, not handed to the system
+        }
+        // the directory of the link: the components walked before it, joined with the prefix of
+        // the path (`/root/linkdir` and not `root/linkdir`, so a relative target is resolved the
+        // same way as the path itself). The link itself is not in it: the target of a link is
+        // relative to the directory the link is in
+        std::string dir_of_link = join_parts(prefix, std::vector<std::string>(done.begin(), done.begin() + i));
+        // the target of a link is absolute, or relative to the directory of the link. It is
+        // spliced in place of the component it is and its components are walked the same way the
+        // components of the path are, each against the directory it is spelled under: `A -> B/x`
+        // with `B` a link walks `B/x`, a chain of links inside a target is resolved, and one that
+        // leaves the root is caught by the check below. A `..` of a target pops the component
+        // before it, so `A -> B/../x` with `B` a link to the root is `parent/x` and not `root/x`
+        std::vector<std::string> spliced = lex_parts(split_path(target));
+        for (std::size_t k = 0; k < spliced.size(); k++) {
+            std::string step_path = join_parts(dir_of_link, std::vector<std::string>(spliced.begin(),
+                                                                                 spliced.begin() + k + 1));
+            std::string next;
+            if (files::readlink(step_path, next) != 0) {
+                continue;  // not a link: the next component of the target
             }
-            walked = true;
-            // the target of a link is absolute or relative to the directory of the link
-            std::string joined = is_absolute(target) ? collapse(target)
-                                                     : collapse(parent_dir(component) + "/" + target);
-            if (!below(joined, root)) {
-                escaped = true;
-                if (outside.empty()) {
-                    outside = joined;
+            if (++hops > MAX_LINK_DEPTH) {
+                return out;  // a chain of more than MAX_LINK_DEPTH links: refused
+            }
+            std::vector<std::string> head(spliced.begin(), spliced.begin() + k);
+            std::vector<std::string> tail(spliced.begin() + k + 1, spliced.end());
+            std::vector<std::string> target_parts = split_path(is_absolute(next) ? next : step_path + "/" + next);
+            head.insert(head.end(), target_parts.begin(), target_parts.end());
+            head.insert(head.end(), tail.begin(), tail.end());
+            spliced = lex_parts(head);
+            k = 0;
+        }
+        for (std::string const& part : spliced) {
+            if (part == "..") {
+                if (!done.empty()) {
+                    done.pop_back();
+                } else if (is_absolute(path)) {
+                    // the root is at the top: there is nothing above it
+                } else {
+                    return out;
                 }
-                break;
+            } else if (!part.empty() && part != ".") {
+                done.push_back(part);
             }
-            // the link is inside the root and its target is not: the path the program asked for
-            // names the link, so the PermissionError names it too (`leak.txt` -> `/outside/x`,
-            // not `linkdir/f.txt` -> `/outside/f.txt`)
-            if (outside.empty() && joined != component) {
-                outside = component;
-            }
-            // the link is spliced in place of its component and the rest of the path goes on after
-            // it: `linkdir/f.txt` with `linkdir` -> `/outside/dir` is `/outside/dir/f.txt`
-            std::vector<std::string> spliced = split_parts(joined);
-            spliced.insert(spliced.end(), parts.begin() + i + 1, parts.end());
-            prefix = absolute_prefix(joined);
-            parts  = spliced;
-            i      = static_cast<int>(spliced.size()) - 1;  // the rest is walked again
         }
-        if (escaped) {
-            break;
-        }
-        if (!walked) {
-            break;  // no link in the path: the lexical one is the real one
-        }
-        current = join_parts(prefix, parts);
     }
-    return current;
+    out.ok = true;
+    out.resolved = join_parts(prefix, done);
+    out.parts = done;
+    if (!out.resolved.empty() && out.resolved.back() == '/') {
+        out.resolved.pop_back();
+    }
+    // a path that left the root is named by the path the program asked for and by what it leads to
+    if (!is_within(out.resolved, root)) {
+        out.ok = false;
+        out.leaves = out.resolved;
+    }
+    return out;
 }
 
 }  // namespace
@@ -234,7 +291,8 @@ std::string PathScope::canonical(std::string const& directory) {
     if (error) {
         return normalise(directory);  // not a directory that exists: the path as the host wrote it
     }
-    return normalise(canonical.u8string());
+    // the trailing separator of a root is not part of its name: `/tmp/root/` is `/tmp/root`
+    return normalise(trim_trailing(canonical.u8string()));
 }
 
 bool PathScope::check(std::string const& path, std::string& resolved, std::string* outside) const {
@@ -245,28 +303,18 @@ bool PathScope::check(std::string const& path, std::string& resolved, std::strin
 
     // the path against the root: a relative path is relative to it, an absolute one is taken as
     // is (python's os.path.join)
-    std::string joined = is_absolute(path) ? normalise(path) : normalise(root + "/" + path);
-
-    // the `..` are resolved before the check: `root/a/../b` stays inside, `root/../b` does not
-    std::string base = collapse(joined);
-    if (base.empty()) {
-        return false;  // above the root: there is no part to pop
-    }
-
-    // the resolved path is the root itself or a path below it (`/rooted` is not `/root`)
-    if (!below(base, root)) {
-        return false;
-    }
-
-    // a link inside the root that points outside it takes the path outside it too: the path is
-    // refused, and `outside` names the path the link leads to (the PermissionError names the link
-    // the program asked for, as python names the path of a call that failed)
-    std::string leaves;
-    resolved = resolve_links(base, root, leaves);
+    std::string joined = is_absolute(path) ? path : root + "/" + path;
+    Resolved walked = walk_links(joined, root);
+    resolved        = walked.resolved;
     if (outside != nullptr) {
-        *outside = leaves;
+        *outside = walked.leaves;
     }
-    return leaves.empty();
+    return walked.ok;
+}
+
+bool PathScope::has_parent(std::string const& path) {
+    std::string const& text = generic(path);
+    return text.find('/') != std::string::npos;
 }
 
 void PathScope::require(VM& vm, std::string const& path, std::string& resolved, TValue filename) const {

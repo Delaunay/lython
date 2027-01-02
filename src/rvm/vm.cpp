@@ -4926,6 +4926,24 @@ TValue VM::import(std::string const& requested, Dict* globals) {
                 search.push_back(text.empty() ? "." : text);  // '' is the current directory
             }
         }
+        // a sandbox that scoped the disk (PathScope, loader.h) imports from the root only: every
+        // directory of sys.path is resolved against it, the '.' of a program that replaced
+        // sys.path included, and a directory that leaves the root is dropped (the module is not
+        // there). The library directory is outside the root by design and stays readable
+        // (loader.h)
+        std::string const library = library_dir();
+        if (scope != nullptr) {
+            std::vector<std::string> scoped;
+            for (std::string const& dir: search) {
+                std::string resolved;
+                if (dir == library || scope->check(dir, resolved)) {
+                    if (std::find(scoped.begin(), scoped.end(), dir) == scoped.end()) {
+                        scoped.push_back(dir);
+                    }
+                }
+            }
+            search = scoped;
+        }
     }
 
     // the loaders (loader.h): sys.path on the disk and the hosts' ones, the standard library;
@@ -4977,15 +4995,30 @@ TValue VM::import(std::string const& requested, Dict* globals) {
         std::size_t last_dot = name.rfind('.');
         std::string package  = source.is_package ? name : (last_dot == std::string::npos ? "" : name.substr(0, last_dot));
         module->globals->table.set(TValue::object(names.__package__), str(package));
+        // the file of the module and the directory of a package, resolved against the root of a
+        // sandbox like every other path of the VM: a module imported through a symbolic link is
+        // the module of the directory the link names, so its __path__ and the tracebacks of its
+        // submodules name a path of the root (a VM with no scope keeps the paths as they are)
+        std::string module_file = source.file;
+        std::string module_dir  = source.package_dir;
+        if (scope != nullptr) {
+            std::string resolved;
+            if (!module_file.empty() && scope->check(module_file, resolved)) {
+                module_file = resolved;
+            }
+            if (!module_dir.empty() && scope->check(module_dir, resolved)) {
+                module_dir = resolved;
+            }
+        }
         if (source.is_package) {
             std::vector<TValue> dirs;
-            if (!source.package_dir.empty()) {
-                dirs.push_back(str(source.package_dir));
+            if (!module_dir.empty()) {
+                dirs.push_back(str(module_dir));
             }
             module->globals->table.set(str("__path__"), TValue::object(new_list(std::move(dirs))));
         }
         if (!source.builtin) {
-            set_module_file(module, source.file);
+            set_module_file(module, module_file);
         }
 
         // run the module body

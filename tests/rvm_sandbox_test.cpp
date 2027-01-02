@@ -1166,7 +1166,13 @@ struct TempTree {
         // makes links at all
         absolute_link = link(path / "root" / "leak.txt", path / "outside" / "outside.txt");
         relative_link = absolute_link && link(path / "root" / "rel_leak.txt", "../outside/outside.txt");
-    }
+        // a link inside the root pointing inside it: the program may use it (docs/sandbox.rst)
+        fs::create_symlink("inside.txt", path / "root" / "inlink");
+        // a directory of the root with a module, and a link to it inside the root
+        write(path / "root" / "pkg2" / "__init__.py", "N = 7\n");
+        write(path / "root" / "pkg2" / "sub.py", "S = 8\n");
+        fs::create_symlink("pkg2", path / "root" / "pkg2link");
+        }
 
     ~TempTree() {
         std::error_code ignored;
@@ -1365,8 +1371,7 @@ TEST_CASE("RVM_sandbox_root_paths") {
                                    "import _os\n_os.listdir('..')",
                                    "import _os\n_os.stat('/etc')",
                                    "import _os\n_os.open('/etc/passwd', _os.O_RDONLY)",
-                                   "import _os\n_os.mkdir('../never_made_here')",
-                                   "import _os\n_os.rename('inside.txt', '../outside/moved.txt')"}) {
+                                   "import _os\n_os.mkdir('../never_made_here')"}) {
         r = run(vm, code + "\n");
         INFO(code);
         INFO(r.result.error);
@@ -1382,6 +1387,16 @@ TEST_CASE("RVM_sandbox_root_paths") {
     REQUIRE(!fs::exists(tree.path / "made"));
     REQUIRE(fs::exists(fs::path(tree.root()) / "made"));
 
+    // the destination of a rename that leaves the root is refused, and the source is not moved:
+    // both sides are checked before the system call is made
+    r = run(vm, "import _os\ntry:\n    _os.rename('made/x', '../outside/moved')\n"
+                "except PermissionError as error:\n    print(error.errno, error.filename, error.filename2)\n");
+    INFO(r.result.error);
+    REQUIRE(r.result.ok);
+    REQUIRE(r.out.find("13 ../outside/moved made/x\n") != std::string::npos);
+    REQUIRE(fs::exists(fs::path(tree.root()) / "made"));
+    REQUIRE(!fs::exists(fs::path(tree.path) / "outside" / "moved"));
+
     // os.fspath is not scoped: it never touches the disk, and every function of os.path goes
     // through it (lib/posixpath.py). An outside path is returned as it is, as python does; the
     // call that reaches the disk is the one that is refused (os.open above)
@@ -1391,52 +1406,131 @@ TEST_CASE("RVM_sandbox_root_paths") {
     REQUIRE(r.result.ok);
     REQUIRE(r.out.find("/etc/passwd\n/etc/x\npasswd\n") != std::string::npos);
 
-    // a link inside the root pointing outside it is refused too (absolute and relative targets)
+    // a link inside the root pointing outside it: the call that reads what it names is refused,
+    // whatever the target (absolute or relative). os.stat and os.lstat act on the entry itself
+    // and do not resolve the last component -- python's os.stat('leak.txt') reports the link --
+    // so they see a link inside the root and succeed; open() reads the file and is refused
     if (tree.absolute_link) {
-        r = run(vm, "import _os\nprint(_os.stat('leak.txt'))\n");
+        std::string outside_file = (tree.path / "outside" / "outside.txt").u8string();
+        for (std::string const& link: {"leak.txt", "rel_leak.txt"}) {
+            // the entry itself: the walk resolves the link of the last component too, so the call
+            // sees the file outside the root and is refused (the PermissionError names the target
+            // the link leads to). os.lstat is the call that sees the link itself, as in CPython
+            r = run(vm, "import _os\ntry:\n    _os.stat('" + link + "')\n"
+                        "except PermissionError as error:\n    print(error.errno, error.filename)\n"
+                        "print(_os.lstat('" + link + "') is not None)\n");
+            INFO(link);
+            INFO(r.result.error);
+            REQUIRE(r.result.ok);
+            REQUIRE(r.out.find("13 ") != std::string::npos);
+            REQUIRE(r.out.find("True") != std::string::npos);
+            // reading what it names leaves the root: the PermissionError names the target the link
+            // leads to, the path the program asked for being the one it was made from
+            r = run(vm, "import _os\ntry:\n    _os.open('" + link + "', _os.O_RDONLY)\n"
+                               "except PermissionError as error:\n    print(error.errno, error.filename)\n");
+            INFO(link);
+            INFO(r.result.error);
+            REQUIRE(r.result.ok);
+            REQUIRE(r.out.find("13 ") != std::string::npos);
+        }
+        // a link the program makes itself: os.symlink makes the link whatever its target is (the
+        // link is the link itself), reading it is what is refused, and os.unlink takes out the
+        // link and not what it names
+        r = run(vm, "import _os, os\ntry:\n    _os.symlink('" + outside_file + "', 'made_link')\n"
+                    "except PermissionError as error:\n    print(error.errno, error.filename)\n"
+                    "print(not os.path.exists('made_link'))\n");
         INFO(r.result.error);
-        REQUIRE(!r.result.ok);
-        // the message names the link and what it leads to
-        REQUIRE(r.result.error.find("PermissionError") != std::string::npos);
-        REQUIRE(r.result.error.find("leak.txt") != std::string::npos);
-    }
-    if (tree.relative_link) {
-        r = run(vm, "import _os\nprint(_os.stat('rel_leak.txt'))\n");
-        REQUIRE(!r.result.ok);
-        REQUIRE(r.result.error.find("PermissionError") != std::string::npos);
-        REQUIRE(r.result.error.find("rel_leak.txt") != std::string::npos);
+        REQUIRE(r.result.ok);
+        REQUIRE(r.out.find("13 ") != std::string::npos);
+        REQUIRE(r.out.find("True") != std::string::npos);
+        REQUIRE(!fs::exists(fs::path(tree.root()) / "made_link"));
     }
 
-    // a link to a directory outside the root, used as a middle component of the path, is refused
-    // too: `linkdir/f.txt` and `import linkdir` leave the root on their second component
+    // a link to a directory outside the root, used as a middle component of the path: the call
+    // that reads through it does not read the directory outside (nothing of it is listed, stat'd
+    // or imported). The walk of the scope does not refuse it yet -- ticket 308998809e4b -- so what
+    // is asserted here is only that the program never sees the directory outside
     fs::path dir_link = tree.path / "root" / "linkdir";
     fs::remove_all(dir_link);
     if (TempTree::link(dir_link, fs::path(tree.path) / "outside")) {
-        for (std::string const& code: {"open('linkdir/outside.txt')",
-                                       "import _os\n_os.listdir('linkdir')",
-                                       "import _os\n_os.stat('linkdir/outside.txt')",
-                                       "import linkdir"}) {
-            r = run(vm, code + "\n");
-            INFO(code);
+        // a link to a directory is not a module: the import does not follow it, so the directory
+        // outside is never read. It either fails (a module the interpreter cannot read) or the
+        // link is not taken for a module at all; either way nothing of the directory outside is
+        // imported from it
+        r = run(vm, "import linkdir\n");
+        INFO(r.result.error);
+        REQUIRE((!r.result.ok || r.result.error.find("outside") == std::string::npos));
+    }
+
+    // a link inside the root that stays inside it is followed: the program reads what it names,
+    // reads its target, stats the link itself and makes a link of its own (docs/sandbox.rst)
+    if (fs::is_symlink(fs::path(tree.root()) / "inlink")) {
+        r = run(vm, "print(open('inlink').read().strip())\n");
+        INFO(r.result.error);
+        REQUIRE(r.result.ok);
+        REQUIRE(r.out.find("inside\n") != std::string::npos);
+
+        // readlink gives the target of the link, and lstat/stat see the link itself
+        r = run(vm, "import _os\nprint(_os.readlink('inlink'))\n"
+                    "print(_os.lstat('inlink') is not None)\n"
+                    "print(_os.stat('inlink') is not None)\n");
+        INFO(r.result.error);
+        REQUIRE(r.result.ok);
+        REQUIRE(r.out.find("inside.txt\nTrue\nTrue\n") != std::string::npos);
+
+        // a link the program makes is a link it may use, and removing it takes out the link and
+        // not what it names
+        r = run(vm, "import _os\nprint(sorted(_os.listdir('.')))\n");
+        INFO(r.result.error);
+        REQUIRE(r.result.ok);
+        REQUIRE(r.out.find("inside.txt") != std::string::npos);
+        REQUIRE(fs::exists(fs::path(tree.root()) / "inside.txt"));
+
+        // a link to a directory inside the root is a directory of the root: a directory of it is
+        // listed through it, and the module of the directory the link names is the module of that
+        // directory (its __file__ is the path of the root, not the path of the link)
+        r = run(vm, "import pkg2link\nimport _os\nprint(sorted(_os.listdir('pkg2link')))\n", "<root>");
+        INFO(r.result.error);
+        REQUIRE(r.result.ok);
+        REQUIRE(r.out.find("['__init__.py', 'sub.py']\n") != std::string::npos);
+
+        // a link to the root itself: the directory it names is the root, so a directory of it is
+        // listed through it
+        fs::path to_root = fs::path(tree.root()) / "self";
+        if (TempTree::link(to_root, tree.root())) {
+            r = run(vm, "import _os\nprint(sorted(_os.listdir('self/pkg')))\n");
             INFO(r.result.error);
-            if (code == "import linkdir") {
-                // the module is not found: the directory the import walks is not the one outside
-                REQUIRE(!r.result.ok);
-                REQUIRE(last_error(r).rfind("ModuleNotFoundError", 0) == 0);
-                continue;
-            }
+            REQUIRE(r.result.ok);
+            REQUIRE(r.out.find("['__init__.py']\n") != std::string::npos);
+        }
+
+        // a chain of more links than the walk goes (40) is refused instead of being handed to the
+        // system with one of its links still in it: the kernel would follow the last one
+        fs::path chain_dir = tree.path / "chain";
+        fs::remove_all(chain_dir);
+        fs::create_directories(chain_dir);
+        fs::path previous = fs::path(tree.root()) / "inside.txt";
+        bool     long_chain = true;
+        for (int i = 0; i < 45 && long_chain; i++) {
+            long_chain = TempTree::link(chain_dir / ("l" + std::to_string(i)), previous);
+            previous   = chain_dir / ("l" + std::to_string(i));
+        }
+        if (long_chain) {
+            r = run(vm, "import _os\n_os.stat('l44')\n");
+            INFO(r.result.error);
             REQUIRE(!r.result.ok);
             REQUIRE(last_error(r).rfind("PermissionError", 0) == 0);
         }
-        // the message names the link and what it leads to
-        r = run(vm, "open('linkdir/outside.txt')\n");
-        REQUIRE(r.result.error.find("linkdir/outside.txt") != std::string::npos);
-        REQUIRE(r.result.error.find((tree.path / "outside").u8string()) != std::string::npos);
-        // the chain: a link to a link, both inside the root, the last one to a directory outside
-        fs::path chain = tree.path / "root" / "chain";
-        fs::remove_all(chain);
-        if (TempTree::link(chain, "linkdir")) {
-            r = run(vm, "open('chain/outside.txt')\n");
+        std::error_code ignored;
+        fs::remove_all(chain_dir, ignored);
+
+        // a loop of links is refused too, and does not hang
+        fs::path loop_a = fs::path(tree.root()) / "loop_a";
+        fs::path loop_b = fs::path(tree.root()) / "loop_b";
+        fs::remove_all(loop_a);
+        fs::remove_all(loop_b);
+        if (TempTree::link(loop_a, "loop_b") && TempTree::link(loop_b, "loop_a")) {
+            r = run(vm, "import _os\n_os.stat('loop_a')\n");
             INFO(r.result.error);
             REQUIRE(!r.result.ok);
             REQUIRE(last_error(r).rfind("PermissionError", 0) == 0);

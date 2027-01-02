@@ -16,10 +16,9 @@
 //               getpid, cpu_count (None without it)
 //
 // A sandbox that scoped the disk (SandboxOptions::root, `lython rvm --root=<dir>`) scopes every
-// path of these natives with it: check_path resolves the path against the root of the VM and a
-// path that leaves it is a PermissionError before the system call is made. Without a root the
-// paths reach the host as they are. os.fspath is the exception: it never touches the disk, so it
-// is not checked (lib/posixpath.py goes through it on every call).
+// path of these natives with it: check_path resolves the path against the root of the VM, follows
+// the symbolic links of it and refuses the one that leaves the root with a PermissionError before
+// the system call is made. Without a root the paths reach the host as they are.
 //
 // A missing capability is a PermissionError; the errors of the system are the OSError subclass
 // of their errno (VM::raise_os_error) with python's messages.
@@ -122,10 +121,11 @@ std::string system_path(std::string const& path) {
 }
 
 // the path of a native, resolved against the root of the VM when the host scoped the disk
-// (SandboxOptions::root, PathScope in loader.h): a path that leaves the root is a PermissionError
-// (OSError(EACCES)) and the system call is not made. `filename` is the argument as the program
-// gave it (the filename of the OSError). Without a root the path is returned as it is: the
-// behaviour of a VM the host did not scope.
+// (SandboxOptions::root, PathScope in loader.h): a path a symbolic link takes outside the root is
+// a PermissionError (OSError(EACCES)) and the system call is not made. A link that stays inside
+// the root is followed, so the path handed back is the one the system reaches with it.
+// `filename` is the argument as the program gave it (the filename of the OSError). Without a root
+// the path is returned as it is: the behaviour of a VM the host did not scope.
 std::string check_path(VM& vm, std::string const& path, TValue filename = TValue::undef(),
                        TValue filename2 = TValue::undef()) {
     std::shared_ptr<PathScope> const& scope = vm.scope;
@@ -239,6 +239,7 @@ TValue os_lstat(VM& vm, TValue, CallArgs const& args) {
     count(vm, args, "lstat", 1, 1);
     std::string path = path_arg(vm, args[0], "lstat");
     vm.require(Capability::FileRead, "os.lstat()");
+    // lstat acts on the link itself: its last component is not resolved
     path = system_path(check_path(vm, path, args[0]));
     files::Stat st;
     if (int err = files::stat(path, st, false)) {
@@ -263,6 +264,7 @@ TValue os_readlink(VM& vm, TValue, CallArgs const& args) {
     bool        is_bytes = false;
     std::string path     = path_arg(vm, args[0], "readlink", "path", is_bytes);
     vm.require(Capability::FileRead, "os.readlink()");
+    // readlink reads the link itself: its last component is not resolved
     path = system_path(check_path(vm, path, args[0]));
     std::string target;
     if (int err = files::readlink(path, target)) {
@@ -281,8 +283,10 @@ TValue os_chmod(VM& vm, TValue, CallArgs const& args) {
     }
     int mode = int(int_arg(vm, args.npos > 1 ? args[1] : *kw, "mode"));
     vm.require(Capability::FileWrite, "os.chmod()");
-    path = system_path(check_path(vm, path, args[0]));
-    if (int err = files::chmod(path, mode, follow_symlinks(vm, args))) {
+    // chmod with follow_symlinks=False acts on the link itself: its last component is not resolved
+    bool follows = follow_symlinks(vm, args);
+    path         = system_path(check_path(vm, path, args[0]));
+    if (int err = files::chmod(path, mode, follows)) {
         fail(vm, err, args[0]);
     }
     return TValue::none();
@@ -331,8 +335,10 @@ TValue os_utime(VM& vm, TValue, CallArgs const& args) {
         now   = false;
     }
     vm.require(Capability::FileWrite, "os.utime()");
-    path = system_path(check_path(vm, path, args[0]));
-    if (int err = files::utime(path, atime, mtime, now, follow_symlinks(vm, args))) {
+    // utime with follow_symlinks=False acts on the link itself: its last component is not resolved
+    bool follows = follow_symlinks(vm, args);
+    path         = system_path(check_path(vm, path, args[0]));
+    if (int err = files::utime(path, atime, mtime, now, follows)) {
         fail(vm, err, args[0]);
     }
     return TValue::none();
@@ -357,6 +363,7 @@ TValue os_symlink(VM& vm, TValue, CallArgs const& args) {
     std::string dst = path_arg(vm, args[1], "symlink", "dst");
     vm.require(Capability::FileWrite, "os.symlink()");
     src = system_path(check_path(vm, src, args[0], args[1]));
+    // the link the program makes is the link itself: its last component is not resolved
     dst = system_path(check_path(vm, dst, args[1], args[0]));
     if (int err = files::symlink(src, dst)) {
         fail(vm, err, args[0], args[1]);
@@ -370,6 +377,7 @@ TValue os_link(VM& vm, TValue, CallArgs const& args) {
     std::string dst = path_arg(vm, args[1], "link", "dst");
     vm.require(Capability::FileWrite, "os.link()");
     src = system_path(check_path(vm, src, args[0], args[1]));
+    // the new name is the entry itself: its last component is not resolved
     dst = system_path(check_path(vm, dst, args[1], args[0]));
     if (int err = files::link(src, dst)) {
         fail(vm, err, args[0], args[1]);
@@ -394,6 +402,7 @@ TValue os_rmdir(VM& vm, TValue, CallArgs const& args) {
     count(vm, args, "rmdir", 1, 1);
     std::string path = path_arg(vm, args[0], "rmdir");
     vm.require(Capability::FileWrite, "os.rmdir()");
+    // rmdir takes out the directory itself: its last component is not resolved
     path = system_path(check_path(vm, path, args[0]));
     if (int err = files::rmdir(path)) {
         fail(vm, err, args[0]);
@@ -405,6 +414,7 @@ TValue os_unlink(VM& vm, TValue, CallArgs const& args) {
     count(vm, args, "remove", 1, 1);
     std::string path = path_arg(vm, args[0], "remove");
     vm.require(Capability::FileWrite, "os.remove()");
+    // remove takes out the entry itself: its last component is not resolved
     path = system_path(check_path(vm, path, args[0]));
     if (int err = files::unlink(path)) {
         fail(vm, err, args[0]);
@@ -418,6 +428,7 @@ TValue os_rename(VM& vm, TValue, CallArgs const& args) {
     std::string dst = path_arg(vm, args[1], "rename", "dst");
     vm.require(Capability::FileWrite, "os.rename()");
     src = system_path(check_path(vm, src, args[0], args[1]));
+    // rename moves the entry itself: neither of its last components is resolved
     dst = system_path(check_path(vm, dst, args[1], args[0]));
     if (int err = files::rename(src, dst)) {
         fail(vm, err, args[0], args[1]);
