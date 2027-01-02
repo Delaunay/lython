@@ -1159,9 +1159,10 @@ json::Value find_definition(SourceIndex const& index, String const& symbol, int 
     members.emplace_back("symbol", Document(std::string(symbol.data(), symbol.size())));
     members.emplace_back("definitions", Document(std::move(definitions)));
     // the notes of the index (`sys` is provided by the runtime, the calls the index could not
-    // resolve) are notes of the answer, not entries of it: the answer holds every definition of
-    // the name, so it is not truncated whatever the notes say
-    return result(std::move(members), total, returned, limit, notes);
+    // resolve) are notes of the answer, not entries of it, so they never make the answer truncated;
+    // the bound does: a name defined twice answers one definition of the two with `max_results` of
+    // one, and that answer is truncated
+    return result(std::move(members), total, returned, limit, notes, total > returned);
 }
 
 json::Value find_references(SourceIndex const& index, String const& symbol, String const& kind,

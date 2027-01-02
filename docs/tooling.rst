@@ -141,8 +141,9 @@ call the index could not resolve) and the names the analysis of the module left 
 is never dropped silently. The notes are not entries of the answer, so an answer that holds every
 definition of a name is not ``truncated`` because of them. ``truncated`` is ``total`` greater than
 the number of entries the answer holds, and that count is read before the array it comes from is
-moved into the answer: an answer that holds every entry it found is never ``truncated``, whatever
-the bound the caller asked for.
+moved into the answer: an answer that holds every entry it found is never ``truncated``, while one
+the bound cut is -- a name defined twice answers one definition of the two with ``max_results`` of
+one and ``truncated: true``.
 
 .. code-block:: cpp
 
@@ -162,8 +163,8 @@ the bound the caller asked for.
 ``MAX_RESULTS`` (50) is the default bound and ``HARD_CAP`` (500) the one a caller cannot go past;
 ``MAX_DEPTH`` (5) caps a transitive query. ``tests/tooling_query_test.cpp`` runs them on
 ``tests/tooling/queries.py`` (and on ``fanout.py``, ``exported.py``, ``alias.py``, ``methods.py``,
-``shadow.py``, ``sites.py``, the ``all_*.py`` fixtures of ``__all__`` and the ``dynamic_*.py``
-fixtures of the same directory).
+``shadow.py``, ``sites.py``, the ``all_*.py`` fixtures of ``__all__``, the ``dynamic_*.py``
+fixtures and ``truncated.py``, the fixture of a name two modules define, of the same directory).
 
 ``find_definition``
 ~~~~~~~~~~~~~~~~~~~
@@ -172,7 +173,10 @@ By name it answers the definitions of that name in the symbol table (the entry m
 the imported modules), each with its kind, its file, its range and its signature. By position --
 ``line`` greater than 0, 1 based like the AST, ``col`` the 0 based column of the source -- it
 answers the ``Name`` / ``Attribute`` whose range holds the position and the definition it resolves
-to. A name that is not there, or a position with no name at it, answers a note.
+to. A name that is not there, or a position with no name at it, answers a note. The answer holds at
+most ``max_results`` definitions, ``total`` counts every definition of the name there is and
+``truncated`` says the bound cut some of them: a name the entry module and an imported one both
+define answers one definition of the two with ``max_results`` of one and ``truncated: true``.
 
 ``find_references``
 ~~~~~~~~~~~~~~~~~~~
